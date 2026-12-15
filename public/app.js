@@ -347,10 +347,11 @@ function render() {
   $('#sceneTitle').textContent = state.scene?.title || 'Mesa de RPG';
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
-     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.canLevelUp ? ' · 📈 pode subir!' : ''}</span>`).join('');
-  $('#voiceBox').innerHTML = state.voice?.azure
+     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
+  $('#voiceBox').innerHTML = (state.voice?.azure
     ? `Voz do Mestre: <strong>Azure ${esc(state.voice.azureVoice)}</strong> (região ${esc(state.voice.azureRegion)}), gerada no servidor e sincronizada para todos.`
-    : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.';
+    : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.')
+    + (state.adultMode ? ' 🔞 <strong>Modo +18 ligado</strong> pelo anfitrião.' : '');
   $('#readyBtn').textContent = myPlayer?.ready ? '⏳ Não estou pronto' : '✅ Estou pronto';
   $('#startBtn').hidden = !isHost();
   $('#pauseBtn').textContent = state.narration?.paused ? '▶ Continuar narração' : '⏸ Pausar narração';
@@ -361,10 +362,17 @@ function render() {
   $('#lobbyBox').innerHTML = `<h3>🚪 Sala de espera — código <strong>${esc(state.code)}</strong></h3>` +
     players.map((p) => `<p>${p.connected ? '🟢' : '⚪'} <strong>${esc(p.name)}</strong> joga com ${esc(state.characters[p.charId]?.name || '?')}
       ${state.hostId === p.id ? '· anfitrião' : ''} · ${p.ready ? '✅ pronto' : '⏳ aguardando'}</p>`).join('') +
+    adultModeHtml() +
     (isHost() ? hostConfigHtml() : '');
   const azureLink = $('#azurePortalLink'); if (azureLink) azureLink.onclick = () => toast('Crie o recurso Speech grátis (Free F0) lá e cole a Chave 1 na variável AZURE_SPEECH_KEY da hospedagem — nunca aqui na página.');
   const groqLink = $('#groqConsoleLink'); if (groqLink) groqLink.onclick = () => toast('Crie a chave grátis na Groq e cole na variável GROQ_API_KEY da hospedagem — nunca aqui na página.');
   const testBtn = $('#testServerVoiceBtn'); if (testBtn) testBtn.onclick = testServerVoice;
+  const adultBtn = $('#adultModeBtn');
+  if (adultBtn) adultBtn.onclick = () => {
+    const enabling = !state.adultMode;
+    if (enabling && !confirm('Ligar o modo +18? Tom adulto de taverna, bebida, humor pesado, romance consensual apenas sugerido. O combate tem gore descritivo proporcional ao dado.\n\nLimite inegociável: violência sexual, estupro, coerção sexual e sexo sem consentimento NUNCA entram no jogo — nem no modo +18.')) return;
+    send({ type: 'set_adult_mode', enabled: enabling });
+  };
 
   const curId = currentCharId(), cur = state.characters[curId];
   const myTurn = curId === myPlayer?.charId && state.phase !== 'lobby';
@@ -416,7 +424,7 @@ function sheetHtml(c, myPlayer) {
   const mine = c.ownerId === me.playerId;
   return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>
     <p>${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
-    <p><strong>${c.hp}/${c.maxHp} PV</strong> · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m</p>
+    <p><strong>${c.hp}/${c.maxHp} PV</strong> · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}</p>
     ${xpBarHtml(c)}
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
       `<span class="attr-box"><strong>${k}</strong> ${v}<br><span class="muted">${signed(modOf(v))}</span></span>`).join('')}</div>
@@ -553,6 +561,19 @@ function renderLevelCards(myPlayer) {
       send({ type: 'level_up', characterId: b.dataset.levelupHost, choiceId: chosen(b.dataset.levelupHost), milestone: true });
   });
 }
+function adultModeHtml() {
+  const on = !!state.adultMode;
+  return `<div class="card" style="margin:.8rem 0 0">
+    <h3>${on ? '🔞 Modo +18 ligado' : '🌿 Modo +18 desligado'}</h3>
+    <p>${on
+      ? 'Tom adulto: taverna cheia, bebida, humor pesado e palavrões leves, romance e sedução <strong>consensuais</strong> entre adultos apenas sugeridos (sem descrição gráfica). Combate com gore descritivo proporcional ao dado/dano e sistema punitivo: 1 natural pune, 20 é lendário.'
+      : 'Tom padrão: aventura clássica com humor e perigo, romance só leve e sugerido.'}</p>
+    <p><strong>Limite inegociável:</strong> violência sexual, estupro, coerção sexual e sexo sem consentimento <strong>nunca</strong> entram no jogo — nem no modo +18. Se alguém tentar, o Mestre desvia com humor, a sala reage de forma cômica mas firme e nenhuma informação sai assim.</p>
+    ${isHost()
+      ? `<button id="adultModeBtn" class="btn ${on ? 'dark' : 'gold'}" type="button">${on ? 'Desligar modo +18' : 'Ligar modo +18 (anfitrião)'}</button>`
+      : '<p class="muted">Só o anfitrião liga ou desliga o modo +18 da sala.</p>'}
+  </div>`;
+}
 function hostConfigHtml() {
   const ai = state.ai || {};
   return `<div class="card" style="margin:.8rem 0 0">
@@ -574,13 +595,13 @@ function hostConfigHtml() {
 }
 function renderCombat(myPlayer) {
   const box = $('#combatBox');
-  if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">Sem combate agora. Antes de lutar, o Mestre contextualiza: vocês podem conversar, se esconder, fugir — ou tocar em "Entrar em combate" na aba Campanha.</p>'; return; }
+  if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">Sem combate agora. Antes de lutar, o Mestre contextualiza: vocês podem conversar, se esconder, fugir — ou tocar em "Entrar em combate" na aba Campanha.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
   const entry = state.combat.order[state.combat.idx];
   const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId;
   box.innerHTML = `<h3>⚔️ Combate — vez de ${esc(entry.label)}</h3>
     <p class="muted">Iniciativa: ${state.combat.order.map((o) => `${esc(o.label)} (${o.init})`).join(' → ')}</p>` +
     state.combat.monsters.map((m) => `<div class="monster"><span class="monster-name"><img class="monster-thumb" src="${m.art || MONSTER_ART}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
-      <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp}/${m.maxHp} PV</span>
+      <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp}/${m.maxHp} PV${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${m.id}">Atacar</button>` : ''}</div>`).join('') +
     (myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
