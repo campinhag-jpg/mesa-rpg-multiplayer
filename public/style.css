@@ -55,3 +55,24 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .photo-preview{width:76px;height:76px;border-radius:50%;object-fit:cover;border:2px solid var(--gold);background:#31456b;flex:0 0 auto}
 .photo-picker .btn{margin:.15rem .25rem .15rem 0}
 .char-card .photo-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+
+/* Ficha completa, XP, Level Up e pergunta ao Mestre */
+.sheet-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:.4rem;margin:.6rem 0}
+.attr-box{background:#0d1626;border:1px solid #2b3c5c;border-radius:10px;padding:.45rem .2rem;text-align:center}
+.skill-list{display:flex;flex-wrap:wrap;gap:.35rem .8rem;font-size:.92rem}
+.skill-prof{color:var(--gold2);font-weight:700}
+.skill-checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.2rem .8rem}
+.skill-checks .check{display:flex;align-items:center;gap:.45rem;margin:.25rem 0}
+.skill-checks input{width:auto;margin:0}
+.feature{border:1px solid #2b3c5c;border-radius:10px;padding:.55rem .8rem;margin:.4rem 0;background:rgba(10,18,34,.5)}
+.feature summary{cursor:pointer}
+.feature p{margin:.5rem 0 .2rem;color:#d7e0ee}
+.xpbar{height:10px;background:#26334d;border-radius:99px;overflow:hidden;margin:.35rem 0 .7rem}
+.xpbar i{display:block;height:100%;background:linear-gradient(90deg,var(--gold),var(--gold2))}
+.badge-up{background:#1d2a18;border:1px solid var(--gold);color:var(--gold2);border-radius:999px;padding:.12rem .55rem;font-size:.8rem;font-weight:800;white-space:nowrap}
+.choice-card{display:flex;gap:.7rem;align-items:flex-start;border:1px solid #33486e;border-radius:12px;padding:.75rem;margin:.5rem 0;background:#0d1626;cursor:pointer}
+.choice-card input{width:auto;margin-top:.25rem}
+.sheet-form{border:1px solid var(--gold);border-radius:14px;padding:1rem;margin-top:.8rem;background:rgba(10,18,34,.65)}
+.dm-answer{margin-top:.8rem;border:1px solid #33486e;border-radius:12px;padding:.8rem 1rem;background:rgba(10,18,34,.55)}
+.dm-answer:empty{display:none}
+.char-card h4{margin:1rem 0 .4rem;color:var(--gold2)}

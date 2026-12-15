@@ -144,37 +144,71 @@ function bestDeviceVoice() {
   const score = (v) => /natural|neural|enhanced|premium|online|francisca|antonio|antônio|luciana|google/i.test(v.name) ? 2 : /compact|basic/i.test(v.name) ? 0 : 1;
   return voices.sort((a, b) => score(b) - score(a))[0] || null;
 }
-function speakDevice(text) {
-  stopVoice();
-  const clean = text.replace(/PV/g, 'pontos de vida').replace(/CA/g, 'classe de armadura').replace(/🎙️|✍️|🎲|✅|⏳|🚪|👋|↺/g, '');
+function speakDevice(text, onDone) {
+  const clean = text.replace(/PV/g, 'pontos de vida').replace(/CA/g, 'classe de armadura').replace(/🎙️|✍️|🎲|✅|⏳|🚪|👋|↺|⏭️|🎓|❓|⭐|📈/g, '');
   const phrases = clean.match(/[^.!?]+[.!?]+/g) || [clean];
   speaking = true;
+  let left = phrases.length;
+  const done = () => { if (--left <= 0) { speaking = false; onDone?.(); } };
   phrases.forEach((p) => {
     const u = new SpeechSynthesisUtterance(p.trim());
     u.lang = 'pt-BR'; u.rate = 0.98; u.pitch = 0.92;
     const v = bestDeviceVoice(); if (v) u.voice = v;
+    u.onend = done; u.onerror = done;
     speechSynthesis.speak(u);
   });
+  if (!phrases.length) { speaking = false; onDone?.(); }
 }
 function stopVoice() { try { speechSynthesis.cancel(); } catch {} if (audioEl) { audioEl.pause(); audioEl = null; } speaking = false; }
-function playNarration(n) {
+// Fila de narração no aparelho: uma fala por vez, a próxima só quando a atual
+// termina (fim do áudio/voz ou duração estimada vinda do servidor).
+const narrationQueue = [];
+let narrationPlaying = false, narrationTimer = null;
+function playNarration(n, force = false) {
   if (!n) return;
+  const queued = narrationQueue.find((x) => x.id === n.id);
+  if (queued) { Object.assign(queued, n); return; }
+  if (!force && n.id === currentNarrationId && narrationPlaying) return;
+  narrationQueue.push(n);
+  playNextNarration();
+}
+function finishNarration() {
+  clearTimeout(narrationTimer); narrationTimer = null;
+  narrationPlaying = false;
+  playNextNarration();
+}
+function playNextNarration() {
+  if (narrationPlaying || !narrationQueue.length) return;
+  const n = narrationQueue.shift();
+  narrationPlaying = true;
   currentNarrationId = n.id;
   $('#narrationText').textContent = n.text;
   const delay = Math.max(0, (n.startedAt || Date.now()) - Date.now());
+  const maxMs = delay + (n.durationMs || Math.max(3000, n.text.length * 80)) + 2500;
+  narrationTimer = setTimeout(finishNarration, maxMs); // rede de segurança
   setTimeout(() => {
-    if (currentNarrationId !== n.id || state?.narration?.paused) return;
-    if (n.audioUrl) { stopVoice(); audioEl = new Audio(n.audioUrl); audioEl.play().catch(() => speakDevice(n.text)); }
-    else if (n.voiceError) { toast(`Voz do servidor falhou, usando a do aparelho. ${n.voiceError}`); speakDevice(n.text); }
-    else if (!state?.voice?.server) speakDevice(n.text);
-    // Se o servidor tem Azure, o áudio chega logo em seguida num novo evento.
+    if (currentNarrationId !== n.id) return;
+    if (state?.narration?.paused && state.narration.id === n.id) return;
+    if (n.audioUrl) {
+      stopVoice(); audioEl = new Audio(n.audioUrl);
+      audioEl.onended = finishNarration;
+      audioEl.onerror = () => speakDevice(n.text, finishNarration);
+      audioEl.play().catch(() => speakDevice(n.text, finishNarration));
+    } else if (n.voiceError) { toast(`Voz do servidor falhou, usando a do aparelho. ${n.voiceError}`); speakDevice(n.text, finishNarration); }
+    else if (!state?.voice?.server) speakDevice(n.text, finishNarration);
+    // Com Azure, o áudio vem junto na narração; a fila do servidor segura a próxima.
   }, delay);
+}
+function skipCurrentNarration() {
+  stopVoice();
+  finishNarration();
 }
 function applyControl(m) {
   if (m.action === 'pause') { try { speechSynthesis.pause(); } catch {} audioEl?.pause(); toast('⏸ Narração pausada para todos.'); }
   if (m.action === 'resume') { try { speechSynthesis.resume(); } catch {} audioEl?.play().catch(()=>{}); toast('▶ Narração continuando.'); }
-  if (m.action === 'restart_narration' && m.narration) playNarration(m.narration);
-  if (m.action === 'restart_table') { stopVoice(); toast('↺ Mesa reiniciada pelo anfitrião.'); }
+  if (m.action === 'skip_narration') { skipCurrentNarration(); toast('⏭ Narração pulada.'); }
+  if (m.action === 'restart_narration' && m.narration) { stopVoice(); narrationPlaying = false; clearTimeout(narrationTimer); playNarration(m.narration, true); }
+  if (m.action === 'restart_table') { stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer); toast('↺ Mesa reiniciada pelo anfitrião.'); }
 }
 async function testServerVoice() {
   toast('Testando a voz do servidor…');
@@ -201,6 +235,8 @@ $('#pauseBtn').onclick = () => send({ type: state?.narration?.paused ? 'resume' 
 $('#restartNarrationBtn').onclick = () => send({ type:'restart_narration' });
 $('#restartTableBtn').onclick = () => { if (confirm('Reiniciar a mesa para todos? A campanha volta ao começo.')) send({ type:'restart_table' }); };
 $('#nextSceneBtn').onclick = () => send({ type:'next_scene' });
+$('#skipNarrationBtn').onclick = () => send({ type:'skip_narration' });
+$('#askBtn').onclick = () => { const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
 $('#sendActionBtn').onclick = () => { send({ type:'action', text: $('#actionText').value }); $('#actionText').value = ''; };
 $('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? O Mestre descreveu o perigo — vocês podem lutar, ou antes tentar conversar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
 $('#copyInvite').onclick = async () => {
@@ -263,7 +299,7 @@ function render() {
   $('#sceneTitle').textContent = state.scene?.title || 'Mesa de RPG';
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
-     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV</span>`).join('');
+     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.canLevelUp ? ' · 📈 pode subir!' : ''}</span>`).join('');
   $('#voiceBox').innerHTML = state.voice?.azure
     ? `Voz do Mestre: <strong>Azure ${esc(state.voice.azureVoice)}</strong> (região ${esc(state.voice.azureRegion)}), gerada no servidor e sincronizada para todos.`
     : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.';
@@ -298,20 +334,62 @@ function render() {
       : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar o dado…</p>`}` : '';
   const rb = $('#rollTestBtn'); if (rb) rb.onclick = () => send({ type:'roll_test' });
 
+  if (state.lastDmAnswer) $('#dmAnswerBox').innerHTML =
+    `<p class="muted small">❓ ${esc(state.lastDmAnswer.playerName)} (${esc(state.lastDmAnswer.charName)}): ${esc(state.lastDmAnswer.question)}</p>
+     <p>🎓 <strong>Mestre:</strong> ${esc(state.lastDmAnswer.answer)}</p>`;
   const logHtml = state.log.slice(-60).map((l) => `<p>${esc(l.text)}</p>`).join('');
   $('#log').innerHTML = logHtml; $('#combatLog').innerHTML = logHtml;
   $('#log').scrollTop = 1e9;
 
-  $('#charCards').innerHTML = Object.values(state.characters).map((c) => `
-    <div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>
-    <p>${esc(c.cls)} · nível ${c.level} · ${c.hp}/${c.maxHp} PV · CA ${c.ac}</p>
-    <p class="muted">${Object.entries(c.attrs).map(([k,v]) => `${k} ${v}`).join(' · ')}</p>
-    <p>Ataque: ${esc(c.attack.name)} +${c.attack.bonus}, dano d${c.attack.dice}${c.attack.dmgBonus ? '+'+c.attack.dmgBonus : ''}</p>
+  // Ficha completa de todos (anfitrião vê todas); só o dono edita a própria.
+  if (!editingSheetId) {
+    $('#charCards').innerHTML = Object.values(state.characters).map((c) => sheetHtml(c, myPlayer)).join('');
+    bindSheetButtons(myPlayer);
+  }
+  renderCombat(myPlayer);
+  renderLevelCards(myPlayer);
+}
+// ---------- Ficha completa + edição pelo dono ----------
+let editingSheetId = null;
+const signed = (v) => (v >= 0 ? '+' : '') + v;
+const modOf = (v) => Math.floor(((v ?? 10) - 10) / 2);
+function xpBarHtml(c) {
+  const info = c.xpInfo || { xp: c.xp || 0, currentAt: 0, nextAt: null, missing: 0, canLevelUp: false };
+  const pct = info.nextAt ? Math.min(100, Math.max(0, (info.xp - info.currentAt) / (info.nextAt - info.currentAt) * 100)) : 100;
+  return `<p><strong>XP:</strong> ${info.xp}${info.nextAt ? ` / ${info.nextAt} para o nível ${c.level + 1}` : ' (nível máximo)'}
+    ${info.canLevelUp ? '<span class="badge-up">📈 JÁ PODE SUBIR DE NÍVEL</span>' : info.nextAt ? `<span class="muted">· faltam ${info.missing} XP</span>` : ''}</p>
+    <div class="xpbar"><i style="width:${pct}%"></i></div>`;
+}
+function featuresHtml(features, title) {
+  if (!features?.length) return '';
+  return `<h4>${title}</h4>` + features.map((f) =>
+    `<details class="feature"><summary><strong>${esc(f.name)}</strong> <span class="muted small">nível ${f.level}</span></summary><p>${esc(f.desc)}</p></details>`).join('');
+}
+function sheetHtml(c, myPlayer) {
+  const mine = c.ownerId === me.playerId;
+  return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>
+    <p>${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
+    <p><strong>${c.hp}/${c.maxHp} PV</strong> · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m</p>
+    ${xpBarHtml(c)}
+    <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
+      `<span class="attr-box"><strong>${k}</strong> ${v}<br><span class="muted">${signed(modOf(v))}</span></span>`).join('')}</div>
+    <p>Ataque: <strong>${esc(c.attack.name)}</strong> ${signed(c.attack.bonus)}, dano d${c.attack.dice}${c.attack.dmgBonus ? signed(c.attack.dmgBonus) : ''}</p>
+    ${c.resources?.length ? `<h4>Recursos</h4>${c.resources.map((r) => `<p><strong>${esc(r.name)}:</strong> ${esc(r.value)}<br><span class="muted small">${esc(r.desc)}</span></p>`).join('')}` : ''}
+    <h4>Perícias</h4>
+    <div class="skill-list">${(c.skills || []).map((s) =>
+      `<span class="${s.proficient ? 'skill-prof' : 'muted'}">${s.proficient ? '●' : '○'} ${esc(s.name)} ${signed(s.bonus)}</span>`).join('')}</div>
+    ${featuresHtml(c.features, 'Habilidades')}
+    ${c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
+    ${c.equipment?.length ? `<h4>Equipamento</h4><p>${c.equipment.map(esc).join(' · ')}</p>` : ''}
+    ${c.background ? `<h4>Background</h4><p class="muted">${esc(c.background)}</p>` : ''}
     <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || 'livre')}</p>
-    ${c.ownerId === me.playerId ? `<div class="photo-actions">
+    ${mine ? `<div class="photo-actions">
       <button class="btn gold" data-my-photo="1" type="button">📷 ${c.photo?.startsWith('data:image/') ? 'Trocar minha foto' : 'Colocar minha foto'}</button>
       ${c.photo?.startsWith('data:image/') ? '<button class="btn dark" data-remove-photo="1" type="button">Usar retrato padrão</button>' : ''}
-    </div>` : ''}</div>`).join('');
+      <button class="btn gold" data-edit-sheet="${c.id}" type="button">✏️ Editar minha ficha</button>
+    </div><div id="sheetEditBox"></div>` : ''}</div>`;
+}
+function bindSheetButtons(myPlayer) {
   document.querySelectorAll('[data-my-photo]').forEach((b) => b.onclick = () => $('#myPhotoInput').click());
   document.querySelectorAll('[data-remove-photo]').forEach((b) => b.onclick = () => {
     const myChar = state.characters[state.players[me.playerId]?.charId];
@@ -319,14 +397,114 @@ function render() {
     send({ type:'set_photo', photo: '' });
     toast('Retrato padrão restaurado.');
   });
+  document.querySelectorAll('[data-edit-sheet]').forEach((b) => b.onclick = () => openSheetEditor(state.characters[b.dataset.editSheet]));
+}
+function openSheetEditor(c) {
+  editingSheetId = c.id;
+  const box = $('#sheetEditBox');
+  if (!box) return;
+  box.innerHTML = `<form id="sheetForm" class="sheet-form">
+    <h4>✏️ Editar ficha de ${esc(c.name)}</h4>
+    <div class="grid2">
+      <label>Nome <input id="sfName" value="${esc(c.name)}"></label>
+      <label>Classe <input id="sfCls" value="${esc(c.cls)}"></label>
+      <label>Subclasse <input id="sfSubclass" value="${esc(c.subclass || '')}"></label>
+      <label>PV atual <input id="sfHp" type="number" min="0" value="${c.hp}"></label>
+      <label>PV máximo <input id="sfMaxHp" type="number" min="1" value="${c.maxHp}"></label>
+      <label>CA <input id="sfAc" type="number" min="5" max="30" value="${c.ac}"></label>
+      <label>Iniciativa <input id="sfInit" type="number" value="${c.init}"></label>
+      <label>Deslocamento (m) <input id="sfSpeed" type="number" step="0.5" value="${c.speed ?? 9}"></label>
+    </div>
+    <div class="grid3">${Object.entries(c.attrs).map(([k, v]) =>
+      `<label>${k} <input id="sfAttr${k}" type="number" min="3" max="24" value="${v}"></label>`).join('')}</div>
+    <div class="grid2">
+      <label>Ataque <input id="sfAttackName" value="${esc(c.attack.name)}"></label>
+      <label>Bônus de ataque <input id="sfAttackBonus" type="number" value="${c.attack.bonus}"></label>
+      <label>Dado de dano <select id="sfAttackDice">${[4,6,8,10,12,20].map((d) =>
+        `<option ${d === c.attack.dice ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+      <label>Bônus de dano <input id="sfDmgBonus" type="number" value="${c.attack.dmgBonus}"></label>
+    </div>
+    <fieldset><legend>Perícias com proficiência</legend><div class="skill-checks">
+      ${(c.skills || []).map((s) => `<label class="check"><input type="checkbox" data-skill="${esc(s.name)}" ${s.proficient ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}
+    </div></fieldset>
+    <label>Magias (uma por linha) <textarea id="sfSpells" rows="4">${esc((c.spells || []).join('\n'))}</textarea></label>
+    <label>Equipamento (um por linha) <textarea id="sfEquipment" rows="3">${esc((c.equipment || []).join('\n'))}</textarea></label>
+    <label>Background <textarea id="sfBackground" rows="3">${esc(c.background || '')}</textarea></label>
+    <label>Objetivo <input id="sfObjective" value="${esc(c.objective || '')}"></label>
+    <div class="row wrap">
+      <button class="btn gold" type="submit">💾 Salvar ficha</button>
+      <button class="btn dark" type="button" id="sfCancel">Cancelar</button>
+    </div>
+    <p class="muted small">Salvar sincroniza para todos na sala e vale no combate (PV, CA e bônus novos).</p>
+  </form>`;
+  $('#sfCancel').onclick = () => { editingSheetId = null; render(); };
+  $('#sheetForm').onsubmit = (e) => {
+    e.preventDefault();
+    send({ type: 'update_sheet', characterId: c.id, fields: {
+      name: $('#sfName').value, cls: $('#sfCls').value, subclass: $('#sfSubclass').value,
+      hp: +$('#sfHp').value, maxHp: +$('#sfMaxHp').value, ac: +$('#sfAc').value,
+      init: +$('#sfInit').value, speed: +$('#sfSpeed').value,
+      attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) => [k, +$('#sfAttr' + k).value])),
+      attack: { name: $('#sfAttackName').value, bonus: +$('#sfAttackBonus').value,
+        dice: +$('#sfAttackDice').value, dmgBonus: +$('#sfDmgBonus').value },
+      skillsProficient: [...document.querySelectorAll('[data-skill]:checked')].map((x) => x.dataset.skill),
+      spells: $('#sfSpells').value, equipment: $('#sfEquipment').value,
+      background: $('#sfBackground').value, objective: $('#sfObjective').value,
+    } });
+    editingSheetId = null;
+    toast('💾 Ficha salva e sincronizada para todos!');
+  };
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 
-  renderCombat(myPlayer);
-  $('#levelCards').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) => `
-    <div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível ${c.level}</h3>
-    <p>Objetivo: ${esc(c.objective || 'a definir com o jogador')}</p>
-    <p class="muted">Próximo nível (marco da campanha): +PV, novas habilidades da classe e uma escolha para aproximar do objetivo. O anfitrião concede o nível quando o grupo alcança o marco, rumo ao nível 10.</p>
-    ${isHost() && c.level < 10 ? `<button class="btn gold" data-levelup="${c.id}">Conceder nível ${c.level + 1}</button>` : ''}</div>`).join('');
-  document.querySelectorAll('[data-levelup]').forEach((b) => b.onclick = () => send({ type:'level_up', characterId: b.dataset.levelup }));
+// ---------- Level Up de verdade: XP, antes/depois, escolhas recomendadas ----------
+function renderLevelCards(myPlayer) {
+  $('#xpGrantBox').innerHTML = isHost() ? `<div class="card">
+    <h3>⭐ Conceder XP (anfitrião)</h3>
+    <p class="muted small">O Mestre já concede XP igual para todos após combates, pistas e capítulos. Aqui você concede manualmente por um marco.</p>
+    <div class="row wrap">
+      <input id="xpAmount" type="number" min="1" value="100" style="max-width:130px" aria-label="Quantidade de XP">
+      <input id="xpReason" placeholder="Motivo (ex.: salvaram a aldeia)" style="flex:1;min-width:180px">
+      <button class="btn gold" id="xpGrantBtn" type="button">Conceder XP para todos</button>
+    </div></div>` : '';
+  const grantBtn = $('#xpGrantBtn');
+  if (grantBtn) grantBtn.onclick = () => send({ type: 'grant_xp', amount: +$('#xpAmount').value, reason: $('#xpReason').value || 'marco da campanha' });
+
+  $('#levelCards').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) => {
+    const p = c.nextLevelPreview, mine = c.ownerId === me.playerId;
+    if (!p) return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível 10</h3>
+      ${xpBarHtml(c)}<p>🏆 Nível máximo da campanha!</p>${featuresHtml(c.features, 'Habilidades')}</div>`;
+    const choices = p.choices?.length ? `<h4>Escolha do nível ${p.level}</h4>` + p.choices.map((ch) =>
+      `<label class="choice-card"><input type="radio" name="choice-${c.id}" value="${esc(ch.id)}" ${ch.recommended ? 'checked' : ''}>
+        <span><strong>${esc(ch.name)}</strong>${ch.recommended ? ' <span class="badge-up">⭐ recomendado</span>' : ''}<br>
+        ${esc(ch.desc)}${ch.reason ? `<br><span class="muted small">Por quê: ${esc(ch.reason)}</span>` : ''}</span></label>`).join('') : '';
+    return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível ${c.level}</h3>
+      <p>Objetivo: ${esc(c.objective || 'a definir com o jogador')}</p>
+      ${xpBarHtml(c)}
+      <p>${p.canLevelUp
+        ? `<strong class="gold-text">✅ Pode subir para o nível ${p.level} agora!</strong>`
+        : `⏳ Ainda não pode subir: faltam <strong>${p.missing} XP</strong> (precisa de ${p.xpNeeded} XP). O Mestre concede XP após combates, pistas e marcos.`}</p>
+      <h4>Antes → depois (nível ${c.level} → ${p.level})</h4>
+      <p>PV ${c.hp}/${c.maxHp} → ${c.hp + p.hpGain}/${c.maxHp + p.hpGain} (+${p.hpGain}) · Proficiência +${c.profBonus} → +${p.profBonus}
+      ${p.resources?.length ? `<br>Recursos: ${p.resources.map((r) => `${esc(r.name)} ${esc(r.value)}`).join(' · ')}` : ''}</p>
+      ${featuresHtml(p.features, `Habilidades novas no nível ${p.level}`)}
+      ${choices}
+      ${featuresHtml(c.features, 'Habilidades atuais')}
+      <div class="row wrap">
+        ${mine && p.canLevelUp ? `<button class="btn gold" data-levelup="${c.id}">📈 Subir para o nível ${p.level}</button>` : ''}
+        ${mine && !p.canLevelUp ? `<button class="btn dark" disabled>📈 Subir (faltam ${p.missing} XP)</button>` : ''}
+        ${isHost() ? `<button class="btn ${p.canLevelUp ? 'gold' : 'dark'}" data-levelup-host="${c.id}">${p.canLevelUp ? `Conceder nível ${p.level}` : `Conceder nível ${p.level} por marco (sem XP)`}</button>` : ''}
+      </div></div>`;
+  }).join('');
+  const chosen = (id) => document.querySelector(`input[name="choice-${id}"]:checked`)?.value;
+  document.querySelectorAll('[data-levelup]').forEach((b) => b.onclick = () => {
+    if (confirm('Subir de nível agora? A ficha é atualizada automaticamente com as habilidades novas.'))
+      send({ type: 'level_up', characterId: b.dataset.levelup, choiceId: chosen(b.dataset.levelup) });
+  });
+  document.querySelectorAll('[data-levelup-host]').forEach((b) => b.onclick = () => {
+    if (confirm('Conceder o nível? A ficha do personagem é atualizada automaticamente.'))
+      send({ type: 'level_up', characterId: b.dataset.levelupHost, choiceId: chosen(b.dataset.levelupHost), milestone: true });
+  });
 }
 function hostConfigHtml() {
   const ai = state.ai || {};

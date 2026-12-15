@@ -91,6 +91,7 @@
       <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
       <div class="row wrap controls">
         <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
+        <button id="skipNarrationBtn" class="btn dark">⏭ Pular narração</button>
         <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
         <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
         <button id="nextSceneBtn" class="btn dark" hidden>Próxima cena ▸</button>
@@ -114,6 +115,13 @@
       </div>
       <p class="muted small">Sugestões do Mestre são só sugestões — quem decide é você.</p>
     </div>
+    <div class="card">
+      <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
+      <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
+      <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
+      <div class="row wrap"><button id="askBtn" class="btn gold">Perguntar ao Mestre</button></div>
+      <div id="dmAnswerBox" class="dm-answer"></div>
+    </div>
     <div class="card"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
   </section>
 
@@ -132,7 +140,7 @@
     </div>
   </section>
 
-  <section data-panel="levelup" hidden><div id="levelCards" class="cards"></div></section>
+  <section data-panel="levelup" hidden><div id="xpGrantBox"></div><div id="levelCards" class="cards"></div></section>
 </main>
 
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
