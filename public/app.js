@@ -2,6 +2,7 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ws = null, me = null, state = null, mode = 'create', selectedChar = 'daichi', myPhoto = '';
+let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
 let audioEl = null, speaking = false, currentNarrationId = null;
 
 // Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
@@ -18,20 +19,33 @@ const FALLBACK_ART = {
 const GENERIC_ART = '/aventureiro.svg';
 const MONSTER_ART = '/lobo-sombrio.svg';
 const SEED = [
-  { id:'daichi', name:'Daichi no Ikari', cls:'Monge', hp:9, ac:14 },
-  { id:'destruidor', name:'O Destruidor de Éons', cls:'Druida', hp:10, ac:10 },
-  { id:'vayl', name:'Vayl, o levantador de mortos', cls:'Bruxo', hp:10, ac:12 },
+  { id:'daichi', name:'Daichi no Ikari', cls:'Monge', level:1, hp:9, maxHp:9, ac:14, xp:0 },
+  { id:'destruidor', name:'O Destruidor de Éons', cls:'Druida', level:1, hp:10, maxHp:10, ac:10, xp:0 },
+  { id:'vayl', name:'Vayl, o levantador de mortos', cls:'Bruxo', level:1, hp:10, maxHp:10, ac:12, xp:0 },
 ];
+let savedCharacters = SEED;
+// Biblioteca persistente: o login mostra as fichas salvas no servidor, com
+// nível/XP/foto de onde cada um parou — inclusive personagens novos criados.
+fetch('/api/characters').then((r) => r.json()).then((j) => {
+  if (Array.isArray(j.characters) && j.characters.length) {
+    savedCharacters = j.characters;
+    if (!savedCharacters.some((c) => c.id === selectedChar)) selectedChar = savedCharacters[0].id;
+    renderCharChoices();
+    const mine = savedCharacters.find((c) => c.id === selectedChar);
+    if (!myPhoto && mine?.photo) $('#loginPhotoPreview').src = mine.photo;
+  }
+}).catch(() => {});
 function renderCharChoices() {
-  $('#charChoices').innerHTML = SEED.map((c) =>
+  $('#charChoices').innerHTML = savedCharacters.map((c) =>
     `<button type="button" class="char-choice ${c.id===selectedChar?'selected':''}" data-char="${c.id}">
-       <img class="char-thumb" src="${c.id===selectedChar && myPhoto ? myPhoto : DEFAULT_ART[c.id]}"
-         onerror="this.onerror=null;this.src='${FALLBACK_ART[c.id]}'" alt="Retrato de ${esc(c.name)}">
-       <span><strong>${esc(c.name)}</strong> · ${esc(c.cls)} nível 1 · ${c.hp} PV · CA ${c.ac}</span></button>`).join('');
+       <img class="char-thumb" src="${c.id===selectedChar && myPhoto ? myPhoto : (c.photo || DEFAULT_ART[c.id] || GENERIC_ART)}"
+         onerror="this.onerror=null;this.src='${FALLBACK_ART[c.id] || GENERIC_ART}'" alt="Retrato de ${esc(c.name)}">
+       <span><strong>${esc(c.name)}</strong> · ${esc(c.cls)} nível ${c.level || 1} · ${c.hp}/${c.maxHp || c.hp} PV · CA ${c.ac}${c.xp ? ` · ${c.xp} XP` : ''}<br>
+       <span class="muted small">💾 ficha salva${c.ownerName ? ` · jogador: ${esc(c.ownerName)}` : ''}</span></span></button>`).join('');
   document.querySelectorAll('[data-char]').forEach((b) => b.onclick = () => {
     selectedChar = b.dataset.char;
     renderCharChoices();
-    if (!myPhoto) $('#loginPhotoPreview').src = DEFAULT_ART[selectedChar];
+    if (!myPhoto) $('#loginPhotoPreview').src = savedCharacters.find((c) => c.id === selectedChar)?.photo || DEFAULT_ART[selectedChar] || GENERIC_ART;
   });
 }
 renderCharChoices();
@@ -133,6 +147,15 @@ function onMessage(m) {
     history.replaceState(null, '', `?sala=${m.code}`);
   }
   if (m.type === 'state') { state = m.state; render(); }
+  if (m.type === 'characters_export') {
+    const blob = new Blob([JSON.stringify(m.data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = m.filename || 'fichas-mesa-rpg.json';
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('💾 Backup das fichas baixado! Guarde esse arquivo JSON.');
+  }
+  if (m.type === 'characters_imported') toast(`💾 ${m.count} ficha(s) restaurada(s) do backup!`);
+  if (m.type === 'host_saves') { hostSaves = m; if (state) renderLibraryBox(); }
   if (m.type === 'narration') playNarration(m.narration);
   if (m.type === 'dice') animateDice(m.dice);
   if (m.type === 'control') applyControl(m);
@@ -345,7 +368,7 @@ function render() {
     if ($('#tavernMapBox')) $('#tavernMapBox').innerHTML = localHtml;
   }
   $('#sceneTitle').textContent = state.scene?.title || 'Mesa de RPG';
-  $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) =>
+  $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
      <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
   $('#voiceBox').innerHTML = (state.voice?.azure
@@ -396,6 +419,7 @@ function render() {
   $('#log').innerHTML = logHtml; $('#combatLog').innerHTML = logHtml;
   $('#log').scrollTop = 1e9;
 
+  renderLibraryBox();
   // Ficha completa de todos (anfitrião vê todas); só o dono edita a própria.
   if (!editingSheetId) {
     $('#charCards').innerHTML = Object.values(state.characters).map((c) => sheetHtml(c, myPlayer)).join('');
@@ -403,6 +427,129 @@ function render() {
   }
   renderCombat(myPlayer);
   renderLevelCards(myPlayer);
+}
+// ---------- Biblioteca persistente de personagens ----------
+function renderLibraryBox() {
+  const box = $('#libraryBox');
+  if (!box) return;
+  const chars = Object.values(state.characters);
+  const absent = chars.filter((c) => c.absent);
+  box.innerHTML = `<h3>💾 Biblioteca de personagens da mesa</h3>
+    <p>Todas as fichas ficam <strong>salvas no servidor</strong> — nível, XP, PV, foto e edições — mesmo de quem
+    <strong>não está jogando nesta sessão</strong>. Ao voltar, cada jogador retoma a mesma ficha de onde parou,
+    nesta sala ou numa sala nova.</p>
+    <p>${absent.length
+      ? `⚪ <strong>Ausentes nesta sessão (ficha salva):</strong> ${absent.map((c) => esc(c.name)).join(', ')}. Eles não ocupam turno nem travam o jogo.`
+      : '🟢 Todo mundo da biblioteca está nesta sessão.'}</p>
+    <p class="muted small">⚠️ Limite da hospedagem gratuita: um reinício ou atualização do servidor pode apagar os dados guardados nele.
+    Para não perder as fichas, o anfitrião pode baixar o backup em JSON e restaurar depois.</p>
+    ${isHost() ? `<div class="row wrap">
+      <button class="btn gold" id="exportCharsBtn" type="button">💾 Exportar fichas (backup JSON)</button>
+      <button class="btn dark" id="importCharsBtn" type="button">📂 Importar fichas do backup</button>
+      <input id="importCharsInput" type="file" accept="application/json,.json" hidden>
+    </div>
+    <div class="host-saves">
+      <h4>👑 Painel do anfitrião — resetar e organizar saves</h4>
+      <p class="muted small">Só você (anfitrião) vê e usa este painel. Resetar ficha volta ao nível 1 com 0 XP e PV cheio, mantendo nome e foto (ou limpe a foto). Zerar XP mantém o nível.</p>
+      <div class="row wrap">
+        <button class="btn dark" id="resetXpAllBtn" type="button">⭐ Zerar XP de todos</button>
+        <button class="btn dark" id="resetAllCharsBtn" type="button">↺ Resetar todas as fichas</button>
+        <label class="check"><input type="checkbox" id="resetClearPhoto"> limpar fotos ao resetar</label>
+      </div>
+      ${(hostSaves?.characters || chars).map((c) => `
+      <div class="save-row">
+        <div class="save-info"><strong>${esc(c.name)}</strong>${c.core ? ' <span class="muted small">(principal)</span>' : ''}
+          <br><span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.xp || 0} XP · ${c.hp}/${c.maxHp} PV ·
+          ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(c.ownerName || 'livre')} ·
+          atualizado: ${c.savedAt ? new Date(c.savedAt).toLocaleString('pt-BR') : '—'}</span></div>
+        <div class="row wrap save-actions">
+          <button class="btn dark small" data-host="reset_xp" data-id="${c.id}" type="button">⭐ Zerar XP</button>
+          <label class="mini">XP <input type="number" min="0" value="${c.xp || 0}" id="xp-${c.id}"></label>
+          <button class="btn dark small" data-host="set_xp" data-id="${c.id}" type="button">Ajustar XP</button>
+          <label class="mini">Nível <input type="number" min="1" max="10" value="${c.level}" id="level-${c.id}"></label>
+          <button class="btn dark small" data-host="set_level" data-id="${c.id}" type="button">Ajustar nível</button>
+          <button class="btn dark small" data-host="restore_resources" data-id="${c.id}" type="button">💚 Restaurar PV/recursos</button>
+          <button class="btn dark small" data-host="rename_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">📝 Renomear</button>
+          <button class="btn dark small" data-host="duplicate_character" data-id="${c.id}" type="button">📄 Duplicar</button>
+          <button class="btn dark small" data-host="reset_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">↺ Resetar ficha</button>
+          <button class="btn dark small danger" data-host="delete_character" data-id="${c.id}" data-name="${esc(c.name)}" data-core="${c.core ? '1' : ''}" data-present="${c.present ? '1' : ''}" type="button">🗑️ Apagar</button>
+        </div>
+      </div>`).join('')}
+      <h4>💾 Saves nomeados da mesa</h4>
+      <div class="row wrap">
+        <input id="snapshotName" placeholder="Nome do save (ex.: antes da dungeon)" maxlength="60">
+        <button class="btn gold" id="snapshotCreateBtn" type="button">💾 Criar save da mesa</button>
+      </div>
+      ${(hostSaves?.snapshots || []).length ? hostSaves.snapshots.map((x) => `
+      <div class="save-row"><div class="save-info"><strong>${esc(x.name)}</strong>
+        <br><span class="muted small">${new Date(x.createdAt).toLocaleString('pt-BR')} · ${x.characters} ficha(s) · sala ${esc(x.roomCode || '—')}</span></div>
+        <div class="row wrap save-actions">
+          <button class="btn gold small" data-snap-restore="${x.id}" data-name="${esc(x.name)}" type="button">↩️ Restaurar save</button>
+          <button class="btn dark small danger" data-snap-delete="${x.id}" data-name="${esc(x.name)}" type="button">🗑️ Apagar save</button>
+        </div></div>`).join('') : '<p class="muted small">Nenhum save nomeado ainda. Crie um antes de uma dungeon ou de um teste arriscado.</p>'}
+    </div>` : '<p class="muted small">Só o anfitrião exporta/importa o backup, reseta fichas/XP e organiza os saves.</p>'}`;
+  const exp = $('#exportCharsBtn'); if (exp) exp.onclick = () => send({ type: 'export_characters' });
+  const imp = $('#importCharsBtn'), file = $('#importCharsInput');
+  if (imp && file) {
+    imp.onclick = () => file.click();
+    file.onchange = async () => {
+      const f = file.files[0]; file.value = '';
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        if (!confirm('Restaurar as fichas deste backup? Elas substituem as fichas salvas de mesmo personagem.')) return;
+        send({ type: 'import_characters', data });
+        toast('📂 Enviando backup para restaurar…');
+      } catch { toast('Arquivo inválido: escolha o JSON exportado pela mesa.'); }
+    };
+  }
+  bindHostSaves();
+}
+function hostSave(action, extra = {}) { send({ type: 'host_saves', action, ...extra }); }
+function bindHostSaves() {
+  if (!isHost()) return;
+  const clearPhoto = () => !!$('#resetClearPhoto')?.checked;
+  const xpAll = $('#resetXpAllBtn');
+  if (xpAll) xpAll.onclick = () => { if (confirm('Zerar o XP de TODOS os personagens? Os níveis são mantidos.')) hostSave('reset_xp_all', { confirm: true }); };
+  const resetAll = $('#resetAllCharsBtn');
+  if (resetAll) resetAll.onclick = () => {
+    if (!confirm('Resetar TODAS as fichas para o nível 1 (0 XP, PV cheio)?')) return;
+    if (!confirm('Tem certeza mesmo? Isso apaga o progresso de todo mundo.')) return;
+    hostSave('reset_all_characters', { confirm: true, confirmAgain: true, clearPhoto: clearPhoto() });
+  };
+  document.querySelectorAll('[data-host]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.id, name = b.dataset.name || id, action = b.dataset.host;
+    if (action === 'reset_xp') { if (confirm(`Zerar o XP de ${name}? O nível é mantido.`)) hostSave(action, { characterId: id, confirm: true }); }
+    else if (action === 'set_xp') hostSave(action, { characterId: id, xp: +document.getElementById('xp-' + id)?.value || 0 });
+    else if (action === 'set_level') { const level = +document.getElementById('level-' + id)?.value || 1;
+      if (confirm(`Ajustar ${name} para o nível ${level}?`)) hostSave(action, { characterId: id, level }); }
+    else if (action === 'restore_resources') hostSave(action, { characterId: id });
+    else if (action === 'rename_character') { const novo = prompt('Novo nome do personagem:', name);
+      if (novo?.trim()) hostSave(action, { characterId: id, name: novo.trim() }); }
+    else if (action === 'duplicate_character') hostSave(action, { characterId: id });
+    else if (action === 'reset_character') { if (confirm(`Resetar a ficha de ${name} para o nível 1 (0 XP, PV cheio)? Nome ${clearPhoto() ? 'mantido e foto limpa' : 'e foto mantidos'}.`))
+      hostSave(action, { characterId: id, confirm: true, clearPhoto: clearPhoto() }); }
+    else if (action === 'delete_character') {
+      if (b.dataset.present) { toast('Esse personagem está jogando nesta sessão: só apague fichas ausentes.'); return; }
+      if (b.dataset.core) { const typed = prompt(`Personagem principal! Para apagar, digite o nome exato: ${name}`);
+        if (typed === name) hostSave(action, { characterId: id, strongConfirm: typed }); }
+      else if (confirm(`Apagar a ficha salva de ${name}?`)) hostSave(action, { characterId: id, confirm: true });
+    }
+  });
+  const snapCreate = $('#snapshotCreateBtn');
+  if (snapCreate) snapCreate.onclick = () => {
+    const name = $('#snapshotName')?.value.trim();
+    hostSave('snapshot_create', { name: name || undefined });
+    toast('💾 Criando save nomeado da mesa…');
+  };
+  document.querySelectorAll('[data-snap-restore]').forEach((b) => b.onclick = () => {
+    if (confirm(`Restaurar o save "${b.dataset.name}"? Fichas e campanha voltam àquele ponto.`))
+      hostSave('snapshot_restore', { snapshotId: b.dataset.snapRestore, confirm: true });
+  });
+  document.querySelectorAll('[data-snap-delete]').forEach((b) => b.onclick = () => {
+    if (confirm(`Apagar o save "${b.dataset.name}"?`))
+      hostSave('snapshot_delete', { snapshotId: b.dataset.snapDelete, confirm: true });
+  });
 }
 // ---------- Ficha completa + edição pelo dono ----------
 let editingSheetId = null;
@@ -424,6 +571,9 @@ function sheetHtml(c, myPlayer) {
   const mine = c.ownerId === me.playerId;
   return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>
     <p>${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
+    <p>${c.present
+      ? '<span class="badge-present">🟢 nesta sessão</span>'
+      : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
     <p><strong>${c.hp}/${c.maxHp} PV</strong> · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}</p>
     ${xpBarHtml(c)}
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
@@ -437,7 +587,7 @@ function sheetHtml(c, myPlayer) {
     ${c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
     ${c.equipment?.length ? `<h4>Equipamento</h4><p>${c.equipment.map(esc).join(' · ')}</p>` : ''}
     ${c.background ? `<h4>Background</h4><p class="muted">${esc(c.background)}</p>` : ''}
-    <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || 'livre')}</p>
+    <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || c.ownerName || 'livre')}</p>
     ${mine ? `<div class="photo-actions">
       <button class="btn gold" data-my-photo="1" type="button">📷 ${c.photo?.startsWith('data:image/') ? 'Trocar minha foto' : 'Colocar minha foto'}</button>
       ${c.photo?.startsWith('data:image/') ? '<button class="btn dark" data-remove-photo="1" type="button">Usar retrato padrão</button>' : ''}
@@ -525,7 +675,7 @@ function renderLevelCards(myPlayer) {
   const grantBtn = $('#xpGrantBtn');
   if (grantBtn) grantBtn.onclick = () => send({ type: 'grant_xp', amount: +$('#xpAmount').value, reason: $('#xpReason').value || 'marco da campanha' });
 
-  $('#levelCards').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) => {
+  $('#levelCards').innerHTML = Object.values(state.characters).map((c) => {
     const p = c.nextLevelPreview, mine = c.ownerId === me.playerId;
     if (!p) return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível 10</h3>
       ${xpBarHtml(c)}<p>🏆 Nível máximo da campanha!</p>${featuresHtml(c.features, 'Habilidades')}</div>`;
@@ -534,6 +684,7 @@ function renderLevelCards(myPlayer) {
         <span><strong>${esc(ch.name)}</strong>${ch.recommended ? ' <span class="badge-up">⭐ recomendado</span>' : ''}<br>
         ${esc(ch.desc)}${ch.reason ? `<br><span class="muted small">Por quê: ${esc(ch.reason)}</span>` : ''}</span></label>`).join('') : '';
     return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível ${c.level}</h3>
+      <p>${c.present ? '<span class="badge-present">🟢 nesta sessão</span>' : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
       <p>Objetivo: ${esc(c.objective || 'a definir com o jogador')}</p>
       ${xpBarHtml(c)}
       <p>${p.canLevelUp

@@ -109,3 +109,18 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .local-map-figure{margin:.4rem 0 0;border:2px solid var(--gold);border-radius:16px;overflow:hidden;background:#0d1626;box-shadow:0 0 0 4px rgba(217,169,44,.12)}
 .local-map-img{width:100%;max-height:560px;object-fit:contain;display:block;background:#12263c}
 .local-map-figure figcaption{padding:.75rem 1rem;background:rgba(10,18,34,.9);color:#d7e0ee;font-size:.92rem}
+
+.badge-present{background:#16281a;border:1px solid var(--green);color:#b9f4c6;border-radius:999px;padding:.12rem .55rem;font-size:.8rem;font-weight:800;white-space:nowrap}
+.badge-absent{background:#1c2438;border:1px solid #44557a;color:var(--muted);border-radius:999px;padding:.12rem .55rem;font-size:.8rem;font-weight:800;white-space:nowrap}
+
+/* Painel do anfitrião: resetar e organizar saves */
+.host-saves{margin-top:16px;border-top:1px solid var(--border,#334);padding-top:12px}
+.save-row{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;
+  border:1px solid var(--border,#334);border-radius:12px;padding:10px 12px;margin:8px 0;background:rgba(255,255,255,.03)}
+.save-info{min-width:220px;flex:1}
+.save-actions{align-items:center}
+.btn.small{padding:6px 10px;font-size:.85em}
+.btn.danger{border-color:#a33;color:#ffb3b3}
+.mini{display:inline-flex;align-items:center;gap:4px;font-size:.85em}
+.mini input{width:76px}
+#snapshotName{min-width:240px;flex:1}
