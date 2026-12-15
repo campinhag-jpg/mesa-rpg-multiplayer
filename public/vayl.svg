@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" role="img" aria-label="Vayl, bruxo drow de Myrkul">
+<defs><radialGradient id="bg" cx=".5" cy=".3" r=".85"><stop offset="0" stop-color="#3b275e"/><stop offset=".58" stop-color="#1c1433"/><stop offset="1" stop-color="#090711"/></radialGradient><linearGradient id="robe" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2d2447"/><stop offset="1" stop-color="#0d0a1c"/></linearGradient></defs>
+<rect width="600" height="600" fill="url(#bg)"/><circle cx="300" cy="250" r="210" fill="#b79cff" opacity=".14"/>
+<circle cx="470" cy="110" r="48" fill="#e8e2ff" opacity=".9"/><circle cx="448" cy="98" r="44" fill="#241a42"/>
+<g fill="#e8e2ff"><circle cx="95" cy="105" r="4"/><circle cx="170" cy="190" r="3"/><circle cx="510" cy="260" r="3"/><circle cx="75" cy="330" r="3"/></g>
+<path d="M115 600 Q150 435 300 420 Q450 435 485 600Z" fill="url(#robe)"/>
+<path d="M205 440 L300 575 L395 440 L348 425 L300 505 L252 425Z" fill="#120d24"/>
+<path d="M198 300 Q170 150 300 135 Q430 150 402 300 L435 520 Q390 455 405 330 Q300 390 195 330 Q210 455 165 520Z" fill="#111018"/>
+<circle cx="300" cy="290" r="104" fill="#8d8fa3"/>
+<path d="M196 280 Q210 160 300 155 Q390 160 404 280 Q365 195 300 198 Q235 195 196 280Z" fill="#171522"/>
+<path d="M190 285 L115 235 L205 345Z M410 285 L485 235 L395 345Z" fill="#8d8fa3"/>
+<g fill="#0b0a12"><ellipse cx="257" cy="302" rx="15" ry="9"/><ellipse cx="343" cy="302" rx="15" ry="9"/></g>
+<g fill="#c9b8ff"><circle cx="257" cy="302" r="4"/><circle cx="343" cy="302" r="4"/></g>
+<path d="M230 278 Q257 264 284 278 M316 278 Q343 264 370 278" stroke="#171522" stroke-width="9" fill="none" stroke-linecap="round"/>
+<path d="M300 308 L289 348 Q300 357 312 348 M268 390 Q300 380 332 390" stroke="#55576b" stroke-width="8" fill="none" stroke-linecap="round"/>
+<circle cx="300" cy="505" r="42" fill="#e8e2ff"/><circle cx="284" cy="498" r="10" fill="#171522"/><circle cx="316" cy="498" r="10" fill="#171522"/><path d="M282 532 Q300 522 318 532" stroke="#171522" stroke-width="7" fill="none"/>
+<path d="M455 600 Q470 455 525 390 Q500 500 520 600Z" fill="#241a42"/>
+<path d="M520 390 Q565 330 540 270 Q590 350 545 430Z" fill="#cfd2e6"/>
+<g fill="#b79cff"><circle cx="120" cy="455" r="6"/><circle cx="485" cy="475" r="5"/><circle cx="160" cy="525" r="4"/></g>
+</svg>

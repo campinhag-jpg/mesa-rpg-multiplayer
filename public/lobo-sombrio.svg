@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" role="img" aria-label="Lobo sombrio">
+<defs><radialGradient id="bg" cx=".5" cy=".35" r=".85"><stop offset="0" stop-color="#31445e"/><stop offset="1" stop-color="#080f1a"/></radialGradient></defs>
+<rect width="600" height="600" fill="url(#bg)"/><circle cx="455" cy="115" r="58" fill="#e9dfae"/>
+<g fill="#0a1a24"><path d="M0 600 L90 330 L180 600Z"/><path d="M420 600 L515 300 L600 600Z"/></g>
+<path d="M150 600 Q180 430 300 420 Q420 430 450 600Z" fill="#202b3a"/>
+<path d="M205 250 L165 105 L275 185Z M395 250 L435 105 L325 185Z" fill="#202b3a"/>
+<path d="M218 225 L195 145 L258 192Z M382 225 L405 145 L342 192Z" fill="#52657c"/>
+<path d="M185 285 Q210 165 300 160 Q390 165 415 285 L375 455 Q300 505 225 455Z" fill="#34465e"/>
+<path d="M235 390 Q300 350 365 390 L345 480 Q300 505 255 480Z" fill="#71839a"/>
+<g><ellipse cx="248" cy="292" rx="24" ry="14" fill="#f0c94f"/><ellipse cx="352" cy="292" rx="24" ry="14" fill="#f0c94f"/><ellipse cx="248" cy="292" rx="6" ry="13" fill="#0a0f16"/><ellipse cx="352" cy="292" rx="6" ry="13" fill="#0a0f16"/></g>
+<path d="M212 262 Q248 244 284 262 M316 262 Q352 244 388 262" stroke="#101a28" stroke-width="11" fill="none" stroke-linecap="round"/>
+<ellipse cx="300" cy="430" rx="42" ry="28" fill="#101a28"/>
+<path d="M245 465 Q300 495 355 465" stroke="#101a28" stroke-width="9" fill="none"/>
+<path d="M258 478 L270 520 L286 486 M316 486 L332 520 L344 476" fill="#f2ead2"/>
+</svg>

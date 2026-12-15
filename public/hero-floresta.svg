@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="Floresta sombria com torre em ruínas e sino sob a lua">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1d33"/><stop offset=".55" stop-color="#173d4a"/><stop offset="1" stop-color="#08131f"/></linearGradient>
+<radialGradient id="moon" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff8d6"/><stop offset=".65" stop-color="#f4df9a"/><stop offset="1" stop-color="#d9a92c" stop-opacity="0"/></radialGradient>
+<linearGradient id="mist" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#cfe8dd" stop-opacity="0"/><stop offset=".5" stop-color="#cfe8dd" stop-opacity=".28"/><stop offset="1" stop-color="#cfe8dd" stop-opacity="0"/></linearGradient>
+<linearGradient id="stone" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#26384a"/><stop offset=".55" stop-color="#43576a"/><stop offset="1" stop-color="#182635"/></linearGradient>
+</defs>
+<rect width="1600" height="900" fill="url(#sky)"/>
+<circle cx="1260" cy="145" r="180" fill="url(#moon)" opacity=".75"/><circle cx="1260" cy="145" r="72" fill="#f7e7ae"/>
+<g fill="#e8f2ff"><circle cx="130" cy="90" r="3"/><circle cx="310" cy="150" r="2"/><circle cx="520" cy="80" r="3"/><circle cx="760" cy="130" r="2"/><circle cx="980" cy="70" r="3"/><circle cx="1430" cy="290" r="2"/><circle cx="90" cy="270" r="2"/></g>
+<path d="M0 560 L210 420 L390 540 L590 390 L790 540 L1010 405 L1210 545 L1420 430 L1600 540 L1600 900 L0 900Z" fill="#102a36" opacity=".9"/>
+<!-- torre em ruínas -->
+<g>
+<path d="M1040 720 L1070 300 L1130 250 L1245 275 L1285 720Z" fill="url(#stone)"/>
+<path d="M1048 330 L1280 330 L1268 390 L1060 390Z M1062 470 L1272 470 L1264 525 L1070 525Z" fill="#0d1c2b" opacity=".45"/>
+<path d="M1115 300 Q1165 230 1220 300 L1212 390 Q1165 350 1122 390Z" fill="#07111d"/>
+<path d="M1168 275 L1168 320" stroke="#d9a92c" stroke-width="8"/>
+<path d="M1132 355 Q1168 310 1204 355 L1216 405 Q1168 425 1120 405Z" fill="#c99a2e"/>
+<ellipse cx="1168" cy="408" rx="48" ry="12" fill="#8a641d"/><circle cx="1168" cy="428" r="13" fill="#5f4515"/>
+<path d="M1125 720 L1135 590 Q1168 555 1202 590 L1212 720Z" fill="#050b14"/>
+<path d="M1040 720 L1285 720 L1335 790 L990 790Z" fill="#0a1a26"/>
+<g stroke="#6f8798" stroke-width="3" opacity=".45"><path d="M1085 430h70M1190 440h65M1090 560h65M1185 570h70"/></g>
+</g>
+<!-- pinheiros -->
+<g fill="#071a20">
+<path d="M90 900 L165 430 L240 900Z"/><path d="M35 700 L165 300 L295 700Z"/><path d="M70 540 L165 220 L260 540Z"/>
+<path d="M250 900 L330 500 L410 900Z"/><path d="M205 720 L330 390 L455 720Z"/><path d="M240 570 L330 310 L420 570Z"/>
+<path d="M610 900 L675 560 L740 900Z"/><path d="M570 740 L675 450 L780 740Z"/>
+<path d="M1370 900 L1450 470 L1530 900Z"/><path d="M1310 710 L1450 350 L1590 710Z"/><path d="M1355 550 L1450 260 L1545 550Z"/>
+<path d="M1480 900 L1545 590 L1610 900Z"/>
+</g>
+<g fill="#0d2b2c" opacity=".95">
+<path d="M430 900 L500 610 L570 900Z"/><path d="M395 760 L500 500 L605 760Z"/>
+<path d="M790 900 L855 640 L920 900Z"/><path d="M755 780 L855 530 L955 780Z"/>
+</g>
+<rect x="0" y="650" width="1600" height="90" fill="url(#mist)"/><rect x="0" y="735" width="1600" height="110" fill="url(#mist)" opacity=".75"/>
+<path d="M650 900 Q800 760 1010 790 L1160 900Z" fill="#1c2d33"/>
+<path d="M760 900 Q900 800 1040 825 L1120 900Z" fill="#31434a" opacity=".8"/>
+<!-- silhuetas do grupo -->
+<g fill="#030a12">
+<circle cx="735" cy="735" r="24"/><path d="M700 900 L712 760 Q735 738 758 760 L772 900Z"/><path d="M752 770 L815 720" stroke="#030a12" stroke-width="17" stroke-linecap="round"/>
+<circle cx="850" cy="718" r="27"/><path d="M808 900 L820 748 Q850 722 882 748 L895 900Z"/><path d="M825 690 L805 650 M875 690 L898 650" stroke="#030a12" stroke-width="13" stroke-linecap="round"/>
+<circle cx="955" cy="740" r="23"/><path d="M920 900 L932 765 Q955 742 978 765 L992 900Z"/><path d="M980 770 L1035 700" stroke="#030a12" stroke-width="12" stroke-linecap="round"/>
+</g>
+<g fill="#f0c94f"><circle cx="420" cy="690" r="4"/><circle cx="560" cy="735" r="3"/><circle cx="680" cy="675" r="3"/><circle cx="1010" cy="700" r="4"/><circle cx="1320" cy="680" r="3"/></g>
+<rect width="1600" height="900" fill="none"/>
+</svg>
