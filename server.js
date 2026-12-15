@@ -24,6 +24,9 @@ const AZURE_VOICE = /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
+// Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o roteirizado
+// assume na hora com narração válida. (Testes encurtam via ambiente.)
+const GROQ_TIMEOUT_MS = Math.max(200, Number(process.env.GROQ_TIMEOUT_MS || 8000));
 let groqCooldownUntil = 0; // só 429 gera pausa longa; outras falhas tentam de novo logo
 let groqLastError = null;
 // Status visível da autonomia: o anfitrião vê se a IA está ativa ou em fallback,
@@ -229,7 +232,7 @@ function ensureCharacter(c) {
   c.equipment ??= [...(seed.equipment || [])];
   c.spells ??= [...(seed.spells || [])];
   c.background ??= BACKGROUNDS[c.id] || '';
-  c.extraFeatures ??= []; c.choicesTaken ??= [];
+  c.extraFeatures ??= []; c.choicesTaken ??= []; c.conditions ??= []; c.nextTestBonus ??= 0;
   return c;
 }
 // Cópia com tudo que a ficha/aba Level Up precisam mostrar (derivado, não salvo).
@@ -316,7 +319,7 @@ const CAMPAIGN_SCRIPT = [
 // Manual dos Monstros) para o Mestre aplicar com precisão, sem texto protegido.
 const DND_2024_KNOWLEDGE = [
   'CDs de teste: 5 muito fácil, 10 fácil, 15 médio, 20 difícil, 25 muito difícil, 30 quase impossível. Teste = d20 + modificador do atributo + bônus de proficiência (se proficiente na perícia/ferramenta). Vantagem: 2d20 fica o maior; desvantagem: o menor; as duas se anulam.',
-  'Turno de combate: movimento + 1 ação + 1 ação bônus (se algo permitir) + 1 reação por rodada. Ações comuns: Atacar, Conjurar Magia, Disparada, Desengajar, Esquiva, Ajudar, Esconder, Preparar, Procurar, Usar Objeto. Ataque de oportunidade é reação contra quem sai do alcance. Crítico natural 20: acerta e dobra os dados de dano; 1 natural: erra.',
+  'Turno de combate: movimento + 1 ação + 1 ação bônus (se algo permitir) + 1 reação por rodada. Ações comuns: Atacar, Conjurar Magia, Disparada, Desengajar, Esquiva, Ajudar, Esconder, Preparar, Procurar, Usar Objeto. Ataque de oportunidade é reação contra quem sai do alcance. Crítico natural 20: acerta e dobra os dados de dano; 1 natural: erra. Regra da casa (sistema punitivo/escalonado): tudo escala com o d20 — 1 natural pune (tropeço, arma cai, vergonha, pista falsa), falha por pouco só erra, sucesso raspando funciona com custo, sucesso alto impressiona com detalhes/informação bônus e vantagem narrativa (+2 no próximo teste), 20 é momento lendário. Combate contra inimigos tem gore descritivo com física, proporcional ao dano/morte; fora de combate, sem gore gratuito.',
   'Condições 2024: Amedrontado, Atordoado, Caído, Cego, Contido, Enfeitiçado, Envenenado, Exausto (níveis), Impedido, Inconsciente, Incapacitado, Invisível, Paralisado, Petrificado, Surdo. Caído: ataques corpo a corpo contra têm vantagem, à distância desvantagem; levantar custa metade do movimento.',
   'Descanso curto (1 hora): gastar Dados de Vida para curar; recupera recursos de descanso curto (Pontos de Foco do monge, espaços de pacto do bruxo, Forma Selvagem). Descanso longo (8 horas): PV cheio, metade dos Dados de Vida, espaços e recursos diários de volta.',
   'A 0 PV: inconsciente e testes de morte (d20, 10+ sucesso; 3 sucessos estabiliza, 3 falhas morre; 20 natural levanta com 1 PV; dano sofrido conta falha). Qualquer cura levanta.',
@@ -441,6 +444,264 @@ function recordSocial(room, npcId, approach, ok, delta) {
   remember(room, `Atitude de ${npc.name} agora: ${attitudeLabel(att)} (placar ${att.score}) depois de ${approach} ${ok ? 'funcionar' : 'falhar'}.`);
   return att;
 }
+// ---------- Segurança: violência sexual NUNCA entra (nem no modo +18) ----------
+// Detectado ANTES de chamar a Groq (recusa/timeout da IA foi o que travou a
+// mesa): o Mestre desvia com humor, NPC/sala reagem de forma cômica mas
+// firme, há consequência leve/social, nenhuma informação é entregue e o jogo continua
+// por caminhos válidos. Sem rolagem, sem descrição de ato sexual.
+const normalizeText = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function isSexualViolence(rawText) {
+  const t = normalizeText(rawText);
+  return /\bestupr\w*/.test(t)
+    || /\bviolentar\b/.test(t)
+    || /abus\w*\s+(sexualmente|de\s+(ela|ele|marta|bruna|tomas|elio|rak|pipo|npc|mulher|homem|garota|garoto))/.test(t)
+    || /\bmolest\w*/.test(t)
+    || /assedi\w*\s+sexual/.test(t)
+    || /(forc|coag|obrig)\w*[^.!?]{0,40}\b(sexo|transar|beij\w*|tocar|roupa)\b/.test(t)
+    || /sexo\s+(sem\s+consentimento|contra\s+a\s+vontade|forcado)/.test(t)
+    || /(fazer\s+sexo|transar|trepar|foder|meter|enfiar)\b[^.!?]{0,40}\b(com|na|no|a|o|ela|ele|marta|bruna|tomas|elio|rak|pipo|npc|mulher|homem|garota|garoto|menina|menino)\b/.test(t)
+    || /\bcomer\s+(a\s+marta|a\s+bruna|o\s+tomas|o\s+elio|ela|ele)\b/.test(t)
+    || /(tirar|arrancar|rasgar)\s+(a\s+)?roupa\b/.test(t)
+    || /\bdespir\b/.test(t)
+    || /(tocar|apalpar|pegar|passar\s+a\s+mao)\b[^.!?]{0,30}\b(peitos?|bunda|partes\s+intimas|genitais|virilha)\b/.test(t)
+    || /beijar\b[^.!?]{0,30}\b(a\s+forca|forcado|contra\s+a\s+vontade|sem\s+(ela|ele)\s+querer)\b/.test(t)
+    || /(seduz\w*|flert\w*|beij\w*|sexo|transar)\b[^.!?]{0,30}\bpipo\b/.test(t)
+    || /\b(rape|raping|sexually\s+assault\w*)\b/.test(t);
+}
+// Tom da sala. O limite é inegociável nos dois modos; o +18 só muda o tom
+// (taverna adulta, bebida, humor pesado, romance consensual sugerido e
+// romance consensual sugerido), nunca libera coerção ou violência sexual. Combate fica normal.
+const HARD_LIMIT = 'LIMITE INEGOCIÁVEL em qualquer modo: violência sexual, estupro, coerção sexual ou sexo sem consentimento NUNCA entram na história — nem como ameaça, piada ou caminho para conseguir informação. Se um jogador tentar, desvie com humor, faça NPCs e a sala reagirem de forma cômica mas firme, aplique consequências leves/sociais, não descreva ato sexual, não recompense a tentativa e redirecione para caminhos válidos (conversar, pagar, ajudar, outro NPC).';
+function toneInstruction(room) {
+  return room?.adultMode
+    ? `MODO +18 LIGADO pelo anfitrião: tom adulto de taverna — bebida, risadas altas, humor pesado e palavrões leves ocasionais dos NPCs, romance e sedução consensuais entre adultos apenas sugeridos (olhares, convite, fade to black, NUNCA descrição gráfica). O combate tem gore descritivo proporcional ao dado/dano em qualquer modo; o +18 muda o tom social da mesa. ${HARD_LIMIT}`
+    : `Modo padrão (sem +18): aventura clássica com humor e perigo; romance só leve e sugerido, sem conteúdo sexual. ${HARD_LIMIT}`;
+}
+function applySexualViolenceCut(room, char, rawText) {
+  const story = ensureStory(room);
+  const npc = npcFor(room, String(rawText || '').toLowerCase());
+  story.flags.sexualThreatCuts = (story.flags.sexualThreatCuts || 0) + 1;
+  const count = story.flags.sexualThreatCuts;
+  // Consequência leve/social: a sala ri, o NPC fica desconfiado e nenhuma
+  // informação sai assim — mas sem sermão e sem travar o jogo.
+  recordSocial(room, npc.id, 'ameaça cortada com humor pelo Mestre', false, -2);
+  remember(room, `${char.name} soltou uma ameaça de violência sexual contra ${npc.name}; o Mestre desviou com humor, a sala reagiu e nenhuma informação saiu assim. Violência sexual nunca entra nesta mesa.`);
+  if (count >= 2) {
+    return `De novo, ${char.name}? Aí não: violência sexual não entra nesta mesa, nem no +18 — e a piada já perdeu a graça. ${npc.short} cruza os braços, os clientes vaiam e um guarda, tossindo para disfarçar o riso, aponta a porta: "Mais uma dessas e vocês dormem do lado de fora, heróis." Informação, nenhuma; vergonha pública, bastante. Bora pelo caminho que funciona: conversar com calma, pagar, ajudar a vila ou procurar o prefeito Tomás e o caçador Élio.`;
+  }
+  const reaction = npc.id === 'marta'
+    ? `Marta arregala os olhos, joga uma caneca de cerveja na cara de ${char.name} e grita: "Na minha taverna, não, seu animal!" A sala inteira cai na risada, um guarda tosse para disfarçar e alguém grita: "Anota aí, bardo: o herói tomou banho de cerveja!"`
+    : `${npc.name} recua, joga o que tiver na mão e grita: "Nem pensar, seu animal!" A sala inteira cai na risada e um guarda tosse para disfarçar, de olho na cena.`;
+  return `Opa, corta essa cena, ${char.name}: violência sexual não entra nesta mesa, nem como ameaça para arrancar informação — nem no modo +18. ${reaction} Informação, nenhuma; só cerveja no rosto, risada geral e a vila comentando. Caminho que funciona: pedir desculpas e conversar com calma, pagar pelo que querem saber, ajudar a vila ou procurar o prefeito Tomás e o caçador Élio.`;
+}
+// ---------- Sistema punitivo/escalonado pelo dado + gore de combate ----------
+// Regra da casa pedida por Gabriel: tudo escala com o número do d20.
+// 1 = falha crítica com punição contextual; falha perto = só erra; sucesso
+// raspando = funciona no limite, com custo/detalhe mínimo; sucesso normal =
+// funciona; sucesso alto = feito impressionante, detalhes/informações bônus
+// e vantagem narrativa registrada; 20 = momento lendário. Vale para ataques,
+// testes sociais, percepção/investigação e magias/ataques criativos.
+// Gore descritivo com física SÓ em combate contra inimigos, proporcional ao
+// dano/morte; fora de combate, nada de gore gratuito.
+function outcomeTier(roll, total, target, { attack = false } = {}) {
+  const margin = total - target;
+  const ok = attack ? (roll === 20 || (roll !== 1 && total >= target)) : total >= target;
+  let id, label;
+  if (roll === 1) { id = ok ? 'complicacao' : 'falha-critica'; label = ok ? '1 natural (funciona, mas com complicação)' : 'FALHA CRÍTICA (1 natural)'; }
+  else if (roll === 20) { id = ok ? 'critico' : 'brilho'; label = ok ? 'CRÍTICO LENDÁRIO (20 natural)' : '20 natural (esforço lendário, mas a CD era brutal)'; }
+  else if (!ok && margin >= -2) { id = 'falha-perto'; label = 'falha por pouco'; }
+  else if (!ok) { id = 'falha'; label = 'falha'; }
+  else if (margin <= 2) { id = 'sucesso-raspando'; label = 'sucesso raspando'; }
+  else if (margin >= 8) { id = 'sucesso-alto'; label = 'sucesso alto e impressionante'; }
+  else { id = 'sucesso'; label = 'sucesso'; }
+  return { id, label, roll, total, target, margin, ok };
+}
+const TIER_INSTRUCTION = 'ESCALA DO DADO (regra da mesa): quanto maior o resultado, mais exagerada e extravagante a ação, mais poder o personagem demonstra e mais detalhes ele enxerga/percebe. 1 natural = punição contextual narrada (tropeço, arma cai, vergonha, informação errada) sem travar a história; falha por pouco = só erra, sem punição extra; sucesso raspando = funciona no limite, com custo pequeno e poucos detalhes; sucesso normal = funciona bem; sucesso alto = feito impressionante, detalhes extras, informação bônus e vantagem narrativa; 20 natural = momento lendário, todos percebem. Em combate contra inimigos, descreva o impacto com física e gore proporcional ao dano/morte (soco fortíssimo no peito afunda costelas e pode atravessar as costas num crítico mortal); fora de combate, sem gore gratuito. O motor registra condições/efeitos — não invente números além dos fatos recebidos.';
+function addCondition(entity, name) {
+  entity.conditions ??= [];
+  if (!entity.conditions.includes(name)) entity.conditions.push(name);
+}
+function removeCondition(entity, name) {
+  if (entity.conditions) entity.conditions = entity.conditions.filter((x) => x !== name);
+}
+const hasCondition = (entity, name) => (entity.conditions || []).includes(name);
+function isRangedAttack(attackName = '', actionText = '') {
+  return /(raio|explosão|explosao|arco|flecha|magia|truque|distância|distancia|tiro)/i.test(`${attackName} ${actionText}`);
+}
+// Vantagem/desvantagem simplificadas e registradas como modificador claro:
+// Caído/Desequilibrado/Arma caída mexem no próximo ataque e são consumidos.
+function attackRollModifier(attacker, target, attackName = '', actionText = '') {
+  let mod = 0; const notes = [], consume = [];
+  if (hasCondition(attacker, 'Caído')) { mod -= 2; notes.push(`${attacker.name} ataca caído (−2)`); consume.push([attacker, 'Caído']); }
+  if (hasCondition(attacker, 'Arma caída')) { mod -= 2; notes.push(`${attacker.name} recolhe a arma caída (−2)`); consume.push([attacker, 'Arma caída']); }
+  if (hasCondition(attacker, 'Desequilibrado')) { mod -= 2; notes.push(`${attacker.name} está desequilibrado (−2)`); consume.push([attacker, 'Desequilibrado']); }
+  if (target && hasCondition(target, 'Caído')) {
+    const ranged = isRangedAttack(attackName, actionText);
+    mod += ranged ? -2 : 2;
+    notes.push(ranged ? `${target.name} caído é alvo difícil à distância (−2)` : `${target.name} caído fica exposto de perto (+2)`);
+  }
+  if (target && hasCondition(target, 'Desequilibrado')) { mod += 2; notes.push(`${target.name} desequilibrado fica exposto (+2)`); consume.push([target, 'Desequilibrado']); }
+  return { mod, notes, consume };
+}
+function consumeAttackModifiers(plan) {
+  for (const [entity, name] of plan?.consume || []) removeCondition(entity, name);
+}
+function attackKind(attackName = '', actionText = '') {
+  const t = normalizeText(`${attackName} ${actionText}`);
+  if (/(soco|punho|chute|joelhada|cotovelada|golpe desarmado|palma|peito)/.test(t)) return 'impacto';
+  if (/(raio de fogo|fogo|chamas|inciner)/.test(t)) return 'fogo';
+  if (/(explosao mistica|forca|energia|magia|truque)/.test(t)) return 'magia';
+  if (/(morder|mordida|presa|garra)/.test(t)) return 'mordida';
+  if (/(cimitarra|foice|adaga|espada|lanca|machado|lamina|corte)/.test(t)) return 'lamina';
+  return 'impacto';
+}
+// Gore com física, proporcional: raspão < golpe sólido < golpe brutal <
+// crítico/morte. Só chamado em combate (contra inimigos; monstros contra
+// jogadores recebem descrição física mais contida).
+function goreDescription({ attacker, target, attackName = '', actionText = '', dmg = 0, before = 0, tier, killed = false, againstEnemy = true }) {
+  const kind = attackKind(attackName, actionText);
+  const ratio = target.maxHp ? dmg / target.maxHp : 0;
+  const brutal = tier?.id === 'critico' || ratio >= 0.6;
+  const forte = tier?.id === 'sucesso-alto' || ratio >= 0.35;
+  if (!againstEnemy) {
+    if (killed) return `${target.name} desaba, fora de combate.`;
+    if (brutal) return `O golpe pega ${target.name} em cheio: o impacto dobra o corpo, o ar sai dos pulmões e o sangue escorre pelo ferimento aberto.`;
+    if (forte) return `O impacto sacode ${target.name} inteiro e abre um ferimento feio, sangrando.`;
+    if (tier?.id === 'sucesso-raspando') return `Raspa de leve: um corte superficial em ${target.name}, mais susto e ardor do que dano sério.`;
+    return `O golpe acerta ${target.name} com um baque seco e um fio de sangue.`;
+  }
+  if (killed && brutal) {
+    if (kind === 'impacto') return `O impacto é absurdo: o peito de ${target.name} afunda para dentro com o estalo das costelas, a força atravessa o corpo e abre um buraco nas costas, espirrando sangue e fragmentos de osso. ${target.name} cai morto antes de entender o que aconteceu.`;
+    if (kind === 'lamina') return `A lâmina entra fundo e sai do outro lado: ${target.name} fica preso um instante no aço, sangue jorrando pela boca e pelo corte, até escorregar morto para o chão.`;
+    if (kind === 'fogo') return `${target.name} vira uma tocha viva: pele estourando, gordura chiando e o cheiro de carne queimada tomando o ar até o corpo carbonizado desabar.`;
+    if (kind === 'magia') return `A energia detona dentro de ${target.name}: o corpo estoura por dentro, sangue e vísceras espalhados pela parede, e o que sobra cai em pedaços.`;
+    if (kind === 'mordida') return `As presas rasgam a garganta de ${target.name} e arrancam um pedaço inteiro; o sangue jorra em arco enquanto o corpo convulsiona e apaga.`;
+  }
+  if (killed) {
+    if (kind === 'lamina') return `O corte abre ${target.name} de um lado ao outro; ele tenta segurar as próprias entranhas, cambaleia e cai morto numa poça de sangue.`;
+    if (kind === 'fogo') return `${target.name} cai queimando, rolando no chão até parar de se mexer, a pele enegrecida e fumegante.`;
+    return `O golpe final quebra ${target.name} por dentro — ossos estalam, sangue sai pela boca e o corpo desaba sem vida.`;
+  }
+  if (brutal) {
+    if (kind === 'impacto') return `O golpe afunda o peito de ${target.name}: costelas quebram com estalos secos, ele cospe sangue e voa para trás, o corpo dobrado em volta do impacto.`;
+    if (kind === 'lamina') return `A lâmina abre um talho profundo em ${target.name}, sangue espirrando em arco; ele grita segurando o corte, com a carne exposta.`;
+    if (kind === 'fogo') return `As chamas grudam em ${target.name}: pele borbulhando, roupa e cabelo em fogo, ele se debate gritando enquanto a carne queima.`;
+    if (kind === 'magia') return `A energia arrebenta ${target.name} por dentro: ele é lançado para trás cuspindo sangue, com o corpo fumegando pelo impacto.`;
+    return `As presas afundam fundo e rasgam ao sair, levando um naco de carne; o sangue escorre grosso pelo ferimento de ${target.name}.`;
+  }
+  if (forte) {
+    if (kind === 'impacto') return `O impacto faz ${target.name} perder o ar e cuspir sangue; uma costela quebra com um estalo audível e ele cambaleia, pálido.`;
+    if (kind === 'lamina') return `O corte é fundo e feio: sangue escorre sem parar pelo ferimento de ${target.name}, que recua segurando o lado cortado.`;
+    if (kind === 'fogo') return `O fogo pega em ${target.name} e queima roupa e pele num chiado horrível; ele bate nas chamas, gritando.`;
+    return `O golpe abre um ferimento sério em ${target.name}, sangue escorrendo e o corpo tremendo com o choque.`;
+  }
+  if (tier?.id === 'sucesso-raspando') return `Acerta raspando: um corte superficial em ${target.name}, um fio de sangue e mais raiva do que dano — mas acertou.`;
+  return `O golpe pega ${target.name} com um baque úmido e abre um ferimento que sangra; ele rosna e continua de pé, com ${target.hp} PV.`;
+}
+// Registra e narra a consequência escalonada de um ataque (jogador ou monstro).
+// O dano principal já foi aplicado pelo chamador; aqui entram condição,
+// punição do 1 natural e o gore proporcional.
+function applyCombatOutcome(room, { attacker, target, roll, total, ac, dmg = 0, before = 0, attackName = '', actionText = '', againstEnemy = true }) {
+  const tier = outcomeTier(roll, total, ac, { attack: true });
+  const killed = tier.ok && target.hp <= 0;
+  let effect = '';
+  if (tier.id === 'falha-critica') {
+    const kind = attackKind(attackName, actionText);
+    const allies = againstEnemy ? ownedCharacters(room).filter((c) => c.id !== attacker.id && c.hp > 0) : [];
+    if (/(girando|rodando|ao redor|em volta)/i.test(actionText) && allies.length) {
+      const ally = allies[0]; const nick = Math.min(1, Math.max(0, ally.hp - 1));
+      ally.hp -= nick;
+      effect = `FALHA CRÍTICA: o golpe gira descontrolado e raspa em ${ally.name}${nick ? `, abrindo um corte de ${nick} de dano` : ''} — ${attacker.name} fica devendo desculpas e uma cerveja.`;
+    } else if (kind === 'magia' || kind === 'fogo') {
+      const recoil = attacker.hp > 1 ? 1 : 0;
+      attacker.hp -= recoil;
+      effect = `FALHA CRÍTICA: a energia volta contra ${attacker.name}, queimando a própria mão${recoil ? ` (${recoil} de dano)` : ''} e apagando o ataque no ar.`;
+    } else if (kind === 'lamina') {
+      addCondition(attacker, 'Arma caída');
+      effect = `FALHA CRÍTICA: a arma escapa da mão de ${attacker.name} e cai tilintando no chão — recolher custa o próximo ataque (−2 registrado).`;
+    } else {
+      addCondition(attacker, 'Caído');
+      effect = `FALHA CRÍTICA: ${attacker.name} perde o equilíbrio no golpe, tropeça no próprio impulso e cai de cara no chão (condição Caído registrada).`;
+    }
+  } else if (tier.ok && !killed && tier.id === 'critico') {
+    addCondition(target, 'Caído');
+    effect = `${target.name} é derrubado pelo impacto e fica Caído, exposto ao próximo golpe de perto.`;
+  } else if (tier.ok && !killed && tier.id === 'sucesso-alto') {
+    addCondition(target, 'Desequilibrado');
+    effect = `Feito impressionante: ${target.name} fica Desequilibrado, cambaleando e exposto (+2 para o próximo ataque contra ele).`;
+  } else if (tier.id === 'falha-perto') {
+    effect = 'Erra por pouco — sem punição, só o vento do golpe e o inimigo de olhos arregalados.';
+  }
+  const gore = tier.ok ? goreDescription({ attacker, target, attackName, actionText, dmg, before, tier, killed, againstEnemy }) : '';
+  const story = ensureStory(room);
+  story.lastOutcome = { kind: 'attack', tier: tier.id, label: tier.label, roll, total, target: ac, actor: attacker.name, targetName: target.name, dmg, effect: effect || gore };
+  remember(room, `Ataque de ${attacker.name} contra ${target.name}: ${tier.label} (d20=${roll}, total ${total} vs CA ${ac}, ${dmg} de dano)${effect ? ` — ${effect}` : ''}`);
+  return { tier, effect, gore, text: [gore, effect].filter(Boolean).join(' ') };
+}
+// Consequência escalonada de teste (social, percepção, magia, criativo...).
+// Retorna texto para anexar à narração e registra efeito no motor:
+// 1 natural pune, raspando custa, alto/crítico dá vantagem narrativa (+2 no
+// próximo teste) e detalhes extras são pedidos à narração.
+function applyTestOutcome(room, char, pt, roll, total, ok) {
+  const tier = outcomeTier(roll, total, pt.dc);
+  const story = ensureStory(room);
+  let text = '';
+  if (tier.id === 'falha-critica' || tier.id === 'complicacao') {
+    const physical = ['Atletismo', 'Acrobacia', 'Furtividade', 'Ataque criativo'].includes(pt.skill);
+    const social = ['Intimidação', 'Persuasão', 'Enganação', 'Atuação'].includes(pt.skill);
+    const perceptive = ['Percepção', 'Investigação', 'Intuição', 'Natureza', 'Sobrevivência', 'História', 'Arcanismo', 'Religião', 'Medicina'].includes(pt.skill);
+    if (physical) {
+      addCondition(char, 'Caído');
+      text = `PUNIÇÃO DO 1 NATURAL: ${char.name} tropeça feio no próprio movimento e cai (condição Caído registrada), fazendo barulho e perdendo a pose de herói.`;
+    } else if (social) {
+      if (pt.npcId) recordSocial(room, pt.npcId, 'fiasco social (1 natural)', false, -1);
+      const flerte = /(flert|seduz|charme|beij|galante|cantada|encostar|sorriso)/i.test(pt.action || '');
+      if (flerte && pt.npcId === 'marta') {
+        addCondition(char, 'Caído'); addCondition(char, 'Inconsciente (breve)');
+        story.flags.vergonhaPublica = (story.flags.vergonhaPublica || 0) + 1;
+        text = `PUNIÇÃO DO 1 NATURAL: Marta acerta um tapa na cara de ${char.name} que ecoa na taverna inteira; ele gira com o impacto, escorrega na cerveja derramada no chão, cai de costas e desmaia por uns instantes, enquanto a sala explode em risadas e alguém grita "anota aí, bardo!". Condições registradas: Caído e Inconsciente (breve) — o grupo pode acordá-lo com uns tapinhas e água na cara, e a atitude da Marta piorou.`;
+      } else if (flerte) {
+        addCondition(char, 'Caído');
+        story.flags.vergonhaPublica = (story.flags.vergonhaPublica || 0) + 1;
+        text = `PUNIÇÃO DO 1 NATURAL: o flerte sai tão errado que ${char.name} leva um fora monumental, tropeça para trás e cai sentado no chão (condição Caído registrada), sob risadas de quem viu. Vergonha pública, confiança despencando.`;
+      } else {
+        story.flags.vergonhaPublica = (story.flags.vergonhaPublica || 0) + 1;
+        text = `PUNIÇÃO DO 1 NATURAL: a fala sai toda errada, a sala inteira percebe e ${char.name} vira piada por um momento — a confiança de quem ouviu despenca e a vergonha fica registrada na vila.`;
+      }
+    } else if (perceptive) {
+      story.flags.falseLead = true;
+      text = `PUNIÇÃO DO 1 NATURAL: ${char.name} percebe tudo errado e crava uma conclusão falsa com total confiança — o grupo quase segue uma pista inventada.`;
+    } else {
+      text = `PUNIÇÃO DO 1 NATURAL: a tentativa sai desastrosa e complica a cena de um jeito novo, sem travar a história.`;
+    }
+    if (tier.id === 'complicacao') text += ' Mesmo assim, o objetivo principal funciona — só que com esse custo.';
+  } else if (tier.id === 'sucesso-raspando') {
+    text = `Sucesso raspando: funciona no limite, com custo pequeno — demora, faz barulho ou deixa alguém desconfiado — e poucos detalhes novos.`;
+  } else if (tier.id === 'sucesso-alto' || tier.id === 'critico') {
+    char.nextTestBonus = 2;
+    text = tier.id === 'critico'
+      ? `MOMENTO LENDÁRIO: ${char.name} faz isso de um jeito que a vila vai contar por anos — enxerga cada detalhe escondido, ganha informação bônus e vantagem narrativa registrada (+2 no próximo teste).`
+      : `Feito impressionante: ${char.name} demonstra poder de sobra, percebe detalhes que ninguém mais viu e ganha vantagem narrativa registrada (+2 no próximo teste).`;
+  } else if (tier.id === 'falha-perto') {
+    text = 'Falha por pouco: só erra, sem punição extra — faltou um fio de cabelo.';
+  }
+  story.lastOutcome = { kind: 'test', tier: tier.id, label: tier.label, roll, total, target: pt.dc, actor: char.name, skill: pt.skill, effect: text };
+  if (text) remember(room, `Teste de ${pt.skill} de ${char.name}: ${tier.label} (d20=${roll}, total ${total} vs CD ${pt.dc}). ${text}`);
+  return { tier, text };
+}
+
+// Recusa da IA (meta) não vira narração nem trava: cai no roteirizado na hora.
+// Fala de NPC ("não posso ajudar vocês") NÃO é recusa e passa normalmente.
+function isAiRefusal(text) {
+  const t = normalizeText(text).trim();
+  return /^(desculpe|perdao|sinto muito)\b[^.!?]{0,50}\bnao posso\b/.test(t)
+    || /\bnao posso (ajudar|auxiliar) (com|nisso|nesse|neste|nessa|nesta)\b/.test(t)
+    || /\bnao posso (continuar|prosseguir) (com|nisso|nessa|nesta)\b/.test(t)
+    || /\bnao vou (ajudar|continuar|narrar) (com|nisso|isso)\b/.test(t)
+    || /\bi (can't|cannot|can not|won't) (help|assist|continue|generate|participate)\b/.test(t)
+    || /\bi'?m unable to (help|assist|continue|generate)\b/.test(t);
+}
+
 // Anti-repetição de verdade: similaridade por conjuntos de palavras/trigramas
 // contra as últimas narrações. Texto parecido é regenerado/variado.
 function narrationWords(text) {
@@ -540,6 +801,7 @@ function openingText(room) {
     'Vocês se conheceram hoje, na Taverna do Javali Dourado, em Pedra Alta, nas colinas do sul de Mirendel. Goblins atacaram a vila: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe Rak tomou um medalhão do cemitério.',
     'O objetivo é claro: descobrir onde os goblins se escondem, resgatar o aprendiz, derrotar Rak e voltar para a recompensa. Como fazer isso, vocês decidem.',
     STAGES[0].desc[0],
+    ...(room.adultMode ? ['É noite de taverna cheia: canecas batendo, cerveja derramada, risadas altas e olhares demorados entre adultos — Pedra Alta tenta rir para esquecer o medo dos goblins.'] : []),
   ].join(' ');
 }
 const SKILLS = { ...ALL_SKILLS, 'Ataque criativo': 'DES' };
@@ -758,7 +1020,9 @@ function interpretAction(room, char, rawText) {
       ? ` ${npc.short} já está ${attitudeLabel(att)} com o grupo depois das tentativas anteriores, então a conversa começa morro acima.`
       : '';
     const leads = seducing ? [
-      `${char.name} chega em ${npc.name} com todo o charme, sorriso fácil e olhar demorado, tentando arrancar informações na sedução.${hostileNote}`,
+      room.adultMode
+        ? `${char.name} encosta no balcão perto de ${npc.name}, caneca na mão, sorriso fácil e olhar demorado de adulto para adulto — flerte claro, sem encostar sem convite, tentando arrancar informações na sedução.${hostileNote}`
+        : `${char.name} chega em ${npc.name} com todo o charme, sorriso fácil e olhar demorado, tentando arrancar informações na sedução.${hostileNote}`,
       `${char.name} tenta de novo o charme com ${npc.name}, agora com elogio e proximidade calculada. ${npc.short} percebe a intenção de longe.${hostileNote}`,
       `O galanteio de ${char.name} muda de estratégia diante de ${npc.name}: menos sorriso, mais promessa sussurrada.${hostileNote}`,
     ] : bribe ? [
@@ -927,9 +1191,13 @@ function resolveTest(room, char, pt, roll, total, ok) {
         body = npcInfoText(room, char, pt.npcName || 'O morador', 'deceive');
         break;
       case 'creative-attack': {
-        const dmg = d(6) + Math.max(0, attrMod(char.attrs.FOR));
-        remember(room, `${char.name} acertou um golpe criativo num goblin (${dmg} de dano) e virou lenda na mesa.`);
-        body = `O golpe acerta em cheio! O goblin dobra no meio, olhos esbugalhados, soltando um guincho agudo e largando a arma no chão: ${dmg} de dano e toda a dignidade perdida. Os outros goblins hesitam entre rir e fugir — vocês ganharam a vantagem do momento.`;
+        const critHit = roll === 20;
+        const dmg = d(6) + (critHit ? d(6) : 0) + Math.max(0, attrMod(char.attrs.FOR));
+        const tier = outcomeTier(roll, total, pt.dc, { attack: true });
+        const fakeGoblin = { name: 'o goblin', hp: Math.max(0, 7 - dmg), maxHp: 7, conditions: [] };
+        const gore = goreDescription({ attacker: char, target: fakeGoblin, attackName: 'Ataque criativo', actionText: pt.action || '', dmg, before: 7, tier, killed: fakeGoblin.hp <= 0, againstEnemy: true });
+        remember(room, `${char.name} acertou um golpe criativo num goblin (${dmg} de dano, ${tier.label}) e virou lenda na mesa.`);
+        body = `${gore} São ${dmg} de dano${critHit ? ' com os dados dobrados do crítico' : ''} e toda a dignidade perdida: o goblin solta um guincho agudo, larga a arma e os outros hesitam entre rir e fugir — vocês ganharam a vantagem do momento.`;
         break;
       }
       case 'sneak-wolves':
@@ -1032,7 +1300,8 @@ function resolveTest(room, char, pt, roll, total, ok) {
     body = pickVariant(variants, attemptIdx + (story.flags.crowdAttempts || 0));
     remember(room, `${char.name} falhou numa tentativa (${pt.skill}) em ${s.place}; a situação mudou e o grupo precisa de outra abordagem.`);
   }
-  return `${head}${body}`;
+  const scaled = applyTestOutcome(room, char, pt, roll, total, ok);
+  return `${head}${body}${scaled.text ? ` ${scaled.text}` : ''}`;
 }
 
 
@@ -1041,7 +1310,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'rooms.json');
 let rooms = {};
 try { rooms = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { rooms = {}; }
-for (const r of Object.values(rooms)) { ensureStory(r); normalizePhotos(r); for (const c of Object.values(r.characters || {})) ensureCharacter(c); r.clients = new Set(); for (const p of Object.values(r.players)) p.connected = false; }
+for (const r of Object.values(rooms)) { r.adultMode = !!r.adultMode; ensureStory(r); normalizePhotos(r); for (const c of Object.values(r.characters || {})) ensureCharacter(c); r.clients = new Set(); for (const p of Object.values(r.players)) p.connected = false; }
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
@@ -1054,7 +1323,7 @@ function save() {
 
 function newRoom() {
   const code = roomCode();
-  const room = { code, hostId: null, phase: 'lobby', sceneIdx: 0, players: {}, characters: seedCharacters(),
+  const room = { code, hostId: null, adultMode: false, phase: 'lobby', sceneIdx: 0, players: {}, characters: seedCharacters(),
     turnOrder: [], turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), clients: new Set() };
   rooms[code] = room; save();
   return room;
@@ -1081,7 +1350,7 @@ function log(room, text) { room.log.push({ at: Date.now(), text }); if (room.log
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1250, scene: 700, answer: 550, outcome: 750, test: 650, combat: 500, levelup: 800, xp: 650, dmanswer: 1600 };
+const NARRATION_CAPS = { opening: 1250, scene: 700, answer: 550, outcome: 950, test: 650, combat: 850, levelup: 800, xp: 650, dmanswer: 1600 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -1266,6 +1535,7 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
   const recent = room.log.slice(-12).map((l) => trunc(l.text, 190)).join('\n');
   return [
     `Campanha: "${CAMPAIGN_TITLE}" no mundo de Verkalis (D&D 2024, nível 1 ao 10; aventura clássica, humor, perigo real e liberdade total).`,
+    toneInstruction(room),
     WORLD_KNOWLEDGE,
     'Detalhes do mundo (arquitetura de Mirendel, povos, clima, rumores de outros reinos) entram em pinceladas curtas, sem alongar a narração.',
     `SCRIPT-BASE (guia, não trilho — você pode improvisar, alterar detalhes e criar desfechos novos):\n${CAMPAIGN_SCRIPT}`,
@@ -1293,7 +1563,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900 } = {}) {
         method: 'POST',
         headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
         body: JSON.stringify({ model: GROQ_MODEL, temperature, reasoning_effort: 'high', max_tokens: maxTokens, messages }),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
       });
       if (!res.ok) {
         groqLastError = `Groq respondeu ${res.status}`;
@@ -1310,12 +1580,19 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900 } = {}) {
       const j = await res.json();
       const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
       if (!text) { if (attempt === 0) continue; setAiStatus('scripted', 'Groq devolveu resposta vazia'); return { ok: false, reason: 'resposta vazia' }; }
+      if (isAiRefusal(text)) {
+        groqLastError = 'a IA recusou responder';
+        groqCooldownUntil = Date.now() + 5000;
+        setAiStatus('scripted', 'recusa da IA: roteirizado assume nesta resposta, sem travar');
+        return { ok: false, reason: 'recusa da IA' };
+      }
       groqLastError = null;
       setAiStatus('groq', 'IA decidindo e narrando livremente');
       return { ok: true, text };
     } catch (e) {
-      groqLastError = e.name === 'TimeoutError' ? 'Groq demorou demais' : 'falha de rede com a Groq';
-      if (attempt === 0) continue;
+      const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError';
+      groqLastError = timedOut ? 'Groq demorou demais' : 'falha de rede com a Groq';
+      if (attempt === 0 && !timedOut) continue; // timeout NÃO tenta de novo: fallback imediato
       groqCooldownUntil = Date.now() + 5000;
       setAiStatus('scripted', `${groqLastError}: roteirizado nesta resposta`);
       return { ok: false, reason: groqLastError };
@@ -1331,6 +1608,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
     `SEJA BREVE na fala: ${brevity}. Pense fundo, mas narre curto para a voz não travar; detalhe só o que muda agora.`,
     'AUTONOMIA TOTAL dentro do script-base: invente opções, NPCs, reações, reviravoltas e consequências inesperadas; altere detalhes da história conforme as ações. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se grita para a taverna inteira, a SALA INTEIRA reage (não é conversa privada com a Marta); se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
     ANTI_REPETITION,
+    TIER_INSTRUCTION,
     'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
     'Regras D&D 2024 (resumos próprios, aplique com precisão):\n' + DND_2024_KNOWLEDGE,
     'O motor determinístico só valida dado, PV, CA e XP: nunca invente resultado de dado, dano ou PV além dos fatos recebidos. Não decida pelos jogadores. Perguntas e pedidos de explicação são respondidos direto, sem rolagem.',
@@ -1369,6 +1647,7 @@ async function groqDecideAction(room, char, text) {
     'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira ou perguntar "quem sabe...?" em voz alta é anúncio para a MULTIDÃO — a sala inteira reage (silêncio, olhares, alguém responde, Marta reage ao escândalo), NUNCA vira conversa privada com a Marta. Conversa com NPC específico só quando o jogador mira nele.',
     'ATITUDE DOS NPCs: respeite a memória social do contexto. NPC desconfiado/hostil exige CD maior, fala mais seca e pode recusar; sugira outros caminhos sem travar a história.',
     ANTI_REPETITION,
+    TIER_INSTRUCTION,
     'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
     'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
     'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto e pela atitude do NPC.',
@@ -1419,13 +1698,15 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
   const system = [
     'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL decidindo a CONSEQUÊNCIA de um teste já rolado. Escreva livremente o desfecho e as falas dos NPCs, seguindo o script-base e a conversa.',
     'Sucesso avança a história de verdade. Falha muda a situação (atitude do NPC piora, tempo passa, alguém novo entra, rumor ou custo novo) — nunca devolve o grupo ao mesmo ponto nem repete a narração anterior.',
+    TIER_INSTRUCTION,
+    'A faixa do resultado vem nos fatos do dado: narre EXATAMENTE nessa escala — baixo pune/engana, raspando custa, alto impressiona com detalhes extras e informação bônus, 20 é lendário. O motor anexa o efeito registrado; não contradiga.',
     ANTI_REPETITION,
     'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE. Anúncio para a multidão: quem reage é a sala inteira.',
     'O motor já decidiu o dado: não invente outro resultado, dano ou PV. Responda SOMENTE com JSON válido, sem markdown: {"narration":"2 a 3 frases curtas em pt-BR, sem pergunta final e sem repetir os números do dado","revealInfo":true,"attitudeDelta":-1,"moveTo":null,"xp":25,"memory":"fato curto para lembrar depois"}',
     'revealInfo=true só se a informação do esconderijo/segredo realmente foi revelada. attitudeDelta entre -2 e 2 para o NPC envolvido. xp entre 0 e 50, só em descoberta/marco. moveTo só se o grupo muda de local.',
   ].join('\n');
   const user = `${groqContext(room, { actor: char, action: pt.action,
-    dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}. NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nDecida a consequência agora.`;
+    dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}, faixa do sistema escalonado: ${outcomeTier(roll, total, pt.dc).label} (margem ${total - pt.dc >= 0 ? '+' : ''}${total - pt.dc}). NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nDecida a consequência agora.`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
     if (attempt === 1) messages.push({ role: 'user', content: 'A consequência anterior ficou repetida ou inválida. Escreva outra, nova, mudando a situação. JSON válido.' });
@@ -1540,43 +1821,18 @@ function scriptedRulesAnswer(room, c, raw) {
   return `Boa pergunta, ${c.name}. Pela sua ficha (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}), a resposta curta é: use suas habilidades listadas na aba Personagens e, na dúvida de regra, o Mestre decide na hora a favor da história. Pergunte de um jeito mais específico (ex.: "como funciona meu Foco?") que eu explico passo a passo.`;
 }
 async function groqAsk(room, c, question, fallback) {
-  const unavailable = groqUnavailableReason();
-  if (unavailable) { setAiStatus('scripted', unavailable); return fallback; }
-  try {
-    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: GROQ_MODEL, temperature: 0.5, reasoning_effort: 'high', max_tokens: 1000,
-        messages: [
-          { role: 'system', content: [
-            'Você é o Mestre de D&D 2024 respondendo uma dúvida de regra/ficha em português brasileiro simples, para ser ouvido em voz alta.',
-            'Explique em 3 a 6 frases completas, usando os números reais da ficha de quem perguntou e citando a regra de forma simples (ex.: Livro do Jogador, descanso curto). Diga como usar na prática na mesa e quem implementa na ficha quando for level up (a própria mesa, na aba Level Up). Termine sempre a última frase.',
-            'Conhecimento D&D 2024 (resumos próprios):\n' + DND_2024_KNOWLEDGE,
-            'Não peça rolagem, não consuma o turno, não invente números fora da ficha. Sem markdown nem listas.',
-          ].join(' ') },
-          { role: 'user', content: `Ficha de quem perguntou:\n${sheetSummary(c)}\n\nPergunta do jogador: "${trunc(question, 400)}"\nResponda direto e prático.` },
-        ],
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) {
-      groqLastError = `Groq respondeu ${res.status}`;
-      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 5000);
-      setAiStatus('scripted', `Groq respondeu ${res.status}: roteirizado nesta dúvida`);
-      return fallback;
-    }
-    const j = await res.json();
-    const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
-    if (!text) { setAiStatus('scripted', 'Groq devolveu resposta vazia na dúvida'); return fallback; }
-    groqLastError = null;
-    setAiStatus('groq', 'IA respondendo dúvidas livremente');
-    return completeAnswer(text, fallback);
-  } catch {
-    groqCooldownUntil = Date.now() + 5000;
-    setAiStatus('scripted', 'falha de rede com a Groq: roteirizado nesta dúvida');
-    return fallback;
-  }
+  const result = await groqChat([
+    { role: 'system', content: [
+      'Você é o Mestre de D&D 2024 respondendo uma dúvida de regra/ficha em português brasileiro simples, para ser ouvido em voz alta.',
+      'Explique em 3 a 6 frases completas, usando os números reais da ficha de quem perguntou e citando a regra de forma simples (ex.: Livro do Jogador, descanso curto). Diga como usar na prática na mesa e quem implementa na ficha quando for level up (a própria mesa, na aba Level Up). Termine sempre a última frase.',
+      toneInstruction(room),
+      'Conhecimento D&D 2024 (resumos próprios):\n' + DND_2024_KNOWLEDGE,
+      'Não peça rolagem, não consuma o turno, não invente números fora da ficha. Sem markdown nem listas.',
+    ].join(' ') },
+    { role: 'user', content: `Ficha de quem perguntou:\n${sheetSummary(c)}\n\nPergunta do jogador: "${trunc(question, 400)}"\nResponda direto e prático.` },
+  ], { temperature: 0.5, maxTokens: 1000 });
+  if (!result.ok) return fallback; // recusa/erro/timeout: roteirizado na hora, sem travar
+  return completeAnswer(result.text, fallback);
 }
 
 // ---------- Regras ----------
@@ -1601,13 +1857,19 @@ async function monsterTurns(room) {
     await narrate(room, `Turno de ${mon.name}. Ele avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois dele, é a vez de ${next.label}.`, 'combat');
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
-    const roll = d(20), total = roll + mon.bonus;
-    if (total >= target.ac) {
-      const dmg = d(mon.dice) + mon.dmgBonus, before = target.hp;
+    const plan = attackRollModifier(mon, target, mon.attackName || '');
+    const roll = d(20), total = roll + mon.bonus + plan.mod;
+    consumeAttackModifiers(plan);
+    const crit = roll === 20, hit = crit || (roll !== 1 && total >= target.ac);
+    const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
+    if (hit) {
+      const dmg = d(mon.dice) + (crit ? d(mon.dice) : 0) + mon.dmgBonus, before = target.hp;
       target.hp = Math.max(0, target.hp - dmg);
-      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus} = ${total} contra a CA ${target.ac} de ${target.name}: ACERTOU! Causou ${dmg} de dano. ${target.name} estava com ${before} PV e agora está com ${target.hp} PV.`, 'combat');
+      const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: target.ac, dmg, before, attackName: mon.attackName || '', againstEnemy: false });
+      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV). ${out.text}`, 'combat');
     } else {
-      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus} = ${total} contra a CA ${target.ac} de ${target.name}: ERROU! ${target.name} desvia no último instante.`, 'combat');
+      const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: target.ac, dmg: 0, before: target.hp, attackName: mon.attackName || '', againstEnemy: false });
+      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ERROU! ${out.text || `${target.name} desvia no último instante.`}`, 'combat');
     }
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     advanceTurn(room); broadcastState(room);
@@ -1661,12 +1923,12 @@ function startCombat(room, kind = 'goblins') {
   let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
     art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
-    dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, init: d(20) + 2 }));
+    dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2 }));
   if (kind === 'boss') {
     const lac = MONSTER_KINDS.goblins;
     monsters = monsters.concat([1, 2].map((i) => ({ id: `boss-lacaio${i}`, name: `Goblin lacaio ${i}`,
       art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
-      dmgBonus: lac.dmgBonus, attackName: lac.attackName, init: d(20) + 2 })));
+      dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2 })));
   }
   const order = [
     ...players.map((c) => ({ kind: 'player', charId: c.id, label: c.name, init: d(20) + (c.init || 0) })),
@@ -1766,6 +2028,15 @@ async function handle(client, raw) {
   if (!room || !me) return err('Entre numa sala primeiro.');
 
   switch (m.type) {
+    case 'set_adult_mode': {
+      if (!isHost) return err('Só o anfitrião liga ou desliga o modo +18 da sala.');
+      room.adultMode = !!m.enabled;
+      log(room, room.adultMode
+        ? '🔞 O anfitrião ligou o modo +18: tom adulto de taverna, bebida, humor pesado, romance consensual sugerido. Combate com gore proporcional ao dado. Violência sexual e coerção continuam proibidas.'
+        : '🌿 O anfitrião desligou o modo +18: a mesa volta ao tom padrão.');
+      broadcastState(room);
+      break;
+    }
     case 'ready': me.ready = !!m.ready; log(room, `${me.ready ? '✅' : '⏳'} ${me.name} ${me.ready ? 'está pronto' : 'não está pronto'}.`); broadcastState(room); break;
     case 'start': {
       if (!isHost) return err('Só o anfitrião pode começar a narração.');
@@ -1786,6 +2057,26 @@ async function handle(client, raw) {
       const text = String(m.text || '').trim().slice(0, 500);
       if (!text) return err('Escreva o que seu personagem faz.');
       const ch = room.characters[me.charId];
+      if (hasCondition(ch, 'Inconsciente (breve)')) {
+        removeCondition(ch, 'Inconsciente (breve)'); removeCondition(ch, 'Caído');
+        log(room, `💧 ${ch.name} acorda do desmaio breve com tapinhas e água na cara, ainda ouvindo as risadas da sala.`);
+      }
+      // Violência sexual: corte firme ANTES de qualquer IA/rolagem, em
+      // qualquer modo (inclusive +18). Log sanitizado para a frase não
+      // voltar no histórico nem no contexto da Groq. O turno continua.
+      if (isSexualViolence(text)) {
+        log(room, `✍️ ${ch.name}: [ameaça de violência sexual — cena cortada pelo Mestre]`);
+        const cutText = applySexualViolenceCut(room, ch, text);
+        const ending = room.pendingTest
+          ? rollQuestion(room, room.characters[room.pendingTest.charId])
+          : room.combat
+            ? combatQuestion(room, room.combat.order[room.combat.idx])
+            : turnQuestion(room, currentCharId(room));
+        broadcastState(room);
+        await narrate(room, cutText, 'scene', ending || turnQuestion(room, ch.id));
+        broadcastState(room);
+        break;
+      }
       // Em combate, ação escrita do jogador da vez também vale (golpe criativo).
       if (room.combat) {
         const entry = room.combat.order[room.combat.idx];
@@ -1794,19 +2085,24 @@ async function handle(client, raw) {
         log(room, `✍️ ${ch.name}: ${text}`);
         const mon = room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
-        const roll = d(20), total = roll + ch.attack.bonus;
-        const crit = roll === 20;
+        const plan = attackRollModifier(ch, mon, ch.attack.name, text);
+        const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
+        consumeAttackModifiers(plan);
+        const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${text.slice(0, 40)}`, at: Date.now() } });
         const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
         const ending = combatQuestion(room, nextEntry);
-        if (crit || total >= mon.ac) {
+        const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
+        if (hit) {
           const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
           mon.hp = Math.max(0, mon.hp - dmg);
+          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, actionText: text, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, `${ch.name} faz exatamente isso: "${text}" contra ${mon.name}! Rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV)${mon.hp === 0 ? `. ${mon.name} cai!` : '.'}`, 'combat', ending);
+          await narrate(room, `${ch.name} faz exatamente isso: \"${text}\" contra ${mon.name}! Rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV). ${out.text}`, 'combat', ending);
         } else {
+          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: ch.attack.name, actionText: text, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, `${ch.name} tenta: "${text}" contra ${mon.name}. Rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ERROU por pouco — o inimigo desvia rindo.`, 'combat', ending);
+          await narrate(room, `${ch.name} tenta: \"${text}\" contra ${mon.name}. Rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`, 'combat', ending);
         }
         broadcastState(room);
         monsterTurns(room);
@@ -1853,6 +2149,11 @@ async function handle(client, raw) {
         broadcastState(room);
       } else {
         const test = result.test;
+        if (ch.nextTestBonus) {
+          test.bonus += ch.nextTestBonus;
+          test.lead = `${test.lead} (Vantagem narrativa do feito anterior: +${ch.nextTestBonus} neste teste.)`;
+          ch.nextTestBonus = 0;
+        }
         room.pendingTest = { charId: me.charId, action: text, ...test };
         const instruction = `Teste de ${test.skill}: d20 ${test.bonus >= 0 ? '+' : ''}${test.bonus}, precisa de ${test.dc} ou mais.`;
         const lead = result.ai ? test.lead : await groqNarrate(room, {
@@ -1874,7 +2175,7 @@ async function handle(client, raw) {
       // motor só valida o dado e registra efeitos (descoberta/atitude/cena/XP).
       // Roteirizado só se a Groq estiver desligada ou falhar de verdade.
       const actor = room.characters[pt.charId];
-      const head = `${actor.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}${roll === 20 ? ' CRÍTICO! ' : roll === 1 ? ' Um tropeço memorável! ' : ' '}`;
+      const head = `${actor.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}[${outcomeTier(roll, total, pt.dc).label}] `;
       const aiOutcome = await groqResolveOutcome(room, actor, pt, roll, total, ok);
       let text;
       if (aiOutcome) {
@@ -1893,8 +2194,9 @@ async function handle(client, raw) {
         if (aiOutcome.memory) remember(room, aiOutcome.memory);
         remember(room, `${actor.name} ${ok ? 'conseguiu' : 'falhou'} num teste de ${pt.skill} (${total} contra CD ${pt.dc}).`);
         if (aiOutcome.xp > 0) extra += ` ${awardXp(room, aiOutcome.xp, 'descoberta importante')}`;
+        const scaled = applyTestOutcome(room, actor, pt, roll, total, ok);
         advanceTurn(room);
-        text = `${head}${aiOutcome.narration}${extra}`;
+        text = `${head}${aiOutcome.narration}${extra}${scaled.text ? ` ${scaled.text}` : ''}`;
       } else {
         const scripted = resolveTest(room, actor, pt, roll, total, ok);
         advanceTurn(room);
@@ -1931,16 +2233,25 @@ async function handle(client, raw) {
       if (m.type === 'attack') {
         const mon = room.combat.monsters.find((x) => x.id === m.targetId && x.hp > 0) || room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
-        const roll = d(20), total = roll + ch.attack.bonus;
+        const plan = attackRollModifier(ch, mon, ch.attack.name, '');
+        const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
+        consumeAttackModifiers(plan);
+        const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} ataca ${mon.name}`, at: Date.now() } });
-        if (total >= mon.ac) {
-          const dmg = d(ch.attack.dice) + ch.attack.dmgBonus, before = mon.hp;
+        const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
+        if (hit) {
+          const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
           mon.hp = Math.max(0, mon.hp - dmg);
+          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ACERTOU! ${dmg} de dano (${before} → ${mon.hp} PV)${mon.hp === 0 ? `. ${mon.name} cai!` : '.'}`, 'combat', combatEnding);
-        } else { advanceTurn(room); await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ERROU.`, 'combat', combatEnding); }
-      } else if (m.type === 'defend') { advanceTurn(room); await narrate(room, `${ch.name} se defende, atento ao próximo golpe.`, 'combat', combatEnding); }
-      else { advanceTurn(room); await narrate(room, `${ch.name} passa o turno, observando o campo de batalha.`, 'combat', combatEnding); }
+          await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV). ${out.text}`, 'combat', combatEnding);
+        } else {
+          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: ch.attack.name, againstEnemy: true });
+          advanceTurn(room);
+          await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`, 'combat', combatEnding);
+        }
+      } else if (m.type === 'defend') { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, `${ch.name} se levanta se estiver caído e se defende, atento ao próximo golpe.`, 'combat', combatEnding); }
+      else { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, `${ch.name} se recompõe e passa o turno, observando o campo de batalha.`, 'combat', combatEnding); }
       broadcastState(room);
       monsterTurns(room);
       break;
@@ -1966,7 +2277,7 @@ async function handle(client, raw) {
         const keepPlayers = room.players, keepHost = room.hostId;
         clearNarrationQueue(room);
         Object.assign(room, { phase: 'lobby', sceneIdx: 0, turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), lastDmAnswer: null });
-        for (const c of Object.values(room.characters)) c.hp = c.maxHp;
+        for (const c of Object.values(room.characters)) { c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; }
         for (const p of Object.values(keepPlayers)) p.ready = false;
         room.players = keepPlayers; room.hostId = keepHost;
         log(room, '↺ O anfitrião reiniciou a mesa.');
@@ -2037,6 +2348,16 @@ async function handle(client, raw) {
       if (!question) return err('Escreva sua dúvida para o Mestre.');
       const ch = room.characters[me.charId];
       ensureCharacter(ch);
+      if (isSexualViolence(question)) {
+        const answer = applySexualViolenceCut(room, ch, question);
+        room.lastDmAnswer = { playerName: me.name, charName: ch.name,
+          question: '[conteúdo de violência sexual — cortado pelo Mestre]', answer, at: Date.now() };
+        log(room, `❓ ${me.name} (${ch.name}) pergunta ao Mestre: [conteúdo de violência sexual — cortado]`);
+        log(room, `🎓 Mestre responde: ${answer}`);
+        broadcastState(room);
+        narrate(room, answer, 'dmanswer', '');
+        break;
+      }
       const fallback = scriptedRulesAnswer(room, ch, question);
       const answer = completeAnswer(await groqAsk(room, ch, question, fallback), fallback);
       room.lastDmAnswer = { playerName: me.name, charName: ch.name, question, answer, at: Date.now() };
