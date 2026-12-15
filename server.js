@@ -250,11 +250,47 @@ function awardXp(room, amount, reason) {
 // possíveis. O Mestre IA improvisa o resto a partir das falas dos jogadores;
 // o motor determinístico continua dono de dados, PV, CA, XP e combate.
 const CAMPAIGN_TITLE = 'Os Goblins de Pedra Alta';
+// Mundo de Verkalis (mapa em public/mapa-verkalis.jpg): a campanha começa em
+// Pedra Alta, vila nas colinas verdes do sul de Mirendel, e o arco nível 1-10
+// viaja pelos reinos. O Mestre conhece o mundo ao redor para narrar com
+// riqueza de detalhes (povos, clima, arquitetura, rumores) sem alongar.
+const WORLD = {
+  name: 'Verkalis', mapImage: '/mapa-verkalis.jpg',
+  currentRegion: 'Mirendel', currentPlace: 'Pedra Alta',
+  marker: { x: 40.5, y: 80, label: 'Vocês estão aqui — Pedra Alta, nas colinas do sul de Mirendel' },
+  regions: [
+    { id: 'mirendel', name: 'Mirendel', x: 47, y: 73, current: true,
+      desc: 'Reino verde e próspero do centro-sul: capital de torres azuis e telhados laranja, vilas de pedra entre florestas e campos. É aqui que fica Pedra Alta. Gente acolhedora, guardas da estrada e tavernas cheias de viajantes.' },
+    { id: 'barim', name: 'Barim', x: 86, y: 36,
+      desc: 'Terras de florestas e rios a leste, de caçadores, lenhadores e vilas de madeira. Rumor: lobos enormes e algo antigo dormindo sob as árvores.' },
+    { id: 'alandor', name: 'Alandor', x: 88, y: 72,
+      desc: 'Costa sudeste de portos e falésias, marinheiros e mercadores. Navios partem para Eudoria; piratas rondam as rotas.' },
+    { id: 'eudoria', name: 'Eudoria', x: 83, y: 93,
+      desc: 'Ilha élfica ao sudeste, de torres claras entre lagos e névoa. Os elfos guardam magia antiga e recebem poucos visitantes.' },
+    { id: 'mondor', name: 'Mondor', x: 36, y: 92,
+      desc: 'Montanhas do sul, reino dos anões: forjas, minas e salões de pedra. O templo onde Daichi treinou fica nas encostas de Mondor.' },
+    { id: 'daesir', name: 'Daesir', x: 15, y: 58,
+      desc: 'Deserto do oeste, de oásis, caravanas e ruínas enterradas na areia. Dizem que uma pirâmide guarda um tesouro amaldiçoado.' },
+    { id: 'notoria', name: 'Notória', x: 42, y: 52,
+      desc: 'Terras áridas do centro-oeste, com uma cidade sombria de torres roxas. Cultos e segredos: o símbolo da carta de Rak lembra os cultistas de Notória.' },
+    { id: 'volkrannis', name: 'Volkrannis', x: 61, y: 57,
+      desc: 'Ilha vulcânica no coração do mar interior: lava, cinzas e ferreiros que forjam com fogo da montanha. Dragões sobrevoam o vulcão.' },
+    { id: 'braham', name: 'Braham', x: 55, y: 17,
+      desc: 'Norte gelado de pinheiros nevados e um castelo roxo entre montanhas. Clãs do gelo e bestas brancas.' },
+    { id: 'unjatran', name: 'Unjatran', x: 20, y: 20,
+      desc: 'Extremo norte de neve e lagos congelados, terra de xamãs e espíritos do inverno.' },
+  ],
+};
+const WORLD_KNOWLEDGE = [
+  'MUNDO: Verkalis. A campanha começa em Pedra Alta, vila nas colinas verdes do sul de Mirendel (reino central de torres azuis, florestas e vilas de pedra; a capital fica a alguns dias de estrada ao norte).',
+  'Reinos ao redor (use em rumores, viajantes e detalhes, sem alongar): Barim (florestas e caçadores, leste), Alandor (portos do sudeste), Eudoria (ilha élfica), Mondor (montanhas e anões do sul, onde fica o templo de Daichi), Daesir e Notória (deserto e cidade sombria de cultos, oeste), Volkrannis (ilha vulcânica), Braham e Unjatran (neve do norte).',
+  'Distâncias de estrada: capital de Mirendel a 3 dias; Mondor a 4 dias ao sul; Barim a 1 semana a leste; Alandor a 10 dias; deserto de Daesir a 2 semanas. Viagem longa só com preparo, suprimentos e motivo.',
+].join('\n');
 const CAMPAIGN_SCRIPT = [
-  'Capítulo 1 (níveis 1-2): goblins roubaram suprimentos da vila de Pedra Alta, sequestraram o aprendiz do ferreiro e o chefe Rak tomou um medalhão de Myrkul do cemitério. Começa na Taverna do Javali Dourado; investigar na vila, seguir rastros na floresta, entrar na dungeon, resgatar o aprendiz, derrotar Rak e voltar por recompensa e XP.',
+  'Mundo de Verkalis, capítulo 1 (níveis 1-2) em Mirendel: goblins roubaram suprimentos da vila de Pedra Alta, nas colinas do sul do reino, sequestraram o aprendiz do ferreiro e o chefe Rak tomou um medalhão de Myrkul do cemitério. Começa na Taverna do Javali Dourado; investigar na vila, seguir rastros na floresta, entrar na dungeon, resgatar o aprendiz, derrotar Rak e voltar por recompensa e XP.',
   'NPCs: Marta, taverneira esperta que ouve tudo; prefeito Tomás, medroso mas honesto, oferece 150 peças de ouro; Bruna, ferreira, mãe do aprendiz sequestrado (Pipo); Élio, caçador que viu rastros; Rak, chefe goblin vaidoso e covarde quando perde; goblins comuns gananciosos e engraçados, perigosos em grupo.',
   'Segredos que o Mestre pode revelar conforme as ações: os goblins têm medo de lobos e de fogo; há uma entrada lateral na dungeon; Rak guarda o medalhão e uma carta com um símbolo de culto (gancho do capítulo 2).',
-  'Arco até o nível 10: cap. 2 o culto do símbolo (níveis 3-4), cap. 3 a floresta que adoece (5-6), cap. 4 a cidade e a guilda (7-8), cap. 5 o senhor dos mortos desperta (9-10). Cada capítulo fecha com recompensa, XP e escolha dos jogadores.',
+  'Arco até o nível 10 viajando por Verkalis: cap. 2 o culto do símbolo na estrada e na capital de Mirendel (níveis 3-4), cap. 3 a floresta que adoece em Barim e os anões de Mondor (5-6), cap. 4 portos de Alandor, ilha élfica de Eudoria e a guilda (7-8), cap. 5 o senhor dos mortos desperta entre Notória e o vulcão de Volkrannis (9-10). Cada capítulo fecha com recompensa, XP e escolha dos jogadores.',
 ].join('\n');
 // Resumos próprios das regras D&D 2024 (Livro do Jogador, Livro do Mestre e
 // Manual dos Monstros) para o Mestre aplicar com precisão, sem texto protegido.
@@ -271,9 +307,9 @@ const DND_2024_KNOWLEDGE = [
   'Magias: CD = 8 + proficiência + modificador do atributo de conjuração; ataque de magia = proficiência + modificador. Concentração: ao sofrer dano, teste de Constituição CD 10 ou metade do dano, o maior. Truques não gastam espaço.',
 ].join('\n');
 const BACKGROUNDS = {
-  daichi: 'Daichi no Ikari, monge criado por lobos após perder a aldeia e treinado nas montanhas pelo mestre Thuli; parou na taverna a caminho de proteger quem precisa, busca equilíbrio e só ataca para se defender ou proteger alguém.',
-  destruidor: 'O Destruidor de Éons, dragonborn verde de 237 anos e druida do Druida Ancião; veio à vila porque a floresta ao redor está em desequilíbrio e os animais fugiram dos goblins.',
-  vayl: 'Vayl, o levantador de mortos, elfo drow e bruxo de Myrkul; os mortos da vila sussurraram que goblins roubaram um medalhão de Myrkul do cemitério, e ele veio cobrar.',
+  daichi: 'Daichi no Ikari, monge criado por lobos após perder a aldeia e treinado pelo mestre Thuli num templo nas encostas de Mondor; desceu para Mirendel protegendo viajantes e parou em Pedra Alta; busca equilíbrio e só ataca para se defender ou proteger alguém.',
+  destruidor: 'O Destruidor de Éons, dragonborn verde de 237 anos e druida do Druida Ancião; veio de Barim porque a mata de Pedra Alta, em Mirendel, está em desequilíbrio e os animais fugiram dos goblins.',
+  vayl: 'Vayl, o levantador de mortos, elfo drow e bruxo de Myrkul, vindo de Notória; os mortos sussurraram que goblins roubaram um medalhão de Myrkul do cemitério, e ele veio cobrar.',
 };
 const NPCS = [
   { id: 'marta', name: 'Marta, a taverneira', place: 'taverna', match: /(marta|taverneira|taverna|garçom|garcom|balcão|balcao)/ },
@@ -284,19 +320,19 @@ const NPCS = [
   { id: 'pipo', name: 'Pipo, o aprendiz', place: 'interior', match: /(pipo|aprendiz|prisioneiro|refém|refem)/ },
 ];
 const STAGES = [
-  { id: 'taverna', title: 'A Taverna do Javali Dourado', place: 'a taverna da vila de Pedra Alta',
+  { id: 'taverna', title: 'A Taverna do Javali Dourado', place: 'a Taverna do Javali Dourado, em Pedra Alta, no sul de Mirendel',
     goal: 'Descobrir o que os goblins fizeram e decidir como ajudar a vila',
     image: '/cena-taverna.jpg',
-    prompt: 'cozy medieval tavern interior at night, fireplace, wooden tables, worried villagers and three adventurers, innkeeper behind counter',
-    desc: ['Lareira acesa, canecas na mesa e moradores falando baixo. Marta, a taverneira, limpa um copo e observa vocês: gente nova na vila, bem quando os goblins atacaram.'],
+    prompt: 'cozy medieval tavern interior at night in a green kingdom village, stone fireplace, wooden tables and benches, golden boar sign, worried villagers, merchant traveler, three adventurers, innkeeper behind counter, warm candlelight',
+    desc: ['Lareira acesa e moradores falando baixo sob o brasão do javali dourado. Marta, a taverneira, observa vocês: gente nova em Pedra Alta, bem quando os goblins atacaram. Um mercador de Alandor fala de piratas, mas o medo aqui é goblin.'],
     suggestions: ['Perguntar a Marta sobre os ataques', 'Ouvir as conversas da taverna', 'Pedir comida e observar quem está com medo'] },
-  { id: 'vila', title: 'A Vila de Pedra Alta', place: 'a praça da vila de Pedra Alta',
+  { id: 'vila', title: 'A Vila de Pedra Alta', place: 'a praça de Pedra Alta, vila de pedra nas colinas verdes de Mirendel',
     goal: 'Investigar os ataques, falar com o prefeito e se preparar',
     image: '/cena-vila.jpg',
     prompt: 'small medieval village square at dusk, stone houses, worried villagers, blacksmith forge, dark forest in background',
-    desc: ['Casas de pedra, uma forja apagada e vizinhos cochichando. O prefeito Tomás torce as mãos na praça; Bruna, a ferreira, procura o filho aprendiz que os goblins levaram.'],
+    desc: ['Casas de pedra de telhado laranja, típicas de Mirendel, uma forja apagada e vizinhos cochichando. Ao sul, as montanhas de Mondor desenham o horizonte. O prefeito Tomás torce as mãos na praça; Bruna, a ferreira, procura o filho aprendiz que os goblins levaram.'],
     suggestions: ['Falar com o prefeito Tomás', 'Consolar Bruna e perguntar do filho', 'Comprar suprimentos e tochas'] },
-  { id: 'floresta', title: 'A Floresta dos Sussurros', place: 'a trilha na floresta ao redor da vila',
+  { id: 'floresta', title: 'A Floresta dos Sussurros', place: 'a trilha na floresta ao redor de Pedra Alta, em Mirendel',
     goal: 'Seguir os rastros dos goblins até o esconderijo deles',
     image: '/cena-floresta-trilha.jpg',
     prompt: 'narrow trail in dense dark forest, goblin footprints in mud, mist between ancient trees, dawn light',
@@ -320,11 +356,11 @@ const STAGES = [
     prompt: 'goblin chief on a scrap throne in a dungeon hall, wearing a stolen skull medallion, goblin minions, torches',
     desc: ['Rak, o chefe goblin, senta num trono de sucata com o medalhão de Myrkul no peito, cercado de lacaios. Ele sorri com dentes tortos: "Humanos! Vieram pagar pedágio?"'],
     suggestions: ['Negociar com Rak', 'Intimidar Rak e os lacaios', 'Atacar Rak primeiro'] },
-  { id: 'retorno', title: 'Heróis de Pedra Alta', place: 'a vila de Pedra Alta, em festa',
+  { id: 'retorno', title: 'Heróis de Pedra Alta', place: 'Pedra Alta, em Mirendel, em festa',
     goal: 'Receber a recompensa e decidir o próximo passo da jornada',
     image: '/cena-vila.jpg',
     prompt: 'medieval village celebrating at golden hour, grateful villagers, adventurers returning heroes, tavern feast',
-    desc: ['A vila inteira saiu à praça. Bruna abraça Pipo, o prefeito entrega a recompensa e Marta já separou a melhor mesa da taverna. Mas a carta achada com Rak traz um símbolo estranho...'],
+    desc: ['A vila inteira saiu à praça. Bruna abraça Pipo, o prefeito entrega a recompensa e Marta já separou a melhor mesa da taverna. Mas a carta achada com Rak traz um símbolo estranho, parecido com os dos cultistas de Notória...'],
     suggestions: ['Celebrar na taverna', 'Examinar a carta do símbolo estranho', 'Descansar e se preparar para a estrada'] },
 ];
 const newStory = () => ({ version: 2, campaign: 'goblins-pedra-alta', stage: 0, clues: [], discoveries: [],
@@ -392,9 +428,16 @@ function sceneOf(room) {
   return { id: s.id, title: s.title, place: s.place, objective: objectiveOf(room), text: s.desc[0],
     description: s.desc[0], suggestions: s.suggestions,
     image: img.url, fallbackImage: img.fallback, imagePrompt: img.prompt, imageKey: img.key,
-    map: { image: '/mapa-regiao.svg', current: s.id,
+    map: { image: WORLD.mapImage, world: WORLD.name, region: WORLD.currentRegion,
+      regionDesc: WORLD.regions[0].desc, marker: WORLD.marker, current: s.id,
+      regions: WORLD.regions.map((r) => ({ id: r.id, name: r.name, desc: r.desc, x: r.x, y: r.y,
+        current: !!r.current })),
       locations: STAGES.map((st, i) => ({ id: st.id, name: st.title, stage: i,
-        discovered: story.discoveredStages.includes(i), current: i === story.stage })) } };
+        discovered: story.discoveredStages.includes(i), current: i === story.stage })),
+      localMap: s.id === 'taverna'
+        ? { image: '/mapa-taverna.jpg', title: 'Planta da Taverna do Javali Dourado',
+            caption: 'Vista de cima: salão com lareira e mesas, balcão em L com bancos, cozinha e despensa ao fundo, escadas para os quartos. Cada quadrado da grade vale 1,5 m.' }
+        : null } };
 }
 function presentCharacters(room) {
   const ids = room.turnOrder.filter((id) => room.characters[id]?.ownerId
@@ -406,9 +449,9 @@ function openingText(room) {
   const intros = chars.map((c) => BACKGROUNDS[c.id]
     || `${c.name}, ${c.cls} de nível ${c.level}, chegou à vila procurando trabalho de aventureiro.`);
   return [
-    `Bem-vindos a "${CAMPAIGN_TITLE}", uma aventura clássica de D&D.`,
+    `Bem-vindos a Verkalis, e a "${CAMPAIGN_TITLE}", uma aventura clássica de D&D no reino de Mirendel.`,
     intros.join(' '),
-    'Vocês se conheceram hoje, na Taverna do Javali Dourado. Goblins atacaram a vila de Pedra Alta: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe deles, Rak, tomou um medalhão do cemitério.',
+    'Vocês se conheceram hoje, na Taverna do Javali Dourado, em Pedra Alta, nas colinas do sul de Mirendel. Goblins atacaram a vila: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe Rak tomou um medalhão do cemitério.',
     'O objetivo é claro: descobrir onde os goblins se escondem, resgatar o aprendiz, derrotar Rak e voltar para a recompensa. Como fazer isso, vocês decidem.',
     STAGES[0].desc[0],
   ].join(' ');
@@ -466,7 +509,7 @@ function npcFor(room, t) {
 function answerQuestion(room, char, t) {
   const story = ensureStory(room), s = stageOf(room);
   if (/(não entendi|nao entendi|explique|explica|quais.*opç|opcoes|opções|o que está acontecendo|o que esta acontecendo|me situe|resuma|descreva|descrição|o que (eu )?vejo)/.test(t))
-    return `${char.name}, vocês estão em ${s.place}. ${s.desc[0]} Objetivo do momento: ${s.goal}. Sugestões, sem limitar vocês: ${s.suggestions.join('; ')}. Ou façam qualquer outra coisa que imaginarem.`;
+    return `${char.name}, vocês estão em ${s.place}. ${s.desc[0]} Sugestões, sem limitar vocês: ${s.suggestions.join('; ')}.`;
   if (/(pista|informação|informacao|descobr|aprend|sabemos|o que sabemos)/.test(t)) {
     if (!story.discoveries.length) return `${char.name}, vocês ainda não descobriram nada concreto. Sabem o básico: goblins atacaram Pedra Alta, levaram o aprendiz Pipo e o chefe Rak tem um medalhão roubado. Conversar com Marta, o prefeito ou o caçador pode revelar onde eles se escondem.`;
     return `${char.name}, o que vocês já descobriram: ${story.discoveries.map((x, i) => `${i + 1}. ${x.name} — ${x.detail}`).join(' ')}`;
@@ -484,6 +527,13 @@ function answerQuestion(room, char, t) {
     return story.flags.knowsDungeon
       ? `Vocês já sabem: os goblins se escondem numa dungeon na floresta, seguindo a trilha depois da vila. O chefe é Rak, vaidoso e perigoso com lacaios por perto.`
       : `Ainda não sabem onde os goblins se escondem. Marta ouve tudo na taverna, o caçador Élio viu rastros e o prefeito oferece 150 peças de ouro pelo resgate. Perguntem, investiguem ou sigam para a floresta.`;
+  if (/(verkalis|mirendel|reino|mundo|mapa|barim|alandor|eudoria|mondor|daesir|notória|notoria|volkrannis|braham|unjatran)/.test(t)) {
+    const region = WORLD.regions.find((r) => t.includes(r.name.toLowerCase())
+      || t.includes(r.id));
+    if (region && region.id !== 'mirendel')
+      return `${region.name}: ${region.desc} Vocês estão em Pedra Alta, em Mirendel — dá para ver no mapa de Verkalis, na aba Mapa.`;
+    return `Vocês estão em Pedra Alta, vila nas colinas do sul de Mirendel, no mundo de Verkalis. Mirendel é o reino verde do centro-sul, de torres azuis e vilas de pedra; ao redor ficam Mondor (anões, sul), Barim (florestas, leste), Alandor (portos), Eudoria (ilha élfica), Daesir e Notória (deserto e cultos, oeste), Volkrannis (vulcão) e o norte gelado de Braham e Unjatran. O mapa completo está na aba Mapa.`;
+  }
   if (/(vida|pv|machuc|ferid)/.test(t)) {
     const hp = presentCharacters(room).map((c) => `${c.name} está com ${c.hp} de ${c.maxHp} pontos de vida`).join('; ');
     return `${hp}.`;
@@ -1016,7 +1066,9 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
   const memory = story.memory.slice(-14).join('\n');
   const recent = room.log.slice(-12).map((l) => trunc(l.text, 190)).join('\n');
   return [
-    `Campanha: "${CAMPAIGN_TITLE}" (D&D 2024, nível 1 ao 10; aventura clássica, humor, perigo real e liberdade total).`,
+    `Campanha: "${CAMPAIGN_TITLE}" no mundo de Verkalis (D&D 2024, nível 1 ao 10; aventura clássica, humor, perigo real e liberdade total).`,
+    WORLD_KNOWLEDGE,
+    'Detalhes do mundo (arquitetura de Mirendel, povos, clima, rumores de outros reinos) entram em pinceladas curtas, sem alongar a narração.',
     `SCRIPT-BASE (guia, não trilho — você pode improvisar, alterar detalhes e criar desfechos novos):\n${CAMPAIGN_SCRIPT}`,
     `Cena atual: ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
     `Informações descobertas: ${discoveries}`,
