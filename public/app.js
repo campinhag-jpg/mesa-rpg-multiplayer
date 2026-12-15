@@ -40,8 +40,8 @@ function renderCharChoices() {
     `<button type="button" class="char-choice ${c.id===selectedChar?'selected':''}" data-char="${c.id}">
        <img class="char-thumb" src="${c.id===selectedChar && myPhoto ? myPhoto : (c.photo || DEFAULT_ART[c.id] || GENERIC_ART)}"
          onerror="this.onerror=null;this.src='${FALLBACK_ART[c.id] || GENERIC_ART}'" alt="Retrato de ${esc(c.name)}">
-       <span><strong>${esc(c.name)}</strong> · ${esc(c.cls)} nível ${c.level || 1} · ${c.hp}/${c.maxHp || c.hp} PV · CA ${c.ac}${c.xp ? ` · ${c.xp} XP` : ''}<br>
-       <span class="muted small">💾 ficha salva${c.ownerName ? ` · jogador: ${esc(c.ownerName)}` : ''}</span></span></button>`).join('');
+       <span><strong>${esc(c.name)}</strong> · ${esc(c.species ? c.species + ' · ' : '')}${esc(c.cls)} nível ${c.level || 1} · ${c.hp}/${c.maxHp || c.hp} PV · CA ${c.ac}${c.xp ? ` · ${c.xp} XP` : ''}<br>
+       <span class="muted small">💾 ficha salva${c.accountName || c.ownerName ? ` · jogador: ${esc(c.accountName || c.ownerName)}` : ''}${c.requiresPassword ? ' · 🔐 pede senha' : ''}</span></span></button>`).join('');
   document.querySelectorAll('[data-char]').forEach((b) => b.onclick = () => {
     selectedChar = b.dataset.char;
     renderCharChoices();
@@ -101,15 +101,55 @@ $('#modeJoin').onclick = () => setMode('join');
 function setMode(m) { mode = m; $('#modeCreate').classList.toggle('active', m==='create'); $('#modeJoin').classList.toggle('active', m==='join'); $('#codeWrap').hidden = m !== 'join'; }
 const params = new URLSearchParams(location.search);
 if (params.get('sala')) { setMode('join'); $('#roomCode').value = params.get('sala').toUpperCase(); }
-$('#newCharToggle').onchange = (e) => { $('#newCharForm').hidden = !e.target.checked; };
-$('#ncImportBtn').onclick = () => {
-  const t = $('#ncImport').value;
-  const grab = (re) => (t.match(re) || [])[1];
-  if (grab(/nome[:\s]+([^\n,]+)/i)) $('#ncName').value = grab(/nome[:\s]+([^\n,]+)/i).trim();
-  if (grab(/classe[:\s]+([^\n,]+)/i)) $('#ncCls').value = grab(/classe[:\s]+([^\n,]+)/i).trim();
-  if (grab(/\bPV[:\s]+(\d+)/i)) $('#ncHp').value = grab(/\bPV[:\s]+(\d+)/i);
-  if (grab(/\bCA[:\s]+(\d+)/i)) $('#ncAc').value = grab(/\bCA[:\s]+(\d+)/i);
-  toast('Ficha preenchida a partir do texto. Confira os campos.');
+$('#newCharToggle').onchange = (e) => {
+  $('#newCharForm').hidden = !e.target.checked;
+  $('#sheetPassword').closest('label').hidden = e.target.checked;
+};
+let importFileDataUrl = '';
+$('#importFileBtn').onclick = () => $('#importFile').click();
+$('#importFile').onchange = (e) => {
+  const file = e.target.files[0];
+  importFileDataUrl = '';
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { $('#importStatus').textContent = 'Arquivo grande demais: limite de 5 MB por ficha.'; e.target.value = ''; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    importFileDataUrl = String(reader.result || '');
+    $('#importStatus').textContent = `Arquivo pronto: ${file.name}. Agora toque em “Ler ficha com a IA”.`;
+  };
+  reader.onerror = () => { $('#importStatus').textContent = 'Não consegui ler esse arquivo. Tente outro PDF/imagem ou cole o texto.'; };
+  reader.readAsDataURL(file);
+};
+function fillSheetPreview(c) {
+  const set = (id, v) => { const el = $(id); if (el && v !== undefined && v !== null && v !== '') el.value = v; };
+  set('#ncName', c.name); set('#ncSpecies', c.species); set('#ncCls', c.cls);
+  set('#ncSubclass', c.subclass); set('#ncLevel', c.level); set('#ncHp', c.maxHp ?? c.hp);
+  set('#ncAc', c.ac); set('#ncInit', c.init); set('#ncSpeed', c.speed);
+  set('#ncAttackName', c.attack?.name); set('#ncAttackBonus', c.attack?.bonus);
+  set('#ncAttackDice', c.attack?.dice); set('#ncDmgBonus', c.attack?.dmgBonus);
+  for (const k of ['FOR','DES','CON','INT','SAB','CAR']) set('#ncAttr' + k, c.attrs?.[k]);
+  set('#ncSkills', (c.skillsProficient || []).join(', '));
+  set('#ncFeatures', (c.extraFeatures || []).map((f) => f.desc ? `${f.name} — ${f.desc}` : f.name).join('\n'));
+  set('#ncSpells', (c.spells || []).join('\n'));
+  set('#ncEquipment', (c.equipment || []).join('\n'));
+  set('#ncBackground', c.background); set('#ncObjective', c.objective);
+}
+$('#importReadBtn').onclick = async () => {
+  const text = $('#importText').value.trim();
+  if (!text && !importFileDataUrl) { $('#importStatus').textContent = 'Escolha o PDF/imagem da ficha ou cole o texto dela primeiro.'; return; }
+  $('#importStatus').textContent = '🤖 A IA está lendo a ficha inteira…';
+  $('#importReadBtn').disabled = true;
+  try {
+    const res = await fetch('/api/import-sheet', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(importFileDataUrl ? { fileDataUrl: importFileDataUrl } : { text }) });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || 'Não consegui ler a ficha.');
+    fillSheetPreview(j.character);
+    $('#importStatus').textContent = `✅ ${j.note || 'Ficha lida!'} Confira a prévia abaixo, corrija o que quiser, crie sua senha e entre na mesa.`;
+    toast('📥 Ficha importada para a prévia. Confira os campos!');
+  } catch (err) {
+    $('#importStatus').textContent = err.message + ' Você também pode preencher a prévia manualmente.';
+  } finally { $('#importReadBtn').disabled = false; }
 };
 
 function toast(text) { const t = $('#toast'); t.textContent = text; t.hidden = false; setTimeout(() => t.hidden = true, 4200); }
@@ -120,18 +160,37 @@ $('#enterBtn').onclick = () => {
   try { const u = new SpeechSynthesisUtterance(''); speechSynthesis.speak(u); } catch {}
   const playerName = $('#playerName').value.trim();
   if (!playerName) { $('#loginError').textContent = 'Diga seu nome de jogador.'; return; }
+  if ($('#newCharToggle').checked) {
+    if (!$('#ncName').value.trim()) { $('#loginError').textContent = 'A ficha nova precisa de um nome (importe ou preencha a prévia).'; return; }
+    const pin = $('#ncPassword').value.trim();
+    if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
+    if (pin !== $('#ncPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha de 8 dígitos nos dois campos.'; return; }
+  } else if (!/^\d{8}$/.test($('#sheetPassword').value.trim())) {
+    $('#loginError').textContent = 'Digite a senha de 8 dígitos da ficha escolhida.';
+    return;
+  }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => {
     const base = { playerName, photo: myPhoto || undefined };
     if ($('#newCharToggle').checked) {
-      base.newCharacter = { name: $('#ncName').value, cls: $('#ncCls').value, level: +$('#ncLevel').value,
-        hp: +$('#ncHp').value, ac: +$('#ncAc').value, init: +$('#ncInit').value,
-        attackName: $('#ncAttackName').value, attackBonus: +$('#ncAttackBonus').value,
-        attackDice: +$('#ncAttackDice').value, dmgBonus: +$('#ncDmgBonus').value,
+      const lines = (id) => $(id).value.split(/[\n;,]+/).map((x) => x.trim()).filter(Boolean);
+      base.accountPassword = $('#ncPassword').value.trim();
+      base.newCharacter = { name: $('#ncName').value, species: $('#ncSpecies').value,
+        cls: $('#ncCls').value, subclass: $('#ncSubclass').value, level: +$('#ncLevel').value,
+        hp: +$('#ncHp').value, maxHp: +$('#ncHp').value, ac: +$('#ncAc').value, init: +$('#ncInit').value,
+        speed: +$('#ncSpeed').value,
+        attack: { name: $('#ncAttackName').value, bonus: +$('#ncAttackBonus').value,
+          dice: +$('#ncAttackDice').value, dmgBonus: +$('#ncDmgBonus').value },
         attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) => [k, +$('#ncAttr'+k).value])),
-        objective: $('#ncObjective').value, photo: myPhoto };
-    } else base.characterId = selectedChar;
+        skillsProficient: lines('#ncSkills'),
+        extraFeatures: lines('#ncFeatures').map((line) => {
+          const [name, ...rest] = line.split(' — ');
+          return { level: 1, name: name.trim(), desc: rest.join(' — ').trim() };
+        }),
+        spells: lines('#ncSpells'), equipment: lines('#ncEquipment'),
+        background: $('#ncBackground').value, objective: $('#ncObjective').value, photo: myPhoto };
+    } else { base.characterId = selectedChar; base.sheetPassword = $('#sheetPassword').value.trim(); }
     send(mode === 'create' ? { type:'create_room', ...base } : { type:'join_room', code: $('#roomCode').value.trim().toUpperCase(), ...base });
   };
   ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
@@ -156,6 +215,8 @@ function onMessage(m) {
   }
   if (m.type === 'characters_imported') toast(`💾 ${m.count} ficha(s) restaurada(s) do backup!`);
   if (m.type === 'host_saves') { hostSaves = m; if (state) renderLibraryBox(); }
+  if (m.type === 'host_password_reset')
+    alert(`🔐 Senha temporária da ficha de ${m.name}:\n\n${m.tempPassword}\n\nPasse para o dono da ficha. Ela aparece só agora, uma única vez.`);
   if (m.type === 'narration') playNarration(m.narration);
   if (m.type === 'dice') animateDice(m.dice);
   if (m.type === 'control') applyControl(m);
@@ -460,7 +521,7 @@ function renderLibraryBox() {
       <div class="save-row">
         <div class="save-info"><strong>${esc(c.name)}</strong>${c.core ? ' <span class="muted small">(principal)</span>' : ''}
           <br><span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.xp || 0} XP · ${c.hp}/${c.maxHp} PV ·
-          ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(c.ownerName || 'livre')} ·
+          ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(c.accountName || c.ownerName || 'livre')}${c.hasPassword ? ' · 🔐 com senha' : ''} ·
           atualizado: ${c.savedAt ? new Date(c.savedAt).toLocaleString('pt-BR') : '—'}</span></div>
         <div class="row wrap save-actions">
           <button class="btn dark small" data-host="reset_xp" data-id="${c.id}" type="button">⭐ Zerar XP</button>
@@ -472,6 +533,7 @@ function renderLibraryBox() {
           <button class="btn dark small" data-host="rename_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">📝 Renomear</button>
           <button class="btn dark small" data-host="duplicate_character" data-id="${c.id}" type="button">📄 Duplicar</button>
           <button class="btn dark small" data-host="reset_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">↺ Resetar ficha</button>
+          <button class="btn dark small" data-host="reset_password" data-id="${c.id}" data-name="${esc(c.name)}" type="button">🔐 Resetar senha</button>
           <button class="btn dark small danger" data-host="delete_character" data-id="${c.id}" data-name="${esc(c.name)}" data-core="${c.core ? '1' : ''}" data-present="${c.present ? '1' : ''}" type="button">🗑️ Apagar</button>
         </div>
       </div>`).join('')}
@@ -524,6 +586,8 @@ function bindHostSaves() {
     else if (action === 'set_level') { const level = +document.getElementById('level-' + id)?.value || 1;
       if (confirm(`Ajustar ${name} para o nível ${level}?`)) hostSave(action, { characterId: id, level }); }
     else if (action === 'restore_resources') hostSave(action, { characterId: id });
+    else if (action === 'reset_password') { if (confirm(`Gerar uma senha temporária nova para a ficha de ${name}? A senha atual para de funcionar e a temporária aparece uma única vez, só para você.`))
+      hostSave(action, { characterId: id, confirm: true }); }
     else if (action === 'rename_character') { const novo = prompt('Novo nome do personagem:', name);
       if (novo?.trim()) hostSave(action, { characterId: id, name: novo.trim() }); }
     else if (action === 'duplicate_character') hostSave(action, { characterId: id });
@@ -570,7 +634,7 @@ function featuresHtml(features, title) {
 function sheetHtml(c, myPlayer) {
   const mine = c.ownerId === me.playerId;
   return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>
-    <p>${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
+    <p>${esc(c.species ? c.species + ' · ' : '')}${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
     <p>${c.present
       ? '<span class="badge-present">🟢 nesta sessão</span>'
       : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>

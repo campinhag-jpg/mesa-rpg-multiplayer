@@ -25,6 +25,10 @@
     <fieldset>
       <legend>Seu personagem</legend>
       <div id="charChoices" class="char-choices"></div>
+      <label>🔐 Senha da ficha (8 dígitos)
+        <input id="sheetPassword" type="password" inputmode="numeric" autocomplete="current-password"
+          maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+      <p class="muted small">Cada ficha salva é protegida pela senha do dono. Sem a senha certa, ninguém joga com ela.</p>
       <div class="photo-picker">
         <img id="loginPhotoPreview" class="photo-preview" src="/daichi.jpg" alt="Prévia da foto do seu personagem">
         <div>
@@ -34,15 +38,32 @@
         </div>
         <input id="loginPhoto" type="file" accept="image/*" hidden>
       </div>
-      <label class="check"><input type="checkbox" id="newCharToggle"> Adicionar personagem novo com ficha</label>
+      <label class="check"><input type="checkbox" id="newCharToggle"> 📥 Importar ficha nova / adicionar personagem</label>
       <div id="newCharForm" hidden>
+        <div class="import-box">
+          <h3>📥 Importar ficha nova</h3>
+          <p class="muted small">Envie o <strong>PDF</strong> ou uma <strong>foto/print</strong> da ficha (ex.: D&amp;D Beyond), ou cole o texto dela.
+          A IA do jogo faz a leitura completa e monta a ficha no mesmo padrão das outras — você confere e corrige na prévia antes de salvar.</p>
+          <div class="row wrap">
+            <button id="importFileBtn" class="btn gold" type="button">📄 Escolher PDF ou imagem da ficha</button>
+            <input id="importFile" type="file" accept="application/pdf,image/jpeg,image/png,image/webp,text/plain,.pdf,.txt" hidden>
+          </div>
+          <label>…ou cole o texto da ficha
+            <textarea id="importText" rows="4" placeholder="Cole aqui o texto da ficha (nome, classe, atributos, PV, CA, perícias, magias, equipamento, background…)"></textarea></label>
+          <button id="importReadBtn" class="btn gold" type="button">🤖 Ler ficha com a IA</button>
+          <p class="muted small" id="importStatus">Limite de 5 MB por arquivo. Depois da leitura, confira a prévia abaixo.</p>
+        </div>
+        <h3>Prévia da ficha <span class="muted small">(editável — corrija antes de salvar)</span></h3>
         <div class="grid2">
           <label>Nome <input id="ncName"></label>
+          <label>Espécie <input id="ncSpecies" placeholder="Humano, Elfo, Dragonborn..."></label>
           <label>Classe <input id="ncCls" placeholder="Guerreiro, Mago..."></label>
+          <label>Subclasse <input id="ncSubclass" placeholder="Círculo, patrono, tradição..."></label>
           <label>Nível <input id="ncLevel" type="number" min="1" max="10" value="1"></label>
           <label>PV <input id="ncHp" type="number" min="1" value="10"></label>
           <label>CA <input id="ncAc" type="number" min="5" max="30" value="12"></label>
           <label>Iniciativa <input id="ncInit" type="number" value="0"></label>
+          <label>Deslocamento (m) <input id="ncSpeed" type="number" min="0" max="30" value="9"></label>
           <label>Ataque <input id="ncAttackName" placeholder="Espada longa"></label>
           <label>Bônus de ataque <input id="ncAttackBonus" type="number" value="4"></label>
           <label>Dado de dano
@@ -50,11 +71,29 @@
           <label>Bônus de dano <input id="ncDmgBonus" type="number" value="2"></label>
         </div>
         <div class="grid3" id="ncAttrs"></div>
+        <label>Perícias proficientes (uma por linha ou separadas por vírgula)
+          <textarea id="ncSkills" rows="2" placeholder="Percepção, Furtividade..."></textarea></label>
+        <label>Habilidades (uma por linha)
+          <textarea id="ncFeatures" rows="2" placeholder="Habilidades e talentos da ficha"></textarea></label>
+        <label>Magias (uma por linha ou separadas por vírgula)
+          <textarea id="ncSpells" rows="2" placeholder="Truques e magias da ficha"></textarea></label>
+        <label>Equipamento (um por linha ou separado por vírgula)
+          <textarea id="ncEquipment" rows="2" placeholder="Armas, armadura, itens..."></textarea></label>
+        <label>Background
+          <textarea id="ncBackground" rows="3" placeholder="História e personalidade do personagem"></textarea></label>
         <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar até o nível 10?"></label>
         <p class="muted small">Foto do personagem: use o botão “Colocar minha foto” acima.</p>
-        <label>Importar ficha por texto (opcional — cole e toque em preencher)
-          <textarea id="ncImport" rows="3" placeholder="Ex.: Nome: Luna Classe: Maga PV: 8 CA: 12"></textarea></label>
-        <button id="ncImportBtn" class="btn dark" type="button">Preencher a partir do texto</button>
+        <div class="import-box">
+          <h3>🔐 Sua conta</h3>
+          <p class="muted small">Sua conta é o <strong>nome de jogador</strong> (acima) + esta senha. A conta e a ficha ficam salvas juntas:
+          da próxima vez, entre com o mesmo nome e senha para retomar o personagem.</p>
+          <div class="grid2">
+            <label>Crie uma senha de 8 dígitos
+              <input id="ncPassword" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+            <label>Repita a senha
+              <input id="ncPassword2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+          </div>
+        </div>
       </div>
     </fieldset>
     <button id="enterBtn" class="btn gold big">▶ Entrar na mesa</button>

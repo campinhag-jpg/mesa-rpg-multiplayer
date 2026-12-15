@@ -124,3 +124,8 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .mini{display:inline-flex;align-items:center;gap:4px;font-size:.85em}
 .mini input{width:76px}
 #snapshotName{min-width:240px;flex:1}
+
+/* Importar ficha nova + conta com senha (tela inicial) */
+.import-box{border:1px solid var(--gold);border-radius:14px;padding:12px 14px;margin:12px 0;background:rgba(217,169,44,.06)}
+.import-box h3{margin:.1rem 0 .5rem}
+#importStatus{min-height:1.2em}
