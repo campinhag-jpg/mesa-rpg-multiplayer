@@ -245,64 +245,156 @@ function awardXp(room, amount, reason) {
   return `O Mestre concede ${amount} XP para cada jogador (${reason}). ${parts.join('. ')}.`;
 }
 
-// ---------- Mestre roteirizado com história e estado (sem nenhuma chave) ----------
-// A IA/voz só narra; quem decide progresso, pistas e cenas é este motor.
+// ---------- Campanha tradicional + Mestre com autonomia ----------
+// Script-base (NÃO é trilho): objetivo, locais, NPCs, segredos e encontros
+// possíveis. O Mestre IA improvisa o resto a partir das falas dos jogadores;
+// o motor determinístico continua dono de dados, PV, CA, XP e combate.
+const CAMPAIGN_TITLE = 'Os Goblins de Pedra Alta';
+const CAMPAIGN_SCRIPT = [
+  'Capítulo 1 (níveis 1-2): goblins roubaram suprimentos da vila de Pedra Alta, sequestraram o aprendiz do ferreiro e o chefe Rak tomou um medalhão de Myrkul do cemitério. Começa na Taverna do Javali Dourado; investigar na vila, seguir rastros na floresta, entrar na dungeon, resgatar o aprendiz, derrotar Rak e voltar por recompensa e XP.',
+  'NPCs: Marta, taverneira esperta que ouve tudo; prefeito Tomás, medroso mas honesto, oferece 150 peças de ouro; Bruna, ferreira, mãe do aprendiz sequestrado (Pipo); Élio, caçador que viu rastros; Rak, chefe goblin vaidoso e covarde quando perde; goblins comuns gananciosos e engraçados, perigosos em grupo.',
+  'Segredos que o Mestre pode revelar conforme as ações: os goblins têm medo de lobos e de fogo; há uma entrada lateral na dungeon; Rak guarda o medalhão e uma carta com um símbolo de culto (gancho do capítulo 2).',
+  'Arco até o nível 10: cap. 2 o culto do símbolo (níveis 3-4), cap. 3 a floresta que adoece (5-6), cap. 4 a cidade e a guilda (7-8), cap. 5 o senhor dos mortos desperta (9-10). Cada capítulo fecha com recompensa, XP e escolha dos jogadores.',
+].join('\n');
+// Resumos próprios das regras D&D 2024 (Livro do Jogador, Livro do Mestre e
+// Manual dos Monstros) para o Mestre aplicar com precisão, sem texto protegido.
+const DND_2024_KNOWLEDGE = [
+  'CDs de teste: 5 muito fácil, 10 fácil, 15 médio, 20 difícil, 25 muito difícil, 30 quase impossível. Teste = d20 + modificador do atributo + bônus de proficiência (se proficiente na perícia/ferramenta). Vantagem: 2d20 fica o maior; desvantagem: o menor; as duas se anulam.',
+  'Turno de combate: movimento + 1 ação + 1 ação bônus (se algo permitir) + 1 reação por rodada. Ações comuns: Atacar, Conjurar Magia, Disparada, Desengajar, Esquiva, Ajudar, Esconder, Preparar, Procurar, Usar Objeto. Ataque de oportunidade é reação contra quem sai do alcance. Crítico natural 20: acerta e dobra os dados de dano; 1 natural: erra.',
+  'Condições 2024: Amedrontado, Atordoado, Caído, Cego, Contido, Enfeitiçado, Envenenado, Exausto (níveis), Impedido, Inconsciente, Incapacitado, Invisível, Paralisado, Petrificado, Surdo. Caído: ataques corpo a corpo contra têm vantagem, à distância desvantagem; levantar custa metade do movimento.',
+  'Descanso curto (1 hora): gastar Dados de Vida para curar; recupera recursos de descanso curto (Pontos de Foco do monge, espaços de pacto do bruxo, Forma Selvagem). Descanso longo (8 horas): PV cheio, metade dos Dados de Vida, espaços e recursos diários de volta.',
+  'A 0 PV: inconsciente e testes de morte (d20, 10+ sucesso; 3 sucessos estabiliza, 3 falhas morre; 20 natural levanta com 1 PV; dano sofrido conta falha). Qualquer cura levanta.',
+  'XP acumulado por nível: 2=300, 3=900, 4=2.700, 5=6.500, 6=14.000, 7=23.000, 8=34.000, 9=48.000, 10=64.000. Recompensa deve combinar com o risco: moedas, itens úteis e favores; tesouro mágico é raro e marcante nos níveis baixos.',
+  'Encontros balanceados: para grupo de nível 1-2, poucos goblins por vez; chefe com lacaios só se o grupo estiver descansado. Ajuste pela mesa: se estiver fácil demais, reforços chegam; se estiver mortal, inimigos fogem, negociam ou capturam em vez de matar.',
+  'Monstros (resumo de jogo): Goblin — CA 15, 7 PV, cimitarra +4 (d6+2), arco curto +4 (d6+2), pode Desengajar/Esconder como ação bônus. Lobo — CA 13, 11 PV, mordida +4 (d6+2) e pode derrubar (teste de Força CD 11). Chefe goblin — CA 15, cerca de 30 PV, ataques +5, lidera e foge se ficar sozinho.',
+  'Classes do grupo: Monge — Artes Marciais, Defesa sem Armadura (CA 10+DES+SAB), Pontos de Foco no nível 2, subclasse no 3 (Daichi: Guerreiro dos Elementos, golpes com alcance e dano elemental narrado como terra). Druida — magias com Sabedoria, Forma Selvagem no nível 2, círculo no 3. Bruxo — Magia de Pacto (poucos espaços, descanso curto), invocações (Explosão Mística + Agonizante é o ataque principal), patrono no nível 3 (Vayl: Myrkul).',
+  'Magias: CD = 8 + proficiência + modificador do atributo de conjuração; ataque de magia = proficiência + modificador. Concentração: ao sofrer dano, teste de Constituição CD 10 ou metade do dano, o maior. Truques não gastam espaço.',
+].join('\n');
 const BACKGROUNDS = {
-  daichi: 'Daichi no Ikari, monge criado por lobos após perder a aldeia e treinado nas montanhas pelo mestre Thuli; busca equilíbrio e só ataca para se defender ou proteger alguém.',
-  destruidor: 'O Destruidor de Éons, dragonborn verde de 237 anos e druida do Druida Ancião; protege o equilíbrio entre caos, ordem e todos os seres vivos.',
-  vayl: 'Vayl, o levantador de mortos, elfo drow e bruxo de Myrkul; ouve os mortos sussurrando nomes que não deviam conhecer.',
+  daichi: 'Daichi no Ikari, monge criado por lobos após perder a aldeia e treinado nas montanhas pelo mestre Thuli; parou na taverna a caminho de proteger quem precisa, busca equilíbrio e só ataca para se defender ou proteger alguém.',
+  destruidor: 'O Destruidor de Éons, dragonborn verde de 237 anos e druida do Druida Ancião; veio à vila porque a floresta ao redor está em desequilíbrio e os animais fugiram dos goblins.',
+  vayl: 'Vayl, o levantador de mortos, elfo drow e bruxo de Myrkul; os mortos da vila sussurraram que goblins roubaram um medalhão de Myrkul do cemitério, e ele veio cobrar.',
 };
+const NPCS = [
+  { id: 'marta', name: 'Marta, a taverneira', place: 'taverna', match: /(marta|taverneira|taverna|garçom|garcom|balcão|balcao)/ },
+  { id: 'tomas', name: 'prefeito Tomás', place: 'vila', match: /(tomás|tomas|prefeito)/ },
+  { id: 'bruna', name: 'Bruna, a ferreira', place: 'vila', match: /(bruna|ferreira|ferreiro)/ },
+  { id: 'elio', name: 'Élio, o caçador', place: 'vila', match: /(élio|elio|caçador|cacador)/ },
+  { id: 'rak', name: 'Rak, o chefe goblin', place: 'chefe', match: /(rak|chefe goblin|chefe dos goblins)/ },
+  { id: 'pipo', name: 'Pipo, o aprendiz', place: 'interior', match: /(pipo|aprendiz|prisioneiro|refém|refem)/ },
+];
 const STAGES = [
-  { id: 'clareira', title: 'O Sino que Não Devia Tocar', place: 'a clareira diante da torre em ruínas',
-    goal: 'Descobrir quem tocou o sino',
-    desc: [
-      'Névoa cobre a clareira. A torre torta se ergue contra a lua, pegadas claras cruzam a lama e um corvo enorme observa vocês sem piscar.',
-      'Lápides sem nome inclinam-se entre as árvores. O sino ainda vibra nas pedras, embora não haja vento.',
-    ] },
-  { id: 'entrada', title: 'A Porta dos Nomes', place: 'a entrada da torre, diante da Porta dos Nomes',
-    goal: 'Descobrir quem tocou o sino e abrir caminho para a torre',
-    desc: [
-      'A porta negra não tem fechadura. Centenas de nomes estão gravados nela — os três últimos, ainda frescos, são os de vocês.',
-      'O corvo grasna: "Ele já sabe os nomes de vocês." Cinza escorre pela soleira.',
-    ] },
-  { id: 'interior', title: 'O Interior da Torre', place: 'o salão interior da torre',
-    goal: 'Subir até o sino e descobrir a verdade',
-    desc: [
-      'Uma escada de pedra sobe em espiral. No chão, um círculo de cinza cerca pegadas pequenas demais; uma vela ainda fumega.',
-      'Retratos de sineiros têm os rostos riscados. Lá de cima vem um arrastar lento, depois silêncio.',
-    ] },
-  { id: 'sino', title: 'A Câmara do Sino', place: 'a câmara do sino, no alto da torre',
-    goal: 'Impedir o terceiro toque do sino',
-    desc: [
-      'O sino de bronze está coberto de nomes. Atrás dele, uma sombra alta ergue um martelo de osso: o Sineiro.',
-      'Os nomes gravados sussurram juntos. Se o sino tocar de novo, os mortos chamarão os vivos pelo nome.',
-    ] },
-  { id: 'desfecho', title: 'O Amanhecer', place: 'a clareira, sob a primeira luz do dia',
-    goal: 'Respirar. Vocês impediram o terceiro toque',
-    desc: [
-      'A névoa se desfaz, o corvo vai embora e a floresta volta aos sons comuns. A torre é só uma ruína — e o sino, só um sino.',
-    ] },
+  { id: 'taverna', title: 'A Taverna do Javali Dourado', place: 'a taverna da vila de Pedra Alta',
+    goal: 'Descobrir o que os goblins fizeram e decidir como ajudar a vila',
+    image: '/cena-taverna.jpg',
+    prompt: 'cozy medieval tavern interior at night, fireplace, wooden tables, worried villagers and three adventurers, innkeeper behind counter',
+    desc: ['Lareira acesa, canecas na mesa e moradores falando baixo. Marta, a taverneira, limpa um copo e observa vocês: gente nova na vila, bem quando os goblins atacaram.'],
+    suggestions: ['Perguntar a Marta sobre os ataques', 'Ouvir as conversas da taverna', 'Pedir comida e observar quem está com medo'] },
+  { id: 'vila', title: 'A Vila de Pedra Alta', place: 'a praça da vila de Pedra Alta',
+    goal: 'Investigar os ataques, falar com o prefeito e se preparar',
+    image: '/cena-vila.jpg',
+    prompt: 'small medieval village square at dusk, stone houses, worried villagers, blacksmith forge, dark forest in background',
+    desc: ['Casas de pedra, uma forja apagada e vizinhos cochichando. O prefeito Tomás torce as mãos na praça; Bruna, a ferreira, procura o filho aprendiz que os goblins levaram.'],
+    suggestions: ['Falar com o prefeito Tomás', 'Consolar Bruna e perguntar do filho', 'Comprar suprimentos e tochas'] },
+  { id: 'floresta', title: 'A Floresta dos Sussurros', place: 'a trilha na floresta ao redor da vila',
+    goal: 'Seguir os rastros dos goblins até o esconderijo deles',
+    image: '/cena-floresta-trilha.jpg',
+    prompt: 'narrow trail in dense dark forest, goblin footprints in mud, mist between ancient trees, dawn light',
+    desc: ['Pegadas pequenas na lama, galhos quebrados e cheiro de fumaça velha. A trilha some entre árvores antigas — e lobos famintos rondam por aqui desde que os goblins espantaram a caça.'],
+    suggestions: ['Seguir os rastros dos goblins', 'Procurar armadilhas na trilha', 'Escutar a floresta em silêncio'] },
+  { id: 'entrada', title: 'A Entrada da Dungeon', place: 'a entrada da dungeon dos goblins',
+    goal: 'Passar pelos guardas goblins e entrar na dungeon',
+    image: '/cena-dungeon-entrada.jpg',
+    prompt: 'ancient stone dungeon entrance in a hillside, iron door ajar, torches, goblin traps and bones around',
+    desc: ['Uma porta de ferro entreaberta na encosta, tochas tremendo e sininhos de alarme amarrados em fios. Guardas goblins jogam dados e discutem alto — descuidados, mas armados.'],
+    suggestions: ['Observar os guardas escondido', 'Distrair os goblins', 'Entrar de mansinho pela lateral'] },
+  { id: 'interior', title: 'Dentro da Dungeon', place: 'o salão interior da dungeon',
+    goal: 'Resgatar o aprendiz Pipo e achar o caminho até o chefe Rak',
+    image: '/cena-dungeon-interior.svg',
+    prompt: 'dark dungeon interior hall, stone pillars, torches, barrels, stolen supplies, a cage with a prisoner, goblin banner',
+    desc: ['Pilares de pedra, barris roubados da vila e uma jaula no canto: Pipo, o aprendiz, acena desesperado. Ao fundo, um estandarte goblin marca a sala do chefe.'],
+    suggestions: ['Libertar Pipo da jaula', 'Revistar os barris roubados', 'Escutar atrás da porta do chefe'] },
+  { id: 'chefe', title: 'O Trono de Rak', place: 'a sala do trono do chefe goblin Rak',
+    goal: 'Derrotar ou enganar Rak, recuperar o medalhão e libertar a vila',
+    image: '/cena-chefe-goblin.svg',
+    prompt: 'goblin chief on a scrap throne in a dungeon hall, wearing a stolen skull medallion, goblin minions, torches',
+    desc: ['Rak, o chefe goblin, senta num trono de sucata com o medalhão de Myrkul no peito, cercado de lacaios. Ele sorri com dentes tortos: "Humanos! Vieram pagar pedágio?"'],
+    suggestions: ['Negociar com Rak', 'Intimidar Rak e os lacaios', 'Atacar Rak primeiro'] },
+  { id: 'retorno', title: 'Heróis de Pedra Alta', place: 'a vila de Pedra Alta, em festa',
+    goal: 'Receber a recompensa e decidir o próximo passo da jornada',
+    image: '/cena-vila.jpg',
+    prompt: 'medieval village celebrating at golden hour, grateful villagers, adventurers returning heroes, tavern feast',
+    desc: ['A vila inteira saiu à praça. Bruna abraça Pipo, o prefeito entrega a recompensa e Marta já separou a melhor mesa da taverna. Mas a carta achada com Rak traz um símbolo estranho...'],
+    suggestions: ['Celebrar na taverna', 'Examinar a carta do símbolo estranho', 'Descansar e se preparar para a estrada'] },
 ];
-const CLUES = [
-  { id: 'pegadas-cinza', name: 'Pegadas de cinza', detail: 'não afundam na lama, como se quem passou não tivesse peso' },
-  { id: 'nome-riscado', name: 'O nome riscado na porta', detail: '"Irmão Sino", o sineiro dado como morto há cinquenta anos' },
-  { id: 'corda-cortada', name: 'A corda cortada por dentro', detail: 'foi cortada rente ao teto, com cera fresca no chão da câmara' },
-];
-const newStory = () => ({ stage: 0, clues: [], flags: {}, actions: 0, encounter: null });
+const newStory = () => ({ version: 2, campaign: 'goblins-pedra-alta', stage: 0, clues: [], discoveries: [],
+  flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null });
 function ensureStory(room) {
-  if (!room.story || typeof room.story !== 'object') {
-    room.story = newStory();
-    room.story.stage = clamp(room.sceneIdx || 0, 0, STAGES.length - 1);
-  }
-  room.story.clues ??= []; room.story.flags ??= {}; room.story.actions ??= 0;
-  room.sceneIdx = room.story.stage;
-  return room.story;
+  // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
+  if (!room.story || typeof room.story !== 'object' || room.story.version !== 2) room.story = newStory();
+  const story = room.story;
+  story.clues ??= []; story.discoveries ??= []; story.flags ??= {}; story.actions ??= 0;
+  story.discoveredStages ??= [story.stage || 0]; story.memory ??= [];
+  story.stage = clamp(story.stage || 0, 0, STAGES.length - 1);
+  if (!story.discoveredStages.includes(story.stage)) story.discoveredStages.push(story.stage);
+  room.sceneIdx = story.stage;
+  return story;
 }
 const stageOf = (room) => STAGES[ensureStory(room).stage];
-const objectiveOf = (room) => `${stageOf(room).goal} — pistas ${ensureStory(room).clues.length} de 3.`;
+const objectiveOf = (room) => stageOf(room).goal + '.';
+function remember(room, fact) {
+  const story = ensureStory(room);
+  const text = String(fact || '').trim();
+  if (text && !story.memory.includes(text)) {
+    story.memory.push(text);
+    if (story.memory.length > 40) story.memory.shift();
+  }
+}
+function setStage(room, idx) {
+  const story = ensureStory(room);
+  story.stage = clamp(idx, 0, STAGES.length - 1);
+  room.sceneIdx = story.stage;
+  if (!story.discoveredStages.includes(story.stage)) story.discoveredStages.push(story.stage);
+  remember(room, `O grupo chegou a ${STAGES[story.stage].place}.`);
+  return STAGES[story.stage];
+}
+// Quadro de cena: imagem GERADA pela IA do jogo a partir da descrição da cena
+// atual (Pollinations, gratuito por URL), com cache por situação e fallback
+// local se o serviço falhar/demorar. Só regenera quando o local/situação muda.
+function sceneSituation(room) {
+  const story = ensureStory(room);
+  if (room.combat) return `combat-${room.combat.kind || 'fight'}`;
+  if (story.encounter) return `encounter-${story.encounter}`;
+  if (story.stage === 6) return 'celebration';
+  if (story.flags.prisonerFree && story.stage === 4) return 'prisoner-free';
+  if (story.flags.knowsDungeon && story.stage <= 1) return 'knows-dungeon';
+  return 'calm';
+}
+function sceneImageFor(room) {
+  const story = ensureStory(room), stage = stageOf(room);
+  const situation = sceneSituation(room);
+  const key = `${stage.id}:${situation}`;
+  if (story.sceneImage?.key === key && story.sceneImage.url) return story.sceneImage;
+  const situationPrompt = {
+    calm: '', celebration: 'villagers celebrating grateful heroes',
+    'knows-dungeon': 'adventurers planning around a table with a rough map',
+    'prisoner-free': 'a freed young prisoner thanking the adventurers',
+  }[situation] || (situation.startsWith('combat') ? 'dynamic battle action scene, weapons drawn'
+    : situation.startsWith('encounter') ? 'tense standoff, danger approaching' : '');
+  const prompt = `${stage.prompt}${situationPrompt ? ', ' + situationPrompt : ''}, photorealistic cinematic fantasy, detailed, dramatic light, no text, no watermark`;
+  let seed = 0; for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000;
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1280&height=720&seed=${seed}&nologo=true`;
+  story.sceneImage = { key, url, prompt, fallback: stage.image, generatedAt: Date.now() };
+  return story.sceneImage;
+}
 function sceneOf(room) {
-  const s = stageOf(room);
-  return { title: s.title, objective: objectiveOf(room), text: s.desc[0] };
+  const story = ensureStory(room), s = stageOf(room), img = sceneImageFor(room);
+  return { id: s.id, title: s.title, place: s.place, objective: objectiveOf(room), text: s.desc[0],
+    description: s.desc[0], suggestions: s.suggestions,
+    image: img.url, fallbackImage: img.fallback, imagePrompt: img.prompt, imageKey: img.key,
+    map: { image: '/mapa-regiao.svg', current: s.id,
+      locations: STAGES.map((st, i) => ({ id: st.id, name: st.title, stage: i,
+        discovered: story.discoveredStages.includes(i), current: i === story.stage })) } };
 }
 function presentCharacters(room) {
   const ids = room.turnOrder.filter((id) => room.characters[id]?.ownerId
@@ -312,45 +404,35 @@ function presentCharacters(room) {
 function openingText(room) {
   const chars = presentCharacters(room);
   const intros = chars.map((c) => BACKGROUNDS[c.id]
-    || `${c.name}, ${c.cls} de nível ${c.level}${c.objective ? `, em busca de ${c.objective}` : ''}.`);
+    || `${c.name}, ${c.cls} de nível ${c.level}, chegou à vila procurando trabalho de aventureiro.`);
   return [
-    'Bem-vindos a "O Sino que Não Devia Tocar".',
+    `Bem-vindos a "${CAMPAIGN_TITLE}", uma aventura clássica de D&D.`,
     intros.join(' '),
-    'À meia-noite, cada um ouviu o sino da torre abandonada. Seguindo sinais diferentes, vocês se encontraram na mesma clareira — e seus nomes já estavam gravados na porta.',
-    'O objetivo é descobrir quem tocou o sino e impedir o terceiro toque antes do amanhecer. Dois toques já soaram.',
+    'Vocês se conheceram hoje, na Taverna do Javali Dourado. Goblins atacaram a vila de Pedra Alta: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe deles, Rak, tomou um medalhão do cemitério.',
+    'O objetivo é claro: descobrir onde os goblins se escondem, resgatar o aprendiz, derrotar Rak e voltar para a recompensa. Como fazer isso, vocês decidem.',
     STAGES[0].desc[0],
   ].join(' ');
 }
-const attrBonus = (char, attr) => Math.floor(((char.attrs[attr] ?? 10) - 10) / 2) + 2;
-const SKILLS = {
-  'Percepção': 'SAB', 'Investigação': 'INT', 'Furtividade': 'DES', 'Persuasão': 'CAR',
-  'Intimidação': 'CAR', 'Atletismo': 'FOR', 'Arcanismo': 'INT', 'Religião': 'INT',
-  'Sobrevivência': 'SAB', 'Acrobacia': 'DES',
-};
-function makeTest(intent, skill, dc, lead, char) {
-  return { intent, skill, bonus: attrBonus(char, SKILLS[skill]), dc, lead };
+const SKILLS = { ...ALL_SKILLS, 'Ataque criativo': 'DES' };
+function skillBonus(char, skill) {
+  if (skill === 'Ataque criativo') return char.attack.bonus;
+  const attr = SKILLS[skill] || 'SAB';
+  ensureCharacter(char);
+  return attrMod(char.attrs[attr]) + (char.skillsProficient.includes(skill) ? profBonusFor(char.level) : 0);
 }
-function grantClue(room, stageIdx) {
+function makeTest(intent, skill, dc, lead, char, extra = {}) {
+  return { intent, skill, bonus: skillBonus(char, skill), dc, lead, ...extra };
+}
+function grantDiscovery(room, id, name, detail) {
   const story = ensureStory(room);
-  const clue = CLUES[stageIdx];
-  if (!clue || story.clues.includes(clue.id)) return null;
-  story.clues.push(clue.id);
-  return clue;
+  if (story.discoveries.some((x) => x.id === id)) return null;
+  const discovery = { id, name, detail };
+  story.discoveries.push(discovery);
+  story.clues.push(id); // compatibilidade com salas/estado antigos
+  remember(room, `Descoberta: ${name} — ${detail}.`);
+  return discovery;
 }
-const clueText = (room, clue) => `Pista encontrada (${ensureStory(room).clues.length} de 3): ${clue.name} — ${clue.detail}.`;
-// Cena concluída avança sozinha, com narração de transição (botão é só atalho).
-function autoAdvanceScene(room) {
-  const story = ensureStory(room);
-  if (story.stage === 1 && story.clues.includes('nome-riscado') && story.flags.wolvesResolved && !story.encounter) {
-    story.stage = 2; room.sceneIdx = 2;
-    return ` A Porta dos Nomes se abre sozinha. Cena concluída: vocês entram na torre. ${STAGES[2].desc[0]}`;
-  }
-  if (story.stage === 2 && story.clues.includes('corda-cortada')) {
-    story.stage = 3; room.sceneIdx = 3;
-    return ` Cena concluída: vocês sobem a escada em espiral. ${STAGES[3].desc[0]}`;
-  }
-  return '';
-}
+const discoveryText = (discovery) => `Informação descoberta: ${discovery.name} — ${discovery.detail}.`;
 function playerNameFor(room, charId) {
   const ownerId = room.characters[charId]?.ownerId;
   return ownerId ? room.players[ownerId]?.name : null;
@@ -374,192 +456,336 @@ function rollQuestion(room, char) {
   const who = player && player.toLowerCase() !== char.name.toLowerCase() ? `${char.name} (${player})` : char.name;
   return `${who}, você rola o d20 agora?`;
 }
-// Respostas diretas a perguntas — sem rolagem, sem consumir o turno.
+function npcFor(room, t) {
+  const stage = stageOf(room);
+  return NPCS.find((n) => n.match.test(t))
+    || NPCS.find((n) => n.place === stage.id)
+    || { id: 'morador', name: 'um morador da vila' };
+}
+// Perguntas e pedidos de explicação: resposta direta, NUNCA rolagem.
 function answerQuestion(room, char, t) {
   const story = ensureStory(room), s = stageOf(room);
-  if (/(pista|descobr|aprend|sabemos|sabem)/.test(t)) {
-    if (!story.clues.length) return `${char.name}, ainda são 0 de 3 pistas. Vocês sabem que o sino tocou duas vezes e que seus nomes estão na porta; procurar pegadas ou examinar a torre pode revelar a primeira.`;
-    const list = story.clues.map((id, i) => `${i + 1}. ${CLUES.find((c) => c.id === id).name} — ${CLUES.find((c) => c.id === id).detail}`).join(' ');
-    return `${char.name}, vocês têm ${story.clues.length} de 3 pistas: ${list}`;
+  if (/(não entendi|nao entendi|explique|explica|quais.*opç|opcoes|opções|o que está acontecendo|o que esta acontecendo|me situe|resuma|descreva|descrição|o que (eu )?vejo)/.test(t))
+    return `${char.name}, vocês estão em ${s.place}. ${s.desc[0]} Objetivo do momento: ${s.goal}. Sugestões, sem limitar vocês: ${s.suggestions.join('; ')}. Ou façam qualquer outra coisa que imaginarem.`;
+  if (/(pista|informação|informacao|descobr|aprend|sabemos|o que sabemos)/.test(t)) {
+    if (!story.discoveries.length) return `${char.name}, vocês ainda não descobriram nada concreto. Sabem o básico: goblins atacaram Pedra Alta, levaram o aprendiz Pipo e o chefe Rak tem um medalhão roubado. Conversar com Marta, o prefeito ou o caçador pode revelar onde eles se escondem.`;
+    return `${char.name}, o que vocês já descobriram: ${story.discoveries.map((x, i) => `${i + 1}. ${x.name} — ${x.detail}`).join(' ')}`;
   }
-  if (/(objetivo|missão|missao|precisamos fazer|temos que fazer)/.test(t))
-    return `O objetivo é: ${objectiveOf(room)}`;
+  if (/(objetivo|missão|missao|precisamos fazer|temos que fazer|recompensa)/.test(t))
+    return `O objetivo é concreto: descobrir o esconderijo dos goblins, resgatar o aprendiz Pipo, derrotar o chefe Rak, recuperar o medalhão e voltar para a recompensa de 150 peças de ouro. Agora: ${s.goal}.`;
   if (/(onde (estamos|estou|fica)|que lugar)/.test(t))
-    return `Vocês estão em ${s.place}.`;
+    return `Vocês estão em ${s.place}. ${s.desc[0]}`;
   if (/(quem (está|esta|são|sao)|quem veio|grupo)/.test(t)) {
     const names = presentCharacters(room).map((c) => `${c.name} (${c.cls}, nível ${c.level})`).join(', ');
-    return `Nesta cena estão: ${names}.`;
+    const npc = npcFor(room, t);
+    return `Nesta cena estão: ${names}. Por perto também está ${npc.name}.`;
   }
-  if (/(sino|torre|sineiro)/.test(t))
-    return `A torre está abandonada há cinquenta anos e o sino já tocou duas vezes. Vocês têm ${story.clues.length} de 3 pistas.`;
+  if (/(goblin|rak|dungeon|esconderijo)/.test(t))
+    return story.flags.knowsDungeon
+      ? `Vocês já sabem: os goblins se escondem numa dungeon na floresta, seguindo a trilha depois da vila. O chefe é Rak, vaidoso e perigoso com lacaios por perto.`
+      : `Ainda não sabem onde os goblins se escondem. Marta ouve tudo na taverna, o caçador Élio viu rastros e o prefeito oferece 150 peças de ouro pelo resgate. Perguntem, investiguem ou sigam para a floresta.`;
   if (/(vida|pv|machuc|ferid)/.test(t)) {
     const hp = presentCharacters(room).map((c) => `${c.name} está com ${c.hp} de ${c.maxHp} pontos de vida`).join('; ');
     return `${hp}.`;
   }
-  return `${char.name}, o essencial é: o sino tocou duas vezes e faltam ${3 - story.clues.length} pista${3 - story.clues.length === 1 ? '' : 's'}.`;
+  return `${char.name}, o essencial: vocês estão em ${s.place} e o objetivo do momento é ${s.goal.toLowerCase()}. Sugestões: ${s.suggestions.join('; ')}.`;
 }
 const isQuestion = (t) => /\?\s*$/.test(t)
-  || /^(quais|qual|onde|quem|quando|como|por ?que|quantas?|o que (é|e|são|sao|temos|sabemos|significa))\b/.test(t)
-  || /(me (diga|diz|conte|conta|liste|responda)|quero saber|gostaria de saber)/.test(t);
+  || /^(quais|qual|onde|quem|quando|como|por ?que|quantas?|o que (é|e|são|sao|temos|sabemos|significa|acontece))\b/.test(t)
+  || /(me (diga|diz|conte|conta|liste|responda|explique|explica|situe)|quero saber|gostaria de saber|não entendi|nao entendi|explique a cena|explica a cena|quais são minhas opções|quais sao minhas opcoes)/.test(t);
 
-// Interpreta a ação livre. Retorna {kind:'answer'|'narrate'|'test'|'combat', ...}.
+const TRAVEL = [
+  { stage: 0, match: /(taverna|javali dourado)/ },
+  { stage: 1, match: /(vila|praça|praca|prefeito|forja|ferreira)/ },
+  { stage: 2, match: /(floresta|trilha|mata)/ },
+  { stage: 3, match: /(entrada da dungeon|porta da dungeon|encosta)/ },
+  { stage: 4, match: /(dentro da dungeon|interior da dungeon|entrar na dungeon|salão da dungeon|salao da dungeon)/ },
+  { stage: 5, match: /(sala do chefe|trono|rak|câmara do chefe|camara do chefe)/ },
+];
+// Interpreta a ação livre com liberdade total. Retorna
+// {kind:'answer'|'narrate'|'test'|'combat', ...}. Nada é recusado: ação
+// criativa vira teste apropriado, combate ou consequência narrada.
 function interpretAction(room, char, rawText) {
   const story = ensureStory(room), s = stageOf(room);
   const t = rawText.toLowerCase().trim();
   story.actions += 1;
-
+  const npc = npcFor(room, t);
   const spoken = (rawText.match(/["“](.+?)["”]/) || [])[1]
     || (rawText.match(/(?:digo|falo|grito|sussurro|pergunto|respondo)\b[^:]{0,40}:\s*(.+)$/i) || [])[1];
-  const talksToNpc = /(corvo|porta|mortos|sineiro|lobos?|sombra|voz)/.test(t)
-    && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
-  if (spoken && !talksToNpc && !story.encounter) {
-    return { kind: 'narrate', advance: true, text: `${char.name} diz em voz alta: "${spoken.trim()}". As palavras ecoam em ${s.place} e mudam o clima do grupo: todos olham para ${char.name}, esperando o próximo passo — e, lá fora, o corvo inclina a cabeça, como se também tivesse entendido.` };
-  }
-  if (isQuestion(t) && !talksToNpc) return { kind: 'answer', text: answerQuestion(room, char, t) };
+  const talksToNpc = NPCS.some((n) => n.match.test(t))
+    || /(morador|guarda|goblin|rak|pipo|grupo|todos)/.test(t) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
 
-  // Encontro com os lobos aguardando decisão (briefing antes do combate).
-  if (story.encounter === 'wolves') {
-    if (/(lut|atac|enfrent|combate|batalh|espada|foice|golpe)/.test(t)) return { kind: 'combat' };
-    if (/(escond|furtiv|silêncio|silencio|sombra|passar sem)/.test(t))
-      return { kind: 'test', test: makeTest('sneak-wolves', 'Furtividade', 13, `${char.name} prende a respiração e desliza pela sombra da torre, tentando passar pelos lobos sombrios sem virar o jantar deles.`, char) };
-    if (/(convers|acalm|animal|lobo|natureza|terra|equilíbrio|equilibrio|calma|não viemos|nao viemos)/.test(t))
-      return { kind: 'test', test: makeTest('calm-wolves', 'Sobrevivência', 12, spoken ? `${char.name} abaixa o corpo, mostra as mãos vazias e diz aos lobos: "${spoken.trim()}". As palavras viram ação: os lobos param de rosnar para escutar.` : `${char.name} abaixa o corpo, mostra as mãos vazias e fala baixo com os lobos, do jeito que se fala com quem já foi família.`, char) };
-    if (/(fug|recuar|voltar|correr)/.test(t)) {
-      story.encounter = null; story.stage = 0;
-      return { kind: 'narrate', advance: true, text: `Vocês recuam devagar, sem dar as costas aos lobos, até a névoa da clareira engolir os olhos amarelos. ${STAGES[0].desc[1]} Os lobos ainda guardam a entrada.` };
-    }
-    return { kind: 'narrate', text: `${char.name}, os lobos sombrios continuam circulando vocês, rosnando baixo. Decidam: lutar, passar escondido, acalmá-los ou recuar.` };
-  }
+  // 1) Pergunta/explicação: nunca rolagem, nunca consome turno.
+  if (isQuestion(t) && !/(intimid|ameaç|ameac|agarr|pescoço|pescoco)/.test(t))
+    return { kind: 'answer', text: answerQuestion(room, char, t) };
 
-  // Descrever/observar o cenário: descrição rica, sem rolagem.
-  if (/(descrev|descrição|descricao|olhar ao redor|olho ao redor|observar o (cenário|cenario|local|ambiente)|o que (eu )?vejo|examinar o (cenário|cenario))/.test(t)) {
-    const extra = [
-      'Um detalhe chama atenção: todas as sombras daqui apontam para a torre, mesmo as que deviam apontar para longe dela.',
-      'O corvo inclina a cabeça, interessado, como quem espera vocês perceberem alguma coisa.',
-      'Ao longe, um galho estala — e depois nada. A floresta está ouvindo.',
-    ][story.actions % 3];
-    return { kind: 'narrate', text: `${char.name} para e observa com calma. ${s.desc[story.actions % s.desc.length]} ${extra}` };
-  }
+  // 2) Ataque criativo específico (chutar o saco, socar, esfaquear...).
+  const creativeAttack = /(chut|soc|murro|joelhada|cabeçada|cabecada|esfaque|apunhal|mord|arranc|quebr.*(nariz|dente|braço|braco|perna))/.test(t)
+    && /(goblin|rak|lobo|guarda|inimigo|ele|nele|saco|bolas|nariz|rosto|barriga)/.test(t);
+  if (creativeAttack && (/(goblin|rak)/.test(t) || story.stage >= 3))
+    return { kind: 'test', test: makeTest('creative-attack', 'Ataque criativo', 13,
+      `${char.name} não pensa duas vezes: ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}! O goblin arregala os olhos — tarde demais para fugir do golpe.`, char, { npcId: 'goblin' }) };
 
-  // Movimento entre cenas.
-  const wantsTower = /(torre|porta|entrada)/.test(t) && /(ir|vamos|vou|seguir|aproxim|chegar|entrar|abrir|avanç|avanc|caminh|andar)/.test(t);
-  if (story.stage === 0 && wantsTower) {
-    story.stage = 1;
-    return { kind: 'narrate', advance: true, text: `${char.name} conduz o grupo pela lama fria, seguindo as pegadas claras até a base da torre. A névoa fica para trás como uma cortina. ${STAGES[1].desc[0]}` };
+  // 3) Querer lutar/matar: combate acontece, sem discussão.
+  const wantsFight = /(matar|atacar|lutar|enfrentar|combate|batalha|acabar com|exterminar)/.test(t);
+  if (wantsFight && /(lobo|lobos)/.test(t)) {
+    story.encounter = null;
+    return { kind: 'combat', combatKind: 'wolves',
+      lead: `${char.name} decide resolver na força. Vocês seguem os rosnados entre as árvores e os lobos famintos surgem da mata, cercando o grupo!` };
   }
-  if (story.stage === 1 && /(entrar|abrir|empurr|arromb|forçar|forcar)/.test(t)) {
-    if (!story.flags.wolvesResolved && !story.flags.wolvesSeen) {
+  if (wantsFight && /(rak|chefe)/.test(t)) {
+    if (story.stage < 5) setStage(room, 5);
+    return { kind: 'combat', combatKind: 'boss', lead: `${char.name} parte para cima de Rak! O chefe goblin levanta do trono de sucata, cimitarra na mão, e os lacaios correm para ajudar.` };
+  }
+  if (wantsFight && /(goblin|goblins|guarda|guardas|inimigo|inimigos|eles)/.test(t)) {
+    story.encounter = null;
+    return { kind: 'combat', combatKind: story.stage >= 5 ? 'boss' : 'goblins',
+      lead: `${char.name} parte para o ataque! Os goblins gritam, sacam cimitarras tortas e vêm para cima do grupo.` };
+  }
+  if (wantsFight && talksToNpc)
+    return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', 14,
+      `${char.name} avança sobre ${npc.name} com intenção clara de violência. O lugar inteiro prende a respiração.`, char, { npcId: npc.id, npcName: npc.name }) };
+
+  // 4) Intimidar/ameaçar/agarrar: o Mestre vira o NPC e pede Intimidação.
+  if (/(intimid|ameaç|ameac|agarr|pescoço|pescoco|encurral|gritar com|ordenar|exigir|forçar.*(falar|contar)|tirar.*(informação|informacao).*força|na marra)/.test(t))
+    return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', 13,
+      spoken
+        ? `${char.name} agarra ${npc.name} e rosna: "${spoken.trim()}". Os olhos de ${npc.name} arregalam — medo, raiva ou os dois disputam a resposta.`
+        : `${char.name} agarra ${npc.name} pelo colarinho e exige respostas, bem de perto. O silêncio ao redor fica pesado.`,
+      char, { npcId: npc.id, npcName: npc.name }) };
+
+  // Viajar para outro local vem antes de conversar (ex.: "vamos para a vila
+  // falar com o prefeito" é viagem; a conversa acontece ao chegar).
+  const travelVerbEarly = /(ir|vamos|vou|segu|cheg|entr|avanç|avanc|caminh|and|volt|retorn|part|sair|atravess)/.test(t);
+  const travelDestEarly = travelVerbEarly && !/(escond|furtiv|mansinho|silêncio|silencio)/.test(t)
+    ? TRAVEL.find((x) => x.match.test(t) && x.stage !== story.stage) : null;
+  if (travelDestEarly && !(travelDestEarly.stage >= 4 && story.stage < 3 && !story.flags.knowsDungeon)) {
+    const from = s;
+    setStage(room, travelDestEarly.stage);
+    const now = stageOf(room);
+    if (travelDestEarly.stage === 2 && !story.flags.wolvesResolved && !story.flags.wolvesSeen) {
       story.flags.wolvesSeen = true; story.encounter = 'wolves';
-      return { kind: 'narrate', text: `Antes que ${char.name} toque a porta, olhos amarelos se acendem na névoa: lobos sombrios, grandes demais, com cinza no pelo, cercando o grupo em silêncio. Eles não atacam ainda — esperam. Lutar, passar escondido, acalmá-los ou recuar.` };
+      return { kind: 'narrate', advance: true, text: `Vocês deixam ${from.place} e entram na floresta. ${now.desc[0]} Então, rosnados: lobos famintos cercam o grupo entre as árvores. Vocês podem lutar, acalmar, se esconder ou recuar.` };
     }
-    if (/(arromb|forçar|forcar|empurr|chut)/.test(t))
-      return { kind: 'test', test: makeTest('force-door', 'Atletismo', 14, `${char.name} firma os pés na lama e joga o ombro contra a Porta dos Nomes, que range como se reclamasse.`, char) };
-    return { kind: 'narrate', text: `${char.name} encosta a mão na madeira negra. A porta não tem fechadura nem maçaneta: ela abre para quem entende os nomes gravados — ou para quem a força, a convence ou a engana.` };
-  }
-  if (story.stage === 2 && /(subir|escada|sino|alto|topo)/.test(t)) {
-    story.stage = 3;
-    return { kind: 'narrate', advance: true, text: `${char.name} sobe a escada em espiral, degrau a degrau, com o grupo logo atrás. O ar fica mais frio a cada volta, e os sussurros ganham palavras. ${STAGES[3].desc[0]}` };
-  }
-  if (/(voltar|recuar|clareira)/.test(t) && story.stage > 0 && story.stage < 3) {
-    story.stage -= 1;
-    return { kind: 'narrate', advance: true, text: `Vocês voltam com cuidado até ${stageOf(room).place}. ${stageOf(room).desc[story.actions % stageOf(room).desc.length]}` };
+    if (travelDestEarly.stage === 3) story.encounter = 'goblin-guards';
+    return { kind: 'narrate', advance: true, text: `${char.name} conduz o grupo de ${from.place} até ${now.place}. ${now.desc[0]}` };
   }
 
-  // Ações com teste, específicas por intenção.
-  if (/(escond|furtiv|silêncio|silencio|sombra)/.test(t))
-    return { kind: 'test', test: makeTest('sneak', 'Furtividade', 13, `${char.name} se mistura às sombras de ${s.place}, controlando até a respiração.`, char) };
-  if (/(procur|investig|examin|pista|rastro|pegada|revist|vasculh|ler os nomes|nomes gravados)/.test(t))
-    return { kind: 'test', test: makeTest('search', 'Investigação', 12, `${char.name} se abaixa e examina ${s.place} de perto, procurando o que os outros olhos deixaram passar.`, char) };
-  if (/(percep|escut|ouvir|prestar atenção|prestar atencao|sentir)/.test(t))
-    return { kind: 'test', test: makeTest('perceive', 'Percepção', 12, `${char.name} fecha os olhos por um instante e escuta a floresta: sino, névoa, mortos e tudo o que se move entre eles.`, char) };
-  if (/(convers|convenc|persuad|negoci|falar com|corvo|porta|mortos|sineiro)/.test(t) || talksToNpc)
-    return { kind: 'test', test: makeTest('talk', char.id === 'vayl' ? 'Religião' : 'Persuasão', 13, spoken
-      ? `${char.name} transforma as palavras em ação e diz: "${spoken.trim()}". O silêncio que responde é pesado — algo ouviu, e está decidindo o que fazer com isso.`
-      : `${char.name} ergue a voz com cuidado, falando com o que quer que esteja ouvindo do outro lado do escuro.`, char) };
-  if (/(intimid|ameaç|ameac|grit|orden)/.test(t))
-    return { kind: 'test', test: makeTest('intimidate', 'Intimidação', 13, `${char.name} planta os pés, enche o peito e deixa a ameaça ecoar entre as pedras.`, char) };
-  if (/(magia|feitiço|feitico|conjura|ritual|morto|espírito|espirito|moldar|elemental|terra treme)/.test(t))
-    return { kind: 'test', test: makeTest('magic', char.id === 'vayl' ? 'Religião' : 'Arcanismo', 13, `${char.name} reúne concentração e poder, e o ar ao redor ganha cheiro de chuva e cinza.`, char) };
-  if (/(natureza|animal|lobo|floresta|planta|terra|equilíbrio|equilibrio)/.test(t))
-    return { kind: 'test', test: makeTest('nature', 'Sobrevivência', 12, `${char.name} lê os sinais vivos de ${s.place}: pegadas, cheiros, silêncios e o que a terra guarda.`, char) };
-  if (/(escal|subir|pular|salt|correr|empurr|força|forca|arromb|quebr)/.test(t))
-    return { kind: 'test', test: makeTest('athletics', 'Atletismo', 13, `${char.name} usa o corpo sem hesitar, músculos e coragem contra pedra, madeira e lama.`, char) };
-  if (/(descans|acamp|tocha|preparar|comer|beber|conversar entre)/.test(t))
-    return { kind: 'narrate', text: `${char.name} aproveita um respiro em ${s.place}. É um momento pequeno e humano no meio do mistério — e o corvo, lá de cima, parece aprovar com um grasnido curto, quase uma risada.` };
+  // 5) Conversar/perguntar/persuadir/enganar NPC.
+  if (/(mentir|engan|blef|disfarç|disfarc|fingir)/.test(t))
+    return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
+      `${char.name} inventa uma história convincente para ${npc.name}, sem piscar.`, char, { npcId: npc.id, npcName: npc.name }) };
+  if (talksToNpc || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar)/.test(t)) {
+    const skill = /(suborn|pagar|ouro|moeda)/.test(t) ? 'Persuasão' : 'Persuasão';
+    return { kind: 'test', test: makeTest('persuade', skill, 12,
+      spoken
+        ? `${char.name} fala com ${npc.name}: "${spoken.trim()}". ${npc.name} escuta, avaliando vocês.`
+        : `${char.name} puxa conversa com ${npc.name}, perguntando sobre os goblins e o que aconteceu na vila.`,
+      char, { npcId: npc.id, npcName: npc.name }) };
+  }
+  if (spoken) {
+    return { kind: 'narrate', advance: true,
+      text: `${char.name} diz em voz alta: "${spoken.trim()}". Em ${s.place}, as palavras mudam o clima: ${npc.name} e o resto do grupo reagem na hora, e a conversa toma um rumo novo.` };
+  }
 
-  // Ação livre genérica: resposta específica à cena, com teste de Percepção.
-  return { kind: 'test', test: makeTest('generic', 'Percepção', 12, `${char.name} tenta: "${rawText}". Em ${s.place}, nada é simples esta noite, então o Mestre observa o resultado com atenção.`, char) };
+  // 6) Viajar entre locais: cenas avançam pela história, sem botão.
+  const moveVerb = /(ir|vamos|vou|segu|cheg|entr|avanç|avanc|caminh|and|volt|retorn|part|sair|subir|descer|atravess)/.test(t);
+  if (moveVerb) {
+    const dest = TRAVEL.find((x) => x.match.test(t) && x.stage !== story.stage)
+      || (/(dungeon|esconderijo)/.test(t) && story.stage < 3 ? { stage: 3 } : null);
+    if (dest) {
+      if (dest.stage >= 4 && story.stage < 3 && !story.flags.knowsDungeon)
+        return { kind: 'narrate', advance: true, text: `${char.name} quer ir direto ao esconderijo, mas vocês ainda não sabem onde ele fica. A floresta é grande e os goblins escondem bem os rastros: investigar na vila ou seguir pegadas na trilha pode revelar o caminho.` };
+      const from = s;
+      setStage(room, dest.stage);
+      const now = stageOf(room);
+      if (dest.stage === 2 && !story.flags.wolvesResolved && !story.flags.wolvesSeen) {
+        story.flags.wolvesSeen = true; story.encounter = 'wolves';
+        return { kind: 'narrate', advance: true, text: `Vocês deixam ${from.place} e entram na floresta. ${now.desc[0]} Então, rosnados: lobos famintos cercam o grupo entre as árvores. Vocês podem lutar, acalmá-los, se esconder ou recuar.` };
+      }
+      if (dest.stage === 3) story.encounter = 'goblin-guards';
+      return { kind: 'narrate', advance: true, text: `${char.name} conduz o grupo de ${from.place} até ${now.place}. ${now.desc[0]}` };
+    }
+    if (/(continuar|seguir em frente|avançar|avancar|prosseguir)/.test(t) && story.stage < STAGES.length - 1) {
+      setStage(room, story.stage + 1);
+      const now = stageOf(room);
+      if (now.id === 'floresta' && !story.flags.wolvesResolved) { story.flags.wolvesSeen = true; story.encounter = 'wolves'; }
+      if (now.id === 'entrada') story.encounter = 'goblin-guards';
+      return { kind: 'narrate', advance: true, text: `O grupo segue em frente e chega a ${now.place}. ${now.desc[0]}` };
+    }
+  }
+
+  // 7) Encontro aguardando decisão: esconder, acalmar, recuar.
+  if (story.encounter === 'wolves') {
+    if (/(escond|furtiv|silêncio|silencio|passar sem)/.test(t))
+      return { kind: 'test', test: makeTest('sneak-wolves', 'Furtividade', 13, `${char.name} prende a respiração e desliza entre as árvores, tentando passar pelos lobos sem virar jantar.`, char) };
+    if (/(acalm|animal|natureza|calma|comida|carne|não viemos|nao viemos)/.test(t))
+      return { kind: 'test', test: makeTest('calm-wolves', 'Lidar com Animais', 12, `${char.name} abaixa o corpo, mostra as mãos vazias e fala baixo com os lobos, do jeito que se fala com quem já foi família.`, char) };
+    if (/(fug|recuar|voltar|correr)/.test(t)) {
+      story.encounter = null; setStage(room, 1);
+      return { kind: 'narrate', advance: true, text: `Vocês recuam devagar, sem dar as costas aos lobos, até a vila. ${STAGES[1].desc[0]} Os lobos continuam na floresta, famintos.` };
+    }
+  }
+  if (story.encounter === 'goblin-guards') {
+    if (/(escond|furtiv|silêncio|silencio|lateral|passar sem|mansinho)/.test(t))
+      return { kind: 'test', test: makeTest('sneak-guards', 'Furtividade', 13, `${char.name} se mistura às sombras da encosta, contornando os sininhos de alarme e os guardas distraídos.`, char) };
+    if (/(distra|barulho|pedra|fogo|isca)/.test(t))
+      return { kind: 'test', test: makeTest('distract-guards', 'Enganação', 12, `${char.name} cria uma distração longe da porta — barulho, movimento, algo que goblin curioso não resiste a investigar.`, char) };
+  }
+
+  // 8) Perícias variadas, combinando com a ação escrita.
+  const skillRules = [
+    [/(escond|furtiv|silêncio|silencio|sombra|mansinho)/, 'sneak', 'Furtividade', 13, 'se mistura às sombras, controlando até a respiração'],
+    [/(rastro|pegada|seguir.*(trilha|pegadas)|farejar)/, 'track', 'Sobrevivência', 12, 'se abaixa e lê a lama: pegadas, galhos quebrados e o caminho dos goblins'],
+    [/(procur|investig|examin|revist|vasculh|armadilha|pista|procurar)/, 'search', 'Investigação', 12, 'examina o lugar de perto, procurando o que os outros olhos deixaram passar'],
+    [/(percep|escut|ouvir|prestar atenção|prestar atencao|observar|vigiar)/, 'perceive', 'Percepção', 12, 'para, escuta e observa cada detalhe ao redor'],
+    [/(natureza|animal|planta|floresta|equilíbrio|equilibrio|terra)/, 'nature', 'Natureza', 12, 'lê os sinais vivos do lugar: cheiros, silêncios e o que a terra guarda'],
+    [/(magia|feitiço|feitico|conjura|ritual|arcano|detectar magia)/, 'magic', char.cls === 'Bruxo' ? 'Arcanismo' : 'Arcanismo', 13, 'reúne concentração e poder; o ar ao redor ganha cheiro de chuva e ozônio'],
+    [/(morto|espírito|espirito|myrkul|religião|religiao|sagrado|cemitério|cemiterio)/, 'religion', 'Religião', 12, 'invoca o que sabe sobre deuses, mortos e ritos antigos'],
+    [/(história|historia|lenda|antigo|ruína|ruina)/, 'history', 'História', 12, 'puxa da memória lendas e fatos sobre este lugar'],
+    [/(intuição|intuicao|ler.*(pessoa|expressão)|desconfiar|sentir.*mentira)/, 'insight', 'Intuição', 12, 'observa expressões e hesitações, procurando o que não foi dito'],
+    [/(escal|subir|pular|salt|correr|empurr|arromb|forçar|forcar|quebr|levantar|nadar)/, 'athletics', 'Atletismo', 13, 'usa o corpo sem hesitar: músculos e coragem contra o obstáculo'],
+    [/(equilibr|acrobac|cambalhota|desviar|esquivar)/, 'acrobatics', 'Acrobacia', 12, 'se move com leveza e precisão, quase dançando'],
+    [/(roubar|furtar|bolso|fechadura|destrancar|prestidigitação|prestidigitacao|mão leve|mao leve)/, 'sleight', 'Prestidigitação', 13, 'deixa os dedos trabalharem rápido e discretos'],
+    [/(cantar|tocar|dançar|dancar|apresentar|performance|contar história|contar historia)/, 'performance', 'Atuação', 12, 'solta a voz e a presença; todo mundo para para olhar'],
+    [/(curar|medicina|ferimento|primeiros socorros|estabilizar)/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
+    [/(acalm.*animal|domar|montar|cavalo|lobo)/, 'animal', 'Lidar com Animais', 12, 'se aproxima devagar, respeitando o animal'],
+  ];
+  for (const [match, intent, skill, dc, verb] of skillRules) {
+    if (match.test(t))
+      return { kind: 'test', test: makeTest(intent, skill, dc, `${char.name} ${verb} em ${s.place}.`, char) };
+  }
+
+  // 9) Descansar/comer/comprar/preparar: consequência narrada, sem rolagem.
+  if (/(descans|acamp|comer|beber|comprar|preparar|tocha|suprimento|dormir)/.test(t))
+    return { kind: 'narrate', advance: true, text: `${char.name} aproveita ${s.place} para se preparar: comida, água, equipamento conferido. ${npc.name} comenta que aventureiro preparado volta vivo — e a vila inteira torce por vocês.` };
+
+  // 10) Qualquer outra ação livre: o mundo reage, sem recusar e sem loop.
+  const reactions = [
+    `${char.name} faz exatamente isso: "${rawText}". Em ${s.place}, a reação é imediata — ${npc.name} arregala os olhos, o grupo se entreolha e a situação muda de um jeito que ninguém previu.`,
+    `${char.name} tenta: "${rawText}". Funciona do seu jeito torto e divertido: algo se move, alguém ri nervoso e uma oportunidade nova aparece em ${s.place}.`,
+    `Sem hesitar, ${char.name} põe a ideia em prática: "${rawText}". O resultado não é o esperado, mas é real — e agora todos precisam lidar com a consequência.`,
+  ];
+  return { kind: 'narrate', advance: true, text: reactions[story.actions % reactions.length] };
 }
 
-// Consequência do teste rolado: sucesso avança história/pistas; falha tem custo e saída.
+function discoveryForStage(room, char, intent) {
+  const story = ensureStory(room);
+  const byStage = [
+    ['rumor-taverna', 'O rumor da taverna', 'os goblins atacam sempre ao entardecer e levam comida, ferramentas e o aprendiz Pipo'],
+    ['recompensa', 'A recompensa do prefeito', '150 peças de ouro pelo resgate de Pipo e pelo fim dos ataques'],
+    ['rastros-goblins', 'Rastros na floresta', 'pegadas e rodas de carroça levam a uma dungeon na encosta, a uma hora da vila'],
+    ['entrada-lateral', 'A entrada lateral', 'há uma fresta na encosta que evita os guardas e os sininhos de alarme'],
+    ['jaula-pipo', 'A jaula de Pipo', 'Pipo está vivo, preso perto dos barris roubados, e sabe que Rak guarda a chave'],
+    ['medo-rak', 'O medo de Rak', 'Rak morre de medo de fogo e de ficar sozinho; os lacaios obedecem por medo, não lealdade'],
+    ['carta-culto', 'A carta do símbolo', 'Rak recebia ordens de alguém com um símbolo de olho costurado'],
+  ];
+  const [id, name, detail] = byStage[clamp(story.stage, 0, byStage.length - 1)];
+  return grantDiscovery(room, id, name, detail);
+}
+function npcInfoText(room, char, npcName, how) {
+  const story = ensureStory(room);
+  story.flags.heardRumor = true; story.flags.knowsDungeon = true;
+  const discovery = grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
+    'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
+  const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
+  const lines = {
+    intimidate: `${npcName} treme, levanta as mãos e cospe tudo de uma vez: "Tá bom, tá bom! Os goblins se escondem na dungeon da encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério! Não me machuca!"`,
+    persuade: `${npcName} suspira e conta o que sabe: os goblins se escondem numa dungeon na encosta da floresta, seguindo a trilha depois da vila. O chefe Rak levou o aprendiz Pipo e um medalhão roubado do cemitério.`,
+    deceive: `${npcName} cai na história e, querendo ajudar, entrega o segredo: a dungeon dos goblins fica na encosta da floresta, seguindo a trilha depois da vila, e o chefe Rak guarda o aprendiz e o medalhão.`,
+  };
+  return `${lines[how] || lines.persuade}${discovery ? ` ${discoveryText(discovery)}` : ''}${xp}`;
+}
+// Consequência do teste: sucesso avança de verdade; falha tem custo e saída.
 function resolveTest(room, char, pt, roll, total, ok) {
-  const story = ensureStory(room), s = stageOf(room), startStage = story.stage;
+  const story = ensureStory(room), s = stageOf(room);
   const crit = roll === 20 ? ' CRÍTICO! ' : roll === 1 ? ' Um tropeço memorável! ' : ' ';
   const head = `${char.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}${crit}`;
   let body = '';
   if (ok) {
     switch (pt.intent) {
-      case 'search': case 'perceive': case 'nature': case 'magic': case 'talk': {
-        const clue = grantClue(room, Math.min(story.stage, 2));
-        body = clue
-          ? `A atenção de ${char.name} encontra o que estava escondido. ${clueText(room, clue)} ${awardXp(room, 25, 'pista descoberta')}`
-          : `${char.name} confirma o que o grupo já suspeitava e ainda percebe um detalhe novo: o próximo toque do sino está mais perto do que vocês gostariam. Sem tempo a perder.`;
-        if (story.stage === 1 && !story.flags.wolvesSeen && !story.flags.wolvesResolved) {
-          story.flags.wolvesSeen = true; story.encounter = 'wolves';
-          body += ' Nesse instante, olhos amarelos se acendem na névoa: lobos sombrios cercam o grupo em silêncio, guardando a entrada. Vocês podem lutar, se esconder e passar, tentar acalmá-los ou recuar. Decidam antes de agir.';
-        }
+      case 'intimidate-npc':
+        remember(room, `${char.name} intimidou ${pt.npcName || 'um NPC'} e conseguiu informações à força.`);
+        body = npcInfoText(room, char, pt.npcName || 'O morador', 'intimidate');
+        break;
+      case 'persuade':
+        remember(room, `${char.name} conversou com ${pt.npcName || 'um NPC'} e ganhou a confiança dele.`);
+        body = npcInfoText(room, char, pt.npcName || 'O morador', 'persuade');
+        break;
+      case 'deceive':
+        body = npcInfoText(room, char, pt.npcName || 'O morador', 'deceive');
+        break;
+      case 'creative-attack': {
+        const dmg = d(6) + Math.max(0, attrMod(char.attrs.FOR));
+        remember(room, `${char.name} acertou um golpe criativo num goblin (${dmg} de dano) e virou lenda na mesa.`);
+        body = `O golpe acerta em cheio! O goblin dobra no meio, olhos esbugalhados, soltando um guincho agudo e largando a arma no chão: ${dmg} de dano e toda a dignidade perdida. Os outros goblins hesitam entre rir e fugir — vocês ganharam a vantagem do momento.`;
         break;
       }
       case 'sneak-wolves':
-        story.encounter = null; story.flags.wolvesResolved = true; story.stage = 2;
-        body = `${char.name} guia o grupo pela sombra da torre, um passo de cada vez, até a porta ceder com um suspiro. Os lobos farejam o ar onde vocês estavam. ${STAGES[2].desc[0]}`;
+        story.encounter = null; story.flags.wolvesResolved = true;
+        body = `${char.name} guia o grupo entre as árvores, um passo de cada vez. Os lobos farejam o ar onde vocês estavam e voltam a caçar longe dali. A trilha dos goblins continua.`;
         break;
       case 'calm-wolves':
         story.encounter = null; story.flags.wolvesResolved = true;
-        body = `Os lobos sombrios abaixam as orelhas. Um deles, o maior, cheira a mão de ${char.name} e deita na lama, liberando a entrada. Eles não eram guardas do Sineiro: estavam com medo, como todo mundo. A Porta dos Nomes espera.`;
+        body = `Os lobos abaixam as orelhas. O maior cheira a mão de ${char.name} e deita na lama, liberando a trilha. Eles não eram aliados dos goblins: estavam famintos porque os goblins espantaram a caça.`;
         break;
-      case 'force-door':
-        story.stage = 2;
-        body = `A Porta dos Nomes cede com um estalo longo, como um osso se ajeitando. ${STAGES[2].desc[0]}`;
+      case 'sneak-guards': case 'distract-guards': {
+        story.encounter = null;
+        setStage(room, 4);
+        body = pt.intent === 'sneak-guards'
+          ? `Um a um, vocês deslizam pela lateral e entram na dungeon sem tocar um sininho sequer. ${STAGES[4].desc[0]}`
+          : `Os guardas correm para investigar a distração, discutindo quem vai primeiro. Vocês entram na dungeon nas costas deles. ${STAGES[4].desc[0]}`;
         break;
-      case 'sneak':
-        body = `${char.name} atravessa ${s.place} sem fazer um som, e do novo ângulo enxerga o caminho livre para o grupo avançar.`;
-        if (story.stage === 1) { story.stage = 2; body += ` A porta entreabre. ${STAGES[2].desc[0]}`; }
+      }
+      case 'sneak': {
+        body = `${char.name} atravessa ${s.place} sem fazer um som e, do novo ângulo, enxerga o caminho livre para o grupo.`;
+        if (story.stage === 3) { setStage(room, 4); body += ` Vocês entram na dungeon. ${STAGES[4].desc[0]}`; }
+        else if (story.stage === 4) { setStage(room, 5); body += ` Vocês chegam à sala do chefe. ${STAGES[5].desc[0]}`; }
         break;
-      case 'intimidate':
-        body = `A voz de ${char.name} faz o corvo calar e a névoa recuar um passo. O que quer que estivesse ouvindo entendeu o recado: este grupo não veio para ser caçado.`;
+      }
+      case 'search': case 'perceive': case 'track': case 'nature': case 'history':
+      case 'insight': case 'magic': case 'religion': case 'performance': case 'medicine': {
+        const discovery = discoveryForStage(room, char, pt.intent);
+        if (story.stage <= 1) story.flags.heardRumor = true;
+        if (story.stage >= 2) story.flags.knowsDungeon = true;
+        body = discovery
+          ? `${char.name} encontra o que procurava. ${discoveryText(discovery)} ${awardXp(room, 25, 'descoberta importante')}`
+          : `${char.name} confirma o que o grupo já sabia e ainda nota um detalhe útil para o próximo passo em ${s.place}.`;
+        if (story.stage === 2 && !story.flags.wolvesSeen) {
+          story.flags.wolvesSeen = true; story.encounter = 'wolves';
+          body += ' Nesse instante, rosnados entre as árvores: lobos famintos cercam o grupo. Lutar, acalmar, se esconder ou recuar — decidam.';
+        }
         break;
-      case 'athletics':
-        body = `${char.name} vence o obstáculo na força e na teimosia, abrindo caminho para o grupo em ${s.place}.`;
-        if (story.stage === 1) { story.stage = 2; body += ` ${STAGES[2].desc[0]}`; }
+      }
+      case 'athletics': case 'acrobatics': case 'sleight': case 'animal': {
+        body = `${char.name} vence o desafio com estilo e abre caminho para o grupo em ${s.place}.`;
+        if (story.stage === 3) { setStage(room, 4); body += ` Vocês entram na dungeon. ${STAGES[4].desc[0]}`; }
         break;
+      }
       default:
-        body = `A ação de ${char.name} funciona, e a cena muda a favor do grupo em ${s.place}.`;
-    }
-    body += autoAdvanceScene(room);
-    if (startStage === 3 && story.stage === 3 && ['magic', 'talk', 'athletics', 'generic'].includes(pt.intent) && story.clues.length >= 2) {
-      story.stage = 4;
-      body += ` Com as pistas que reuniram, vocês chamam o Sineiro pelo nome verdadeiro — Irmão Sino — e o martelo de osso para no ar. A sombra chora sem som, larga o martelo e se desfaz na primeira luz. ${STAGES[4].desc[0]} Vocês venceram o primeiro capítulo. ${awardXp(room, 200, 'capítulo concluído')}`;
+        body = `A ação de ${char.name} funciona: "${pt.action || ''}". A cena muda a favor do grupo em ${s.place}, e ${npcFor(room, '').name} reage na hora ao que aconteceu.`;
     }
   } else {
+    const npcName = pt.npcName || 'O morador';
     const fails = {
-      search: `A lama guarda seus segredos por enquanto, e o corvo grasna algo que soa muito como uma risada. Mas ${char.name} nota onde NÃO procurar — outro personagem, ou outro método, pode revelar a pista.`,
-      perceive: `O sino, a névoa e os sussurros se misturam num ruído só. ${char.name} perde o fio, mas o grupo percebe uma coisa: o silêncio depois do erro é pior. Tentem outro caminho.`,
-      talk: `A resposta vem como um sussurro frio na nuca, sem palavras. Quem ouve vocês não quer conversar — ainda. Uma pista a mais, ou um tom diferente, pode mudar isso.`,
-      magic: `O poder escapa entre os dedos de ${char.name} e as velas invisíveis da torre tremem. Nada explode, ninguém se fere — mas algo lá em cima percebeu vocês.`,
-      nature: `Os sinais se contradizem: pegadas que somem, cheiro de incenso onde devia haver só mato. A floresta está mentindo esta noite. Outro olhar pode desmascará-la.`,
-      sneak: `Um galho estala sob o pé de ${char.name} e todos os olhos da névoa se voltam para o grupo. Vocês não foram atacados, mas perderam o elemento surpresa.`,
-      'sneak-wolves': `Um lobo sombrio fareja ${char.name} e rosna, mostrando dentes de cinza. O grupo congela. Ainda dá para lutar, tentar acalmar os lobos ou recuar — mas passar escondido, agora, não.`,
-      'calm-wolves': `Os lobos recuam um passo, mas continuam rosnando, com medo demais para confiar. ${char.name} entende: eles fogem de algo maior que vocês. Lutar, se esconder ou recuar continuam sobre a mesa.`,
-      'force-door': `A Porta dos Nomes nem se mexe — pior: um nome novo começa a se gravar sozinho na madeira, letra a letra. Força bruta não é a chave. Examinar os nomes ou falar com a porta pode ser.`,
-      intimidate: `A ameaça ecoa e volta vazia. O corvo, debochado, imita o grito de ${char.name} em miniatura. Humor à parte, o grupo segue inteiro — só precisa de outra abordagem.`,
-      athletics: `O obstáculo vence desta vez, e ${char.name} volta com lama até os joelhos e a dignidade arranhada. Ninguém se machucou de verdade. Outro plano, então.`,
-      generic: `Não sai como ${char.name} esperava, e a torre parece rir baixinho nas pedras. Mas ninguém fica sem saída: o erro mostra o que não funciona, e o grupo pode tentar de outro jeito.`,
+      'intimidate-npc': `${npcName} grita por ajuda e se solta, tremendo de raiva: "Guardas! Socorro!" A vila inteira olha feio para ${char.name}. Nada de informação assim — mas uma conversa calma, ouro ou outro NPC ainda podem revelar o esconderijo.`,
+      persuade: `${npcName} cruza os braços: "Não sei de nada, não." Mas o olhar foge para a floresta — ele sabe, só não confia ainda. Outra abordagem, outra pessoa ou uma ajuda à vila podem destravar a língua dele.`,
+      deceive: `${npcName} estreita os olhos: "Essa história tá mal contada..." A mentira não cola, mas ele também não chama os guardas. Tentem a verdade, ouro ou intimidação.`,
+      'creative-attack': `O goblin pula para trás no último instante e o golpe acerta o ar! Ele mostra a língua e corre em círculos, rindo — mas agora está de olho em ${char.name}. O próximo golpe pode ser o definitivo.`,
+      'sneak-wolves': `Um galho estala e os lobos rosnam, mostrando os dentes. O grupo congela: ainda dá para lutar, acalmar ou recuar, mas passar escondido, agora, não.`,
+      'calm-wolves': `Os lobos recuam um passo, famintos demais para confiar. ${char.name} entende: sem comida ou força, eles não vão liberar a trilha.`,
+      'sneak-guards': `Um sininho de alarme tilinta e os guardas levantam as cabeças: "Quem tá aí?!" Vocês ainda não foram vistos de verdade, mas a entrada ficou vigiada. Distração ou luta, então.`,
+      'distract-guards': `Os guardas olham para a distração, dão de ombros e voltam aos dados. Goblin preguiçoso é difícil de distrair — tentem se esconder ou partir para cima.`,
+      search: `O lugar guarda seus segredos por enquanto. Mas ${char.name} nota onde NÃO procurar — outro personagem, ou outro método, pode revelar a informação.`,
+      track: `Os rastros se misturam com pegadas de animais e somem na lama. A floresta está difícil hoje: um caçador, magia ou outra trilha podem ajudar.`,
+      generic: `Não sai como ${char.name} esperava, e a situação fica mais complicada em ${s.place}. Mas ninguém fica sem saída: o erro mostra o que não funciona, e o grupo pode tentar de outro jeito.`,
     };
     body = fails[pt.intent] || fails.generic;
+    remember(room, `${char.name} falhou numa tentativa (${pt.skill}) em ${s.place}; o grupo precisa de outra abordagem.`);
   }
   return `${head}${body}`;
 }
+
 
 // ---------- Salas + persistência simples em JSON ----------
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -607,7 +833,7 @@ function log(room, text) { room.log.push({ at: Date.now(), text }); if (room.log
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1150, scene: 700, answer: 550, outcome: 750, test: 650, combat: 500, levelup: 800, xp: 650, dmanswer: 800 };
+const NARRATION_CAPS = { opening: 1250, scene: 700, answer: 550, outcome: 750, test: 650, combat: 500, levelup: 800, xp: 650, dmanswer: 1600 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -783,21 +1009,24 @@ const trunc = (t, n) => { const v = String(t || '').replace(/\s+/g, ' ').trim();
 function groqContext(room, { actor, action, dice, engine } = {}) {
   const story = ensureStory(room), stage = stageOf(room);
   const chars = presentCharacters(room).map((c) =>
-    `- ${c.name} (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}) objetivo: ${trunc(c.objective, 80)} | background: ${trunc(BACKGROUNDS[c.id] || 'aventureiro chamado pelo sino', 170)}`).join('\n');
-  const clues = story.clues.length
-    ? story.clues.map((id) => { const c = CLUES.find((x) => x.id === id); return `${c.name}: ${trunc(c.detail, 90)}`; }).join('; ')
+    `- ${c.name} (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}) objetivo: ${trunc(c.objective, 80)} | background: ${trunc(BACKGROUNDS[c.id] || c.background || 'aventureiro', 200)}`).join('\n');
+  const discoveries = story.discoveries.length
+    ? story.discoveries.map((x) => `${x.name}: ${trunc(x.detail, 110)}`).join('; ')
     : 'nenhuma ainda';
-  const recent = room.log.slice(-5).map((l) => trunc(l.text, 130)).join('\n');
+  const memory = story.memory.slice(-14).join('\n');
+  const recent = room.log.slice(-12).map((l) => trunc(l.text, 190)).join('\n');
   return [
-    `Campanha: "O Sino que Não Devia Tocar" (D&D 2024, nível 1 ao 10; mistério sombrio, fantasia clássica, humor e perigo).`,
-    `Cena atual: ${stage.title}, em ${stage.place}. Objetivo: ${objectiveOf(room)} Encontro pendente: ${story.encounter || 'nenhum'}.`,
-    `Pistas confirmadas (${story.clues.length} de 3): ${clues}`,
+    `Campanha: "${CAMPAIGN_TITLE}" (D&D 2024, nível 1 ao 10; aventura clássica, humor, perigo real e liberdade total).`,
+    `SCRIPT-BASE (guia, não trilho — você pode improvisar, alterar detalhes e criar desfechos novos):\n${CAMPAIGN_SCRIPT}`,
+    `Cena atual: ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
+    `Informações descobertas: ${discoveries}`,
     `Personagens presentes:\n${chars}`,
-    recent ? `Histórico recente (NÃO repita frases, imagens nem contexto daqui):\n${recent}` : '',
+    memory ? `Memória da sessão (decisões, NPCs e consequências — reaja a isso, não ignore nem repita):\n${memory}` : '',
+    recent ? `Conversa recente da mesa (tom e conteúdo exato dos jogadores):\n${recent}` : '',
     actor ? `Quem agiu agora: ${actor.name}.` : '',
-    action ? `Fala/ação escrita pelo jogador: "${trunc(action, 400)}"` : '',
+    action ? `Fala/ação escrita pelo jogador: "${trunc(action, 500)}"` : '',
     dice ? `Resultado oficial do dado (motor de regras): ${dice}` : '',
-    engine ? `Fatos já decididos pelo motor de regras (não contradiga, não altere números/PV/pistas/cena): ${trunc(engine, 650)}` : '',
+    engine ? `Fatos já decididos pelo motor de regras (não contradiga números/PV/XP): ${trunc(engine, 800)}` : '',
   ].filter(Boolean).join('\n');
 }
 async function groqNarrate(room, { event, fallback, actor, action, dice, engine, maxTokens = 160, maxChars = 620, brevity = '2 a 3 frases curtas, no máximo 70 palavras', ending = null }) {
@@ -809,15 +1038,15 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
       method: 'POST',
       headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: GROQ_MODEL, temperature: 0.9, max_tokens: maxTokens,
+        model: GROQ_MODEL, temperature: 0.85, reasoning_effort: 'high', max_tokens: Math.max(maxTokens, 700),
         messages: [
           { role: 'system', content: [
-            'Você é o Mestre de uma campanha de D&D 2024 em português brasileiro, narrando para ser ouvido em voz alta.',
-            `SEJA BREVE: ${brevity}. Narração longa trava a voz e cansa a mesa; detalhe só o que muda agora.`,
-            'NÃO repita: nada de recapitular contexto, objetivo, background ou descrição da cena já ditos; não reutilize frases, aberturas nem imagens do histórico recente. Varie a primeira frase e traga só a consequência ou informação nova.',
-            'Tom: mistério sombrio, fantasia clássica, humor leve e perigo real. Interprete as falas dos jogadores como ações dentro do jogo, com consequência que avança a história.',
-            'Regras invioláveis: o motor determinístico decide dados, PV, CA, iniciativa, combate, pistas e cenas. Nunca invente resultado de dado, dano, PV, pista nova ou mudança de cena além dos fatos recebidos.',
-            'Não decida pelos jogadores nem narre ações que eles não declararam. Responda perguntas diretamente, sem forçar rolagem.',
+            `Você é o Mestre de uma campanha de D&D 2024 em português brasileiro, como uma pessoa de verdade narrando para amigos: conversa natural, humor, improviso e reação ao tom exato de cada jogador. Nada engessado, nada de frase-modelo.`,
+            `SEJA BREVE na fala: ${brevity}. Pense fundo, mas narre curto para a voz não travar; detalhe só o que muda agora.`,
+            'AUTONOMIA TOTAL dentro do script-base: invente opções, NPCs, reações, reviravoltas e consequências inesperadas; altere detalhes da história conforme as ações. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
+            'NÃO repita contexto, objetivo, background nem descrição já ditos; não reutilize frases ou aberturas do histórico. Varie a primeira frase e traga só consequência ou informação nova.',
+            'Regras D&D 2024 (resumos próprios, aplique com precisão):\n' + DND_2024_KNOWLEDGE,
+            'O motor determinístico decide dados, PV, CA, XP e combate: nunca invente resultado de dado, dano ou PV além dos fatos recebidos. Não decida pelos jogadores. Perguntas e pedidos de explicação são respondidos direto, sem rolagem.',
             ending
               ? `Escreva só a narração, sem markdown, títulos, listas ou pergunta final: o servidor anexa exatamente esta pergunta ao jogador da vez: "${ending}"`
               : 'Escreva só a narração, sem markdown, títulos ou listas.',
@@ -847,6 +1076,77 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
   }
 }
 
+
+// Decisão autônoma do Mestre IA: ele lê a fala do jogador, pensa como um
+// Mestre de verdade e escolhe o que acontece (responder, narrar, pedir o
+// teste apropriado ou começar combate). O motor valida e decide os números.
+// Sem Groq ou resposta inválida, o interpretador roteirizado assume.
+async function groqDecideAction(room, char, text) {
+  if (!GROQ_KEY || Date.now() < groqCooldownUntil) return null;
+  try {
+    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: GROQ_MODEL, temperature: 0.85, reasoning_effort: 'high', max_tokens: 900,
+        messages: [
+          { role: 'system', content: [
+            'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora, seguindo só o script-base da campanha e improvisando o resto.',
+            'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
+            'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
+            'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto (NPC medroso CD menor, guarda treinado CD maior).',
+            'Regras resumidas:\\n' + DND_2024_KNOWLEDGE,
+            'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final"}',
+            'mode test: narration é só a tentativa e a reação inicial do NPC/mundo, sem dizer o resultado. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
+          ].join('\n') },
+          { role: 'user', content: `${groqContext(room, { actor: char, action: text })}\nDecida agora o que acontece com a ação de ${char.name}.` },
+        ],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) {
+      groqLastError = `Groq respondeu ${res.status}`;
+      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 20000);
+      return null;
+    }
+    const j = await res.json();
+    const raw = String(j.choices?.[0]?.message?.content || '').replace(/```json|```/g, '').trim();
+    const parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    const narration = String(parsed.narration || '').replace(/[*_#>`]/g, '').trim();
+    if (!narration || !['answer', 'narrate', 'test', 'combat'].includes(parsed.mode)) return null;
+    groqLastError = null;
+    const moveStage = STAGES.findIndex((st) => st.id === parsed.moveTo);
+    if (parsed.mode === 'test') {
+      const skill = SKILLS[parsed.skill] ? parsed.skill : 'Percepção';
+      const dc = clamp(Math.round(Number(parsed.dc) || 13), 8, 20);
+      const npc = npcFor(room, text.toLowerCase());
+      return { kind: 'test', ai: true, moveStage,
+        test: makeTest(skill === 'Intimidação' ? 'intimidate-npc' : skill === 'Persuasão' ? 'persuade'
+          : skill === 'Enganação' ? 'deceive' : skill === 'Ataque criativo' ? 'creative-attack' : 'ai-test',
+          skill, dc, narration, char, { npcId: npc.id, npcName: npc.name }) };
+    }
+    if (parsed.mode === 'combat') {
+      const kind = ['wolves', 'goblins', 'boss', 'guards'].includes(parsed.combatKind) ? parsed.combatKind : 'goblins';
+      return { kind: 'combat', ai: true, combatKind: kind, lead: narration, moveStage };
+    }
+    return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && parsed.advance !== false, moveStage };
+  } catch (e) {
+    groqCooldownUntil = Date.now() + 20000;
+    console.error('Decisão do Mestre IA falhou; roteirizado assume:', e.message);
+    return null;
+  }
+}
+// Resposta do Perguntar ao Mestre nunca corta no meio da frase: se a IA
+// parar no meio, mantém só frases completas; se sobrar pouco, usa a reserva.
+function completeAnswer(text, fallback) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return fallback;
+  if (/[.!?…]["”']?$/.test(clean)) return clean;
+  const sentences = splitSentences(clean).filter((x) => /[.!?…]["”']?$/.test(x));
+  const joined = sentences.join(' ');
+  return joined.length >= 80 ? joined : fallback;
+}
+
 // ---------- Pergunta livre ao Mestre (dúvidas de ficha e regras) ----------
 // Não consome turno, não pede rolagem: o Mestre explica usando a ficha real
 // de quem perguntou. Groq quando ligada; explicações roteirizadas na reserva.
@@ -865,6 +1165,24 @@ function sheetSummary(c) {
 }
 function scriptedRulesAnswer(room, c, raw) {
   const t = raw.toLowerCase(), dch = derivedCharacter(c), info = dch.xpInfo;
+  if (/(nível 2|nivel 2)/.test(t) && /(escolh|habilidade|ganho|ganha|quem implementa|implementa|ficha)/.test(t)) {
+    if (c.cls === 'Monge') return `No nível 2 o monge ganha Foco do Monge (2 Pontos de Foco), Movimento sem Armadura (+3 m) e Metabolismo Incomum — sem nenhuma escolha para fazer, ${c.name}. Quem implementa é a própria mesa: ao subir na aba Level Up, sua ficha atualiza sozinha com PV, recursos e habilidades. A escolha grande vem no nível 3, a subclasse — para você, Guerreiro dos Elementos, o caminho da terra.`;
+    if (c.cls === 'Bruxo') return `No nível 2 o bruxo ganha Astúcia Mágica, um segundo espaço de pacto e mais invocações — aí sim há escolha, ${c.name}: a mesa recomenda Explosão Mística + Explosão Agonizante na aba Level Up e aplica tudo na sua ficha automaticamente ao confirmar.`;
+    if (c.cls === 'Druida') return `No nível 2 o druida ganha Forma Selvagem (2 usos) e Companheiro Selvagem, sem escolha obrigatória, ${c.name}. A mesa implementa sozinha na sua ficha ao subir na aba Level Up; a escolha do círculo vem no nível 3.`;
+    return `No nível 2 você ganha as habilidades da sua classe daquele nível, ${c.name}. Quem implementa é a mesa: na aba Level Up, ao confirmar, PV, recursos e habilidades entram na ficha automaticamente.`;
+  }
+  if (/(condição|condicao|amedrontado|atordoado|caído|caido|envenenado|paralisado|inconsciente)/.test(t))
+    return `Condições de D&D 2024 em resumo: Amedrontado (desvantagem perto da fonte do medo), Atordoado e Paralisado (não age; Paralisado ainda sofre crítico de perto), Caído (levantar custa metade do movimento; ataques de perto contra você têm vantagem), Envenenado (desvantagem em ataques e testes), Enfeitiçado, Cego, Surdo, Contido, Impedido, Invisível e Exausto em níveis. O Mestre anuncia quando uma condição entra ou sai.`;
+  if (/(descanso curto|descanso longo|descansar|recuperar)/.test(t))
+    return `Descanso curto é 1 hora: você gasta Dados de Vida para curar e recupera recursos de descanso curto${c.cls === 'Monge' ? ' — seus Pontos de Foco voltam' : c.cls === 'Bruxo' ? ' — seus espaços de pacto voltam' : c.cls === 'Druida' ? ' — sua Forma Selvagem volta' : ''}. Descanso longo é 8 horas: PV cheio, metade dos Dados de Vida e magias/recursos diários de volta.`;
+  if (/(cd|dificuldade|classe de dificuldade)/.test(t))
+    return `CD é o número que o teste precisa alcançar: 10 fácil, 15 médio, 20 difícil, 25 muito difícil. O Mestre escolhe pela situação — intimidar um morador medroso é mais fácil que intimidar um guarda treinado — e anuncia antes da rolagem.`;
+  if (/(goblin)/.test(t) && /(ca|pv|vida|estatística|estatistica|dano|forte)/.test(t))
+    return `Goblin comum: CA 15, 7 PV, cimitarra ou arco curto +4 causando d6+2. Sozinho é fraco; em grupo, perigoso, porque ele pode Desengajar ou se Esconder como ação bônus. O chefe Rak é bem mais duro: cerca de 30 PV e ataques +5.`;
+  if (/(lobo)/.test(t) && /(ca|pv|vida|dano|forte)/.test(t))
+    return `Lobo: CA 13, 11 PV, mordida +4 causando d6+2 e podendo derrubar o alvo (teste de Força CD 11). Em matilha, eles cercam e atacam o mais fraco.`;
+  if (/(subclasse|guerreiro dos elementos|elementos)/.test(t) && c.cls === 'Monge')
+    return `Guerreiro dos Elementos é a subclasse do monge no nível 3, ${c.name}: Sintonização Elemental dá alcance maior aos golpes e dano elemental — na nossa mesa, narrado como terra, pedra e tremor, que é o seu objetivo. No nível 6 vem a Explosão Elemental. A aba Level Up apresenta a escolha e aplica na ficha.`;
   const featHit = dch.features.find((f) => t.includes(f.name.toLowerCase().split('(')[0].trim()));
   if (featHit) return `${featHit.name} (nível ${featHit.level}): ${featHit.desc} Na sua ficha, ${c.name}, isso já está ativo${dch.resources.length ? `; seus recursos agora: ${dch.resources.map((r) => `${r.name} ${r.value}`).join(', ')}` : ''}.`;
   const nextFeat = dch.nextLevelPreview?.features.find((f) => t.includes(f.name.toLowerCase().split('(')[0].trim()));
@@ -896,7 +1214,7 @@ function scriptedRulesAnswer(room, c, raw) {
   if (/(xp|experiência|experiencia|subir de nível|subir de nivel|level|upar)/.test(t))
     return info.nextAt === null
       ? `Você está no nível 10, ${c.name}, o auge desta campanha, com ${info.xp} XP.`
-      : `Você tem ${info.xp} XP, ${c.name}. Para o nível ${c.level + 1} precisa de ${info.nextAt} XP: ${info.canLevelUp ? 'você JÁ PODE subir na aba Level Up!' : `faltam ${info.missing} XP`}. O Mestre concede XP igual para todos após combates, pistas e marcos.`;
+      : `Você tem ${info.xp} XP, ${c.name}. Para o nível ${c.level + 1} precisa de ${info.nextAt} XP: ${info.canLevelUp ? 'você JÁ PODE subir na aba Level Up!' : `faltam ${info.missing} XP`}. O Mestre concede XP igual para todos após combates, descobertas e marcos.`;
   if (/(perícia|pericia|teste|rolar|d20)/.test(t)) {
     const skill = dch.skills.find((s) => t.includes(s.name.toLowerCase()));
     if (skill) return `${skill.name}: você rola d20 ${skill.bonus >= 0 ? '+' : ''}${skill.bonus}${skill.proficient ? ' (com proficiência)' : ' (sem proficiência)'}. O Mestre diz a dificuldade (CD) antes da rolagem.`;
@@ -915,11 +1233,12 @@ async function groqAsk(room, c, question, fallback) {
       method: 'POST',
       headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: GROQ_MODEL, temperature: 0.4, max_tokens: 240,
+        model: GROQ_MODEL, temperature: 0.5, reasoning_effort: 'high', max_tokens: 1000,
         messages: [
           { role: 'system', content: [
             'Você é o Mestre de D&D 2024 respondendo uma dúvida de regra/ficha em português brasileiro simples, para ser ouvido em voz alta.',
-            'Explique em 2 a 4 frases curtas, usando os números reais da ficha de quem perguntou. Diga como usar na prática na mesa.',
+            'Explique em 3 a 6 frases completas, usando os números reais da ficha de quem perguntou e citando a regra de forma simples (ex.: Livro do Jogador, descanso curto). Diga como usar na prática na mesa e quem implementa na ficha quando for level up (a própria mesa, na aba Level Up). Termine sempre a última frase.',
+            'Conhecimento D&D 2024 (resumos próprios):\n' + DND_2024_KNOWLEDGE,
             'Não peça rolagem, não consuma o turno, não invente números fora da ficha. Sem markdown nem listas.',
           ].join(' ') },
           { role: 'user', content: `Ficha de quem perguntou:\n${sheetSummary(c)}\n\nPergunta do jogador: "${trunc(question, 400)}"\nResponda direto e prático.` },
@@ -936,7 +1255,7 @@ async function groqAsk(room, c, question, fallback) {
     const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
     if (!text) return fallback;
     groqLastError = null;
-    return text;
+    return completeAnswer(text, fallback);
   } catch {
     groqCooldownUntil = Date.now() + 20000;
     return fallback;
@@ -962,7 +1281,7 @@ async function monsterTurns(room) {
     if (!targets.length) { await narrate(room, 'O grupo caiu... mas a história não termina aqui. O Mestre encerra o combate para vocês se recuperarem.', 'combat'); room.combat = null; break; }
     const target = targets[crypto.randomInt(targets.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
-    await narrate(room, `Turno de ${mon.name}. Ele rosna, baixa as orelhas e avança contra ${target.name} para morder! Depois dele, é a vez de ${next.label}.`, 'combat');
+    await narrate(room, `Turno de ${mon.name}. Ele avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois dele, é a vez de ${next.label}.`, 'combat');
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
     const roll = d(20), total = roll + mon.bonus;
@@ -977,27 +1296,68 @@ async function monsterTurns(room) {
     advanceTurn(room); broadcastState(room);
   }
   if (room.combat && room.combat.monsters.every((m) => m.hp <= 0)) {
-    const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * 50 / Math.max(1, ownedCharacters(room).length)));
+    const kind = room.combat.kind || 'goblins';
+    const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40 }[kind] || 50;
+    const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * baseXp / Math.max(1, ownedCharacters(room).length)));
     room.combat = null; room.phase = 'playing';
     const story = ensureStory(room);
-    story.encounter = null; story.flags.wolvesResolved = true;
-    const transition = autoAdvanceScene(room);
-    await narrate(room, `O último lobo sombrio cai e se desfaz em cinza e névoa. Silêncio na floresta — e então, ao longe, o sino range, mas não toca. Ainda não.${transition || ` A entrada da torre está livre. Objetivo: ${objectiveOf(room)}`}`, 'scene');
+    story.encounter = null;
+    let text = '';
+    if (kind === 'wolves') {
+      story.flags.wolvesResolved = true;
+      text = `O último lobo cai e a floresta silencia. A trilha dos goblins está livre — pegadas e rodas de carroça levam à encosta. Objetivo: ${objectiveOf(room)}`;
+      remember(room, 'O grupo venceu os lobos da floresta.');
+    } else if (kind === 'boss') {
+      story.flags.bossDefeated = true; story.flags.prisonerFree = true;
+      setStage(room, 6);
+      text = `Rak cai do trono de sucata e os lacaios fogem gritando pela dungeon. Vocês recuperam o medalhão de Myrkul, libertam Pipo e voltam à vila como heróis: recompensa de 150 peças de ouro e festa na taverna! ${STAGES[6].desc[0]}`;
+      remember(room, 'Rak foi derrotado, Pipo resgatado e o medalhão recuperado.');
+    } else if (kind === 'guards') {
+      text = `Os guardas recuam, assustados com aventureiros que brigam com a própria vila. A reputação de vocês sofre um arranhão, mas a história continua: objetivo é ${objectiveOf(room)}`;
+    } else {
+      story.flags.goblinsDefeated = true;
+      if (story.stage === 3) {
+        setStage(room, 4);
+        text = `Os guardas goblins caem ou fogem, e a porta da dungeon fica livre. Vocês entram. ${STAGES[4].desc[0]}`;
+      } else if (story.stage === 4) {
+        text = `Os goblins do salão caem ou fogem para a sala do chefe. Pipo, na jaula, grita: "A chave tá com o Rak! Cuidado, ele morde!" Objetivo: ${objectiveOf(room)}`;
+      } else {
+        text = `Os goblins caem ou fogem, largando armas e suprimentos roubados. Silêncio — e a história continua. Objetivo: ${objectiveOf(room)}`;
+      }
+      remember(room, 'O grupo venceu goblins em combate.');
+    }
+    await narrate(room, text, 'scene');
     await narrate(room, awardXp(room, encounterXp, 'vitória no combate'), 'xp');
     broadcastState(room);
   }
 }
 
-function startCombat(room) {
+const MONSTER_KINDS = {
+  wolves: { name: 'Lobo faminto', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', count: (n) => Math.max(2, n) },
+  goblins: { name: 'Goblin', art: '/goblin.svg', hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', count: (n) => Math.max(2, n) },
+  boss: { name: 'Rak, chefe goblin', art: '/goblin.svg', hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', count: () => 1 },
+  guards: { name: 'Guarda da vila', art: '/aventureiro.svg', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(2, n) },
+};
+function startCombat(room, kind = 'goblins') {
   const players = Object.values(room.characters).filter((c) => c.ownerId);
-  const wolves = Array.from({ length: Math.max(2, players.length) }, (_, i) => ({
-    id: `lobo${i + 1}`, name: `Lobo sombrio ${i + 1}`, art: '/lobo-sombrio.svg', hp: 11, maxHp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, init: d(20) + 2 }));
+  const cfg = MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
+  let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
+    id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
+    art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
+    dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, init: d(20) + 2 }));
+  if (kind === 'boss') {
+    const lac = MONSTER_KINDS.goblins;
+    monsters = monsters.concat([1, 2].map((i) => ({ id: `boss-lacaio${i}`, name: `Goblin lacaio ${i}`,
+      art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
+      dmgBonus: lac.dmgBonus, attackName: lac.attackName, init: d(20) + 2 })));
+  }
   const order = [
     ...players.map((c) => ({ kind: 'player', charId: c.id, label: c.name, init: d(20) + (c.init || 0) })),
-    ...wolves.map((m) => ({ kind: 'monster', monsterId: m.id, label: m.name, init: m.init })),
+    ...monsters.map((m) => ({ kind: 'monster', monsterId: m.id, label: m.name, init: m.init })),
   ].sort((a, b) => b.init - a.init);
-  room.combat = { monsters: wolves, order, idx: 0 };
+  room.combat = { kind, monsters, order, idx: 0 };
   room.phase = 'combat';
+  remember(room, `Combate começou contra ${monsters.map((m) => m.name).join(', ')}.`);
   return order;
 }
 
@@ -1098,41 +1458,78 @@ async function handle(client, raw) {
       ensureStory(room);
       const opening = openingText(room);
       await narrate(room, await groqNarrate(room, {
-        event: 'abertura enxuta: introdução, uma frase de background por personagem presente, por que estão juntos, objetivo e cena inicial',
-        fallback: opening, engine: opening, maxTokens: 320, maxChars: 1150,
+        event: 'abertura na taverna: introdução, uma frase de background por personagem presente encaixada na campanha, por que estão juntos, objetivo concreto (goblins, resgate, recompensa) e cena inicial',
+        fallback: opening, engine: opening, maxTokens: 420, maxChars: 1250,
         brevity: 'no máximo 6 frases curtas e 170 palavras; uma frase de background por personagem',
         ending: turnQuestion(room) }), 'opening');
       break;
     }
     case 'action': {
       if (room.phase === 'lobby') return err('A campanha ainda não começou. Marquem "Estou pronto".');
-      if (room.combat) return err('Em combate, use os botões de ataque/defesa do seu turno.');
-      if (currentCharId(room) !== me.charId) return err(`Aguarde: agora é o turno de ${room.characters[currentCharId(room)]?.name}. Cada jogador comanda só o próprio personagem.`);
-      if (room.pendingTest) return err('Role o dado do teste pedido antes de outra ação.');
       const text = String(m.text || '').trim().slice(0, 500);
       if (!text) return err('Escreva o que seu personagem faz.');
       const ch = room.characters[me.charId];
+      // Em combate, ação escrita do jogador da vez também vale (golpe criativo).
+      if (room.combat) {
+        const entry = room.combat.order[room.combat.idx];
+        if (entry.kind !== 'player' || entry.charId !== me.charId)
+          return err(`Aguarde: agora é o turno de ${entry.label}. Cada jogador comanda só o próprio personagem.`);
+        log(room, `✍️ ${ch.name}: ${text}`);
+        const mon = room.combat.monsters.find((x) => x.hp > 0);
+        if (!mon) return err('Nenhum inimigo de pé.');
+        const roll = d(20), total = roll + ch.attack.bonus;
+        const crit = roll === 20;
+        broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${text.slice(0, 40)}`, at: Date.now() } });
+        const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
+        const ending = combatQuestion(room, nextEntry);
+        if (crit || total >= mon.ac) {
+          const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
+          mon.hp = Math.max(0, mon.hp - dmg);
+          advanceTurn(room);
+          await narrate(room, `${ch.name} faz exatamente isso: "${text}" contra ${mon.name}! Rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV)${mon.hp === 0 ? `. ${mon.name} cai!` : '.'}`, 'combat', ending);
+        } else {
+          advanceTurn(room);
+          await narrate(room, `${ch.name} tenta: "${text}" contra ${mon.name}. Rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ERROU por pouco — o inimigo desvia rindo.`, 'combat', ending);
+        }
+        broadcastState(room);
+        monsterTurns(room);
+        break;
+      }
+      if (currentCharId(room) !== me.charId) return err(`Aguarde: agora é o turno de ${room.characters[currentCharId(room)]?.name}. Cada jogador comanda só o próprio personagem.`);
+      if (room.pendingTest) return err('Role o dado do teste pedido antes de outra ação.');
       log(room, `✍️ ${ch.name}: ${text}`);
-      const result = interpretAction(room, ch, text);
+      // Mestre IA decide com autonomia; roteirizado é a reserva. O roteirizado
+      // roda primeiro como reserva, mas se a IA decidir, o estado volta ao
+      // ponto anterior para a decisão dela valer sem conflito.
+      const storyBefore = structuredClone(ensureStory(room));
+      const scripted = interpretAction(room, ch, text);
+      const aiDecision = await groqDecideAction(room, ch, text);
+      let result = scripted;
+      if (aiDecision) {
+        room.story = storyBefore;
+        ensureStory(room).actions += 1;
+        if (aiDecision.moveStage >= 0) setStage(room, aiDecision.moveStage);
+        result = aiDecision;
+      }
+      remember(room, `${ch.name} fez/disse: "${text.slice(0, 160)}"`);
       if (result.kind === 'answer') {
-        // Pergunta respondida direto: sem rolagem e sem consumir o turno.
-        await narrate(room, await groqNarrate(room, {
+        await narrate(room, result.ai ? result.text : await groqNarrate(room, {
           event: 'pergunta do jogador: responda direto, sem pedir rolagem e sem consumir o turno',
-          fallback: result.text, actor: ch, action: text, engine: result.text, maxTokens: 130, maxChars: 550,
-          brevity: '1 a 2 frases curtas, no máximo 55 palavras', ending: turnQuestion(room, ch.id) }), 'answer');
+          fallback: result.text, actor: ch, action: text, engine: result.text, maxTokens: 200, maxChars: 700,
+          brevity: '2 a 3 frases curtas, no máximo 70 palavras', ending: turnQuestion(room, ch.id) }), 'answer', turnQuestion(room, ch.id));
       } else if (result.kind === 'combat') {
         ensureStory(room).encounter = null;
-        const order = startCombat(room);
-        await narrate(room, `Vocês decidiram lutar! Lobos sombrios saltam da névoa. Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
+        const order = startCombat(room, result.combatKind || 'goblins');
+        const lead = result.lead || `${ch.name} parte para o ataque!`;
+        await narrate(room, `${lead} Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
         broadcastState(room);
         monsterTurns(room);
       } else if (result.kind === 'narrate') {
         const ending = result.advance ? nextTurnQuestion(room) : turnQuestion(room, ch.id);
-        const narrationText = await groqNarrate(room, {
-          event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada',
+        const narrationText = result.ai ? result.text : await groqNarrate(room, {
+          event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada e reação dos NPCs',
           fallback: result.text, actor: ch, action: text, engine: result.text,
-          maxTokens: 160, maxChars: 700, ending });
-        // Avança o turno ANTES de narrar: a fila segura a fala, não o próximo jogador.
+          maxTokens: 220, maxChars: 700, ending });
         if (result.advance) advanceTurn(room);
         broadcastState(room);
         await narrate(room, narrationText, 'scene', ending);
@@ -1141,10 +1538,10 @@ async function handle(client, raw) {
         const test = result.test;
         room.pendingTest = { charId: me.charId, action: text, ...test };
         const instruction = `Teste de ${test.skill}: d20 ${test.bonus >= 0 ? '+' : ''}${test.bonus}, precisa de ${test.dc} ou mais.`;
-        const lead = await groqNarrate(room, {
-          event: `ação do jogador que exige teste de ${test.skill}: narre só a tentativa, sem dizer o resultado`,
-          fallback: test.lead, actor: ch, action: text, engine: test.lead, maxTokens: 100, maxChars: 380,
-          brevity: '1 frase curta, no máximo 35 palavras' });
+        const lead = result.ai ? test.lead : await groqNarrate(room, {
+          event: `ação do jogador que exige teste de ${test.skill}: narre a tentativa e a reação do NPC/mundo, sem dizer o resultado`,
+          fallback: test.lead, actor: ch, action: text, engine: test.lead, maxTokens: 180, maxChars: 420,
+          brevity: '1 a 2 frases curtas, no máximo 45 palavras' });
         await narrate(room, `${lead} ${instruction}`, 'test', rollQuestion(room, ch));
       }
       break;
@@ -1179,8 +1576,10 @@ async function handle(client, raw) {
     }
     case 'start_combat': {
       if (room.combat) return err('O combate já começou.');
-      const order = startCombat(room);
-      await narrate(room, `Combate! Lobos sombrios saltam da névoa. Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
+      const kindByStage = { 2: 'wolves', 5: 'boss' };
+      const order = startCombat(room, kindByStage[ensureStory(room).stage] || 'goblins');
+      ensureStory(room).encounter = null;
+      await narrate(room, `Combate! Os inimigos avançam. Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
       broadcastState(room);
       monsterTurns(room);
       break;
@@ -1244,29 +1643,6 @@ async function handle(client, raw) {
       }
       break;
     }
-    case 'next_scene': {
-      if (!isHost) return err('Só o anfitrião usa o atalho de próxima cena.');
-      const story = ensureStory(room);
-      if (story.stage >= STAGES.length - 1)
-        return err('Vocês já estão na cena final deste capítulo. Reinicie a mesa para jogar de novo.');
-      const transitions = [
-        'O anfitrião adianta a história: o grupo atravessa a clareira e chega à base da torre.',
-        'O anfitrião adianta a história: a Porta dos Nomes se abre e o grupo entra na torre.',
-        'O anfitrião adianta a história: o grupo sobe a escada em espiral até a câmara do sino.',
-        'O anfitrião adianta a história: o terceiro toque é impedido e o amanhecer chega à floresta.',
-      ];
-      const transition = transitions[story.stage];
-      story.stage += 1; room.sceneIdx = story.stage;
-      story.encounter = null; room.pendingTest = null;
-      if (room.phase === 'lobby') room.phase = 'playing';
-      const scriptedScene = `${transition} Nova cena: ${stageOf(room).title}. ${stageOf(room).desc[0]} Objetivo: ${objectiveOf(room)}`;
-      await narrate(room, await groqNarrate(room, {
-        event: 'transição para a nova cena: só a chegada e o que mudou, sem redescrever tudo',
-        fallback: scriptedScene, engine: scriptedScene, maxTokens: 160, maxChars: 700,
-        ending: turnQuestion(room) }), 'scene', turnQuestion(room));
-      broadcastState(room);
-      break;
-    }
     case 'level_up': {
       const ch = room.characters[m.characterId || me.charId];
       if (!ch || ch.level >= 10) return err('Personagem inválido ou já está no nível 10.');
@@ -1325,7 +1701,7 @@ async function handle(client, raw) {
       const ch = room.characters[me.charId];
       ensureCharacter(ch);
       const fallback = scriptedRulesAnswer(room, ch, question);
-      const answer = await groqAsk(room, ch, question, fallback);
+      const answer = completeAnswer(await groqAsk(room, ch, question, fallback), fallback);
       room.lastDmAnswer = { playerName: me.name, charName: ch.name, question, answer, at: Date.now() };
       log(room, `❓ ${me.name} (${ch.name}) pergunta ao Mestre: ${question}`);
       log(room, `🎓 Mestre responde: ${answer}`);
@@ -1342,7 +1718,7 @@ async function handle(client, raw) {
       break;
     }
     case 'grant_xp': {
-      if (!isHost) return err('Só o anfitrião concede XP manualmente (o Mestre concede sozinho após combates, pistas e marcos).');
+      if (!isHost) return err('Só o anfitrião concede XP manualmente (o Mestre concede sozinho após combates, descobertas e marcos).');
       const amount = clamp(Math.round(Number(m.amount) || 0), 1, 10000);
       const reason = String(m.reason || 'marco da campanha').slice(0, 80);
       await narrate(room, awardXp(room, amount, reason), 'xp');
@@ -1409,7 +1785,7 @@ const server = http.createServer(async (req, res) => {
     if (Date.now() - (lastVoiceTest.get(room.code) || 0) < 5000) return json(429, { ok: false, error: 'Aguarde alguns segundos entre testes de voz.' });
     lastVoiceTest.set(room.code, Date.now());
     try {
-      const { buf, provider } = await synthesizeServerVoice('Eu sou o Mestre. A floresta espera, e o sino não devia ter tocado.');
+      const { buf, provider } = await synthesizeServerVoice('Eu sou o Mestre. A taverna está cheia, os goblins atacaram a vila, e a aventura vai começar.');
       const id = 'test-' + uid(6); audioCache.set(id, buf);
       return json(200, { ok: true, provider, voice: AZURE_VOICE, audioUrl: `/api/audio/${id}` });
     } catch (e) { return json(502, { ok: false, provider: 'azure', error: e.message }); }
