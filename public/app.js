@@ -909,10 +909,14 @@ function renderCombat(myPlayer) {
     state.combat.monsters.map((m) => `<div class="monster"><span class="monster-name"><img class="monster-thumb" src="${m.art || MONSTER_ART}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp}/${m.maxHp} PV${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${m.id}">Atacar</button>` : ''}</div>`).join('') +
-    (myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
+    (myTurn && (state.characters[myPlayer.charId]?.hp ?? 1) <= 0
+      ? `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV: 10+ sucesso, 3 sucessos estabiliza, 3 falhas morre, 20 natural levanta com 1 PV.</p>`
+      : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">🏃 Fugir do combate</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
   document.querySelectorAll('[data-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attack }));
   const db = $('#defendBtn'); if (db) db.onclick = () => send({ type:'defend' });
   const pb = $('#passBtn'); if (pb) pb.onclick = () => send({ type:'pass' });
+  const fb = $('#fleeBtn'); if (fb) fb.onclick = () => send({ type:'flee' });
+  const dsb = $('#deathSaveBtn'); if (dsb) dsb.onclick = () => send({ type:'death_save' });
 }
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};
