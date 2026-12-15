@@ -152,27 +152,14 @@ document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
 $('#diceButtons').innerHTML = [4,5,6,7,8,9,10,12,20,100].map((s) => `<button class="btn gold" data-die="${s}">d${s}</button>`).join('');
 document.querySelectorAll('[data-die]').forEach((b) => b.onclick = () => send({ type:'free_roll', sides: +b.dataset.die }));
 
-let diceInterval = null, diceTimeout = null;
-function hideDice() {
-  const ov = $('#diceOverlay');
-  if (ov) ov.hidden = true;
-  if (diceInterval) clearInterval(diceInterval);
-  if (diceTimeout) clearTimeout(diceTimeout);
-  diceInterval = diceTimeout = null;
-}
-hideDice();
-
 function animateDice(dice) {
   const ov = $('#diceOverlay'), shape = $('#diceShape');
-  if (!ov || !shape || !dice) return;
-  hideDice();
-  ov.hidden = false; $('#diceLabel').textContent = dice.label || '';
+  ov.hidden = false; $('#diceLabel').textContent = dice.label;
   shape.classList.toggle('crit', dice.sides === 20 && dice.result === 20);
-  shape.style.animation = 'none'; void shape.offsetWidth; shape.style.animation = '';
   let ticks = 0;
-  diceInterval = setInterval(() => { shape.textContent = 1 + Math.floor(Math.random() * dice.sides); if (++ticks > 12) { clearInterval(diceInterval); diceInterval = null; shape.textContent = dice.result; } }, 70);
+  const iv = setInterval(() => { shape.textContent = 1 + Math.floor(Math.random() * dice.sides); if (++ticks > 12) { clearInterval(iv); shape.textContent = dice.result; } }, 70);
   try { navigator.vibrate?.(40); } catch {}
-  diceTimeout = setTimeout(hideDice, 2400);
+  setTimeout(() => ov.hidden = true, 2400);
 }
 
 // ---------- Render ----------
