@@ -250,7 +250,7 @@ function xpInfo(c) {
 }
 function ensureCharacter(c) {
   const seed = SEED_SHEETS[c.id] || {};
-  c.xp ??= 0; c.speed ??= seed.speed ?? 9; c.subclass ??= seed.subclass ?? '';
+  c.xp ??= 0; c.gold = c.gold == null || !Number.isFinite(Number(c.gold)) ? 15 : clamp(Math.round(Number(c.gold)), 0, 1000000); c.speed ??= seed.speed ?? 9; c.subclass ??= seed.subclass ?? '';
   c.species ??= ({ daichi: 'Humano', destruidor: 'Dragonborn verde', vayl: 'Elfo drow' })[c.id] || '';
   c.skillsProficient ??= [...(seed.skillsProficient || [])];
   c.equipment ??= [...(seed.equipment || [])];
@@ -340,6 +340,7 @@ const WORLD_KNOWLEDGE = [
 const CAMPAIGN_SCRIPT = [
   'Mundo de Verkalis, capítulo 1 (níveis 1-2) em Mirendel: goblins roubaram suprimentos da vila de Pedra Alta, nas colinas do sul do reino, sequestraram o aprendiz do ferreiro e o chefe Rak tomou um medalhão de Myrkul do cemitério. Começa na Taverna do Javali Dourado; investigar na vila, seguir rastros na floresta, entrar na dungeon, resgatar o aprendiz, derrotar Rak e voltar por recompensa e XP.',
   'NPCs: Marta, taverneira esperta que ouve tudo; prefeito Tomás, medroso mas honesto, oferece 150 peças de ouro; Bruna, ferreira, mãe do aprendiz sequestrado (Pipo); Élio, caçador que viu rastros; Rak, chefe goblin vaidoso e covarde quando perde; goblins comuns gananciosos e engraçados, perigosos em grupo.',
+  'ESQUELETO, NÃO ROTEIRO: os pontos acima são só objetivos e segredos possíveis. A ordem, os caminhos, os NPCs intermediários, os encontros e as reviravoltas são do Mestre — invente subtramas, mude planos dos vilões, crie atalhos e consequências conforme as falas dos jogadores. Se os jogadores resolverem de outro jeito (negociar, enganar, recrutar, ignorar e ir para outro lugar), a história acompanha e o objetivo se adapta; nunca force o grupo de volta a uma cena programada.',
   'Segredos que o Mestre pode revelar conforme as ações: os goblins têm medo de lobos e de fogo; há uma entrada lateral na dungeon; Rak guarda o medalhão e uma carta com um símbolo de culto (gancho do capítulo 2).',
   'Arco até o nível 10 viajando por Verkalis: cap. 2 o culto do símbolo na estrada e na capital de Mirendel (níveis 3-4), cap. 3 a floresta que adoece em Barim e os anões de Mondor (5-6), cap. 4 portos de Alandor, ilha élfica de Eudoria e a guilda (7-8), cap. 5 o senhor dos mortos desperta entre Notória e o vulcão de Volkrannis (9-10). Cada capítulo fecha com recompensa, XP e escolha dos jogadores.',
 ].join('\n');
@@ -364,13 +365,16 @@ const BACKGROUNDS = {
 };
 const NPCS = [
   { id: 'marta', name: 'Marta, a taverneira', short: 'Marta', gender: 'f', pronoun: 'ela', place: 'taverna', match: /(marta|taverneira|garçom|garcom|balcão|balcao)/ },
-  { id: 'tomas', name: 'prefeito Tomás', short: 'Tomás', gender: 'm', pronoun: 'ele', place: 'vila', match: /(tomás|tomas|prefeito)/ },
+  { id: 'tomas', name: 'o prefeito Tomás', short: 'Tomás', gender: 'm', pronoun: 'ele', place: 'vila', match: /(tomás|tomas|prefeito)/ },
   { id: 'bruna', name: 'Bruna, a ferreira', short: 'Bruna', gender: 'f', pronoun: 'ela', place: 'vila', match: /(bruna|ferreira|ferreiro)/ },
   { id: 'elio', name: 'Élio, o caçador', short: 'Élio', gender: 'm', pronoun: 'ele', place: 'vila', match: /(élio|elio|caçador|cacador)/ },
   { id: 'rak', name: 'Rak, o chefe goblin', short: 'Rak', gender: 'm', pronoun: 'ele', place: 'chefe', match: /(rak|chefe goblin|chefe dos goblins)/ },
   { id: 'pipo', name: 'Pipo, o aprendiz', short: 'Pipo', gender: 'm', pronoun: 'ele', place: 'interior', match: /(pipo|aprendiz|prisioneiro|refém|refem)/ },
 ];
-const npcById = (id) => NPCS.find((n) => n.id === id) || { id: 'morador', name: 'um morador da vila', short: 'o morador', gender: 'm', pronoun: 'ele' };
+const npcById = (id, room = null) => NPCS.find((n) => n.id === id)
+  || (room ? (campaignOf(room).npcDefs || []).find((n) => n.id === id) : null)
+  || (room ? ensureStory(room).customNpcs.find((n) => n.id === id) : null)
+  || { id: 'morador', name: 'um morador da vila', short: 'o morador', gender: 'm', pronoun: 'ele' };
 const STAGES = [
   { id: 'taverna', title: 'A Taverna do Javali Dourado', place: 'a Taverna do Javali Dourado, em Pedra Alta, no sul de Mirendel',
     goal: 'Descobrir o que os goblins fizeram e decidir como ajudar a vila',
@@ -415,22 +419,320 @@ const STAGES = [
     desc: ['A vila inteira saiu à praça. Bruna abraça Pipo, o prefeito entrega a recompensa e Marta já separou a melhor mesa da taverna. Mas a carta achada com Rak traz um símbolo estranho, parecido com os dos cultistas de Notória...'],
     suggestions: ['Celebrar na taverna', 'Examinar a carta do símbolo estranho', 'Descansar e se preparar para a estrada'] },
 ];
-const newStory = () => ({ version: 2, campaign: 'goblins-pedra-alta', stage: 0, clues: [], discoveries: [],
-  flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null, npcAttitude: {}, recentNarrations: [] });
+// ---------- Catálogo de campanhas (fácil de expandir) ----------
+// Para adicionar uma história nova, basta acrescentar um item nesta lista:
+// cartão (título/capa/descrição/tom/nível/duração/reino/objetivo), esqueleto
+// para o Mestre IA improvisar (objetivos, NPCs, segredos, arco até o nível 10),
+// abertura, inimigos típicos e as cenas/locais (stages) com objetivo do
+// momento. A campanha escolhida fica salva na sala/save (story.campaign).
+const mkStage = (id, title, place, goal, image, prompt, desc, suggestions) =>
+  ({ id, title, place, goal, image, prompt, desc: [desc], suggestions });
+const CAMPAIGNS = [
+  { id: 'goblins-pedra-alta', title: CAMPAIGN_TITLE, cover: '/cena-taverna.jpg',
+    description: 'Aventura clássica: goblins atacaram a vila, levaram o aprendiz do ferreiro e um medalhão sagrado. Começa na taverna, investiga, segue rastros e entra na dungeon.',
+    tone: ['clássico', 'humor', 'perigo'], levels: 'Nível 1 ao 10 · começa no nível 1',
+    duration: '6–10 sessões', region: 'Mirendel', regionId: 'mirendel', place: 'Pedra Alta',
+    marker: { x: 40.5, y: 80, label: 'Vocês estão aqui — Pedra Alta, nas colinas do sul de Mirendel' },
+    objective: 'Descobrir onde os goblins se escondem, resgatar o aprendiz Pipo, derrotar o chefe Rak e recuperar o medalhão de Myrkul.',
+    reward: '150 peças de ouro e a gratidão de Pedra Alta',
+    hook: 'Goblins atacaram a vila: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe Rak tomou um medalhão do cemitério.',
+    script: CAMPAIGN_SCRIPT, stages: STAGES,
+    npcs: 'Marta (taverneira, ELA), prefeito Tomás (ELE), Bruna (ferreira, ELA), Élio (caçador, ELE), Pipo (aprendiz, ELE), Rak (chefe goblin, ELE)' },
+  { id: 'floresta-que-adoece', title: 'A Floresta que Adoece', cover: '/hero-floresta.jpg',
+    description: 'Em Barim, a mata está cinzenta, os animais fogem e uma seiva negra escorre das raízes da Árvore-Mãe. Druidas e lenhadores se culpam — e algo antigo acorda sob as árvores.',
+    tone: ['clássico', 'mistério', 'natureza'], levels: 'Nível 1 ao 10 · começa no nível 1',
+    duration: '6–10 sessões', region: 'Barim', regionId: 'barim', place: 'Tronco Alto',
+    marker: { x: 86, y: 36, label: 'Vocês estão aqui — Tronco Alto, nas florestas de Barim' },
+    objective: 'Descobrir por que a floresta de Barim está adoecendo, proteger a Árvore-Mãe e purificar a seiva negra que corrompe os animais.',
+    reward: '300 peças de ouro, a bênção dos druidas e um arco de madeira viva',
+    hook: 'Há três luas a floresta de Barim adoece: folhas cinzentas fora de época, rios com gosto de ferro e lobos de olhos negros atacando sem fome. Os druidas pedem ajuda antes que a Árvore-Mãe morra.',
+    script: [
+      'Mundo de Verkalis, capítulo 1 (níveis 1-2) em Barim: a aldeia madeireira de Tronco Alto vive da floresta, mas a mata adoeceu. Começa na aldeia entre lenhadores assustados; investigar o círculo dos druidas, seguir o rio de seiva negra pela mata cinzenta e chegar às raízes da Árvore-Mãe para purificar a corrupção.',
+      'NPCs: Iara, druida jovem e teimosa que defende a mata (ELA); Breno, capataz dos lenhadores, rude mas honesto, com medo de perder o sustento (ELE); Coruja Velha, anciã meio-elfa que fala com pássaros (ELA); o Espírito da Seiva, presença antiga e faminta que sussurra pelas árvores (ELE).',
+      'ESQUELETO, NÃO ROTEIRO: objetivos e segredos possíveis apenas. A ordem, os caminhos, os NPCs intermediários e as reviravoltas são do Mestre — invente subtramas, mude planos e adapte o objetivo se os jogadores resolverem de outro jeito (negociar com o espírito, aliar lenhadores e druidas, queimar a mata doente...).',
+      'Segredos que o Mestre pode revelar conforme as ações: a seiva negra não é doença natural — alguém despejou um frasco com símbolo de culto nas raízes; os animais corrompidos podem ser curados, não só mortos; a Árvore-Mãe guarda uma semente que só floresce para quem a protege sem pedir nada.',
+      'Arco até o nível 10 viajando por Verkalis: cap. 2 quem envenenou a mata foge para Mirendel (3-4), cap. 3 o coração da floresta antiga e os anões de Mondor (5-6), cap. 4 a semente da Árvore-Mãe disputada em Alandor e Eudoria (7-8), cap. 5 plantar a nova Árvore-Mãe contra o senhor da seiva entre Notória e Volkrannis (9-10).',
+    ].join('\n'),
+    npcs: 'Iara (druida, ELA), Breno (capataz lenhador, ELE), Coruja Velha (anciã, ELA), Espírito da Seiva (ELE)',
+    npcDefs: [
+      { id:'iara', name:'Iara, a druida', short:'Iara', pronoun:'ela', match:/(iara|druida)/, info:'Iara baixa a guarda: a seiva negra não é doença natural — alguém despejou algo nas raízes da Árvore-Mãe, e o fio de seiva leva morro acima, pela mata cinzenta.' },
+      { id:'breno', name:'Breno, o capataz', short:'Breno', pronoun:'ele', match:/(breno|capataz|lenhador)/, info:'Breno admite, envergonhado: os lenhadores acharam um frasco quebrado com símbolo estranho perto do rio — e nenhum deles teve coragem de contar aos druidas.' },
+      { id:'coruja', name:'Coruja Velha, a anciã', short:'Coruja Velha', pronoun:'ela', match:/(coruja|anciã|ancia)/, info:'Coruja Velha escuta os pássaros e traduz: os animais corrompidos podem ser curados, não só mortos — e a Árvore-Mãe ainda guarda uma semente viva.' },
+    ],
+    discoveries: [
+      ['folhas-cinzentas','As folhas cinzentas','a doença começou de uma vez, há três luas, e avança sempre morro acima, em direção à Árvore-Mãe'],
+      ['frasco-simbolo','O frasco do símbolo','alguém despejou um frasco com símbolo de culto nas raízes; a seiva negra não é doença natural'],
+      ['animais-curaveis','Animais que podem ser curados','os animais de olhos negros estão corrompidos, mas podem ser acalmados e curados'],
+      ['pegadas-rio','Pegadas no rio','pegadas de botas cercam o rio da seiva; quem envenenou a mata veio a pé e fugiu para o sul'],
+      ['semente-viva','A semente da Árvore-Mãe','a Árvore-Mãe guarda uma semente que só floresce para quem a protege sem pedir nada'],
+      ['culto-seiva','O culto da seiva','o símbolo do frasco é de um culto antigo que quer a floresta morta e obediente'],
+    ],
+    enemies: { common: { name: 'Lobo de olhos negros', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder' },
+      boss: { name: 'Guardião corrompido da Árvore-Mãe', art: '/lobo-sombrio.svg', hp: 34, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'golpear com galhos retorcidos' } },
+    stages: [
+      mkStage('tronco-alto', 'A Aldeia de Tronco Alto', 'a aldeia madeireira de Tronco Alto, em Barim',
+        'Ouvir lenhadores e druidas e descobrir por onde a doença começou', '/cena-vila.jpg',
+        'wooden lumber village at edge of vast forest, worried woodcutters, grey leaves falling out of season, mist',
+        'Casas de troncos, serrarias paradas e folhas cinzentas caindo fora de época. Lenhadores cochicham que a mata "está brava"; no alto da colina, o círculo de pedras dos druidas fumega com ervas de purificação.',
+        ['Falar com Breno, o capataz', 'Subir ao círculo dos druidas', 'Examinar as folhas cinzentas']),
+      mkStage('circulo-druidas', 'O Círculo dos Druidas', 'o círculo de pedras dos druidas de Barim',
+        'Ganhar a confiança de Iara e aprender o que os druidas já sabem', '/hero-floresta.jpg',
+        'ancient stone circle in deep forest, druids around a small fire, carved standing stones, fireflies',
+        'Pedras antigas cobertas de musgo, cheiro de ervas queimadas e Iara, a druida, de braços cruzados: "A mata não adoece sozinha. Alguém fez isso com ela."',
+        ['Conversar com Iara', 'Ajudar no ritual de purificação', 'Perguntar à Coruja Velha']),
+      mkStage('mata-cinzenta', 'A Mata Cinzenta', 'a mata cinzenta, onde as árvores morreram em pé',
+        'Atravessar a mata doente seguindo o rastro da seiva negra', '/cena-floresta-trilha.jpg',
+        'grey dying forest, black sap oozing from tree roots, corrupted wolves with black eyes, fog',
+        'Troncos pálidos como ossos, silêncio sem pássaros e um fio de seiva negra escorrendo das raízes, sempre na mesma direção: morro acima. Olhos negros observam entre as árvores.',
+        ['Seguir o fio de seiva negra', 'Tentar acalmar os animais corrompidos', 'Coletar uma amostra da seiva']),
+      mkStage('rio-seiva', 'O Rio da Seiva Negra', 'o rio escuro que nasce nas raízes da Árvore-Mãe',
+        'Cruzar o rio e achar de onde a corrupção vem', '/cena-floresta-trilha.jpg',
+        'dark river with black oily water in ancient forest, broken druid totems, giant roots',
+        'O rio corre lento e oleoso, com totens druídicos quebrados nas margens. Algo foi despejado aqui — e as pegadas ao redor não são de animal nenhum.',
+        ['Examinar as pegadas na margem', 'Procurar o que foi despejado no rio', 'Atravessar pelas raízes gigantes']),
+      mkStage('arvore-mae', 'As Raízes da Árvore-Mãe', 'as raízes da Árvore-Mãe, a maior árvore de Barim',
+        'Purificar as raízes e enfrentar o guardião corrompido', '/hero-floresta.jpg',
+        'colossal ancient mother tree with glowing roots, black corruption spreading, druid shrine, dramatic light',
+        'A Árvore-Mãe é larga como uma casa e alta como uma torre; metade das raízes pulsa com luz verde, a outra metade apodrece em seiva negra. O guardião da árvore, corrompido, rosna entre as raízes.',
+        ['Purificar as raízes com o ritual', 'Enfrentar o guardião corrompido', 'Falar com o Espírito da Seiva']),
+      mkStage('amanhecer-verde', 'O Amanhecer Verde', 'Tronco Alto, em Barim, com a floresta se curando',
+        'Celebrar, receber a recompensa e decidir o próximo passo', '/cena-vila.jpg',
+        'forest village at dawn, green leaves returning, grateful druids and woodcutters celebrating together',
+        'Brotos verdes nascem nos troncos cinzentos e os pássaros voltaram. Druidas e lenhadores, pela primeira vez em anos, comem na mesma mesa — mas o frasco quebrado tinha um símbolo estranho, de culto.',
+        ['Celebrar com a aldeia', 'Examinar o símbolo do frasco', 'Descansar sob a Árvore-Mãe']),
+    ] },
+  { id: 'coracao-da-montanha', title: 'O Coração da Montanha', cover: '/cena-dungeon-entrada.jpg',
+    description: 'Nas montanhas de Mondor, a grande forja dos anões apagou, mineiros sumiram nos túneis e algo bate, fundo, como um coração de pedra. O clã paga bem — se vocês voltarem.',
+    tone: ['clássico', 'perigo', 'humor'], levels: 'Nível 1 ao 10 · começa no nível 1',
+    duration: '6–10 sessões', region: 'Mondor', regionId: 'mondor', place: 'Portão de Ferro',
+    marker: { x: 36, y: 92, label: 'Vocês estão aqui — Portão de Ferro, nas montanhas de Mondor' },
+    objective: 'Descer às minas de Mondor, resgatar os mineiros sumidos, descobrir por que a forja apagou e reacender o Coração da Montanha.',
+    reward: '400 peças de ouro e uma arma forjada pelo clã',
+    hook: 'A forja de Mondor, acesa há trezentos anos, apagou numa noite sem vento. Doze mineiros desceram para ver o que houve — e nenhum voltou. O clã procura gente corajosa (ou louca) para descer.',
+    script: [
+      'Mundo de Verkalis, capítulo 1 (níveis 1-2) em Mondor: o salão do clã Martelo Cinzento contrata aventureiros. Começa no Portão de Ferro e no salão dos anões; descer à mina silenciosa, achar os mineiros (vivos, escondidos), enfrentar kobolds que tomaram os túneis e reacender a forja enfrentando o elemental de magma despertado.',
+      'NPCs: Thrain Martelo Cinzento, patriarca do clã, orgulhoso e de coração mole (ELE); Dagna, engenheira-chefe que conhece cada túnel (ELA); Pip, o kobold covarde que pode virar aliado (ELE); o Coração da Montanha, elemental de magma antigo e sonolento (ELE).',
+      'ESQUELETO, NÃO ROTEIRO: objetivos e segredos possíveis apenas. Inventem caminhos, negociações com kobolds, armadilhas de mina e reviravoltas; adapte o objetivo se os jogadores resolverem de outro jeito.',
+      'Segredos que o Mestre pode revelar conforme as ações: os kobolds não apagaram a forja — fugiram dela; alguém roubou a pedra-runa que mantinha o elemental dormindo; os mineiros estão vivos num refúgio de ar, esperando resgate.',
+      'Arco até o nível 10 viajando por Verkalis: cap. 2 caçar o ladrão da pedra-runa até Mirendel (3-4), cap. 3 as forjas de Volkrannis e a floresta de Barim (5-6), cap. 4 o tesouro do clã disputado em Alandor e Eudoria (7-8), cap. 5 o coração da montanha contra o senhor dos mortos em Notória (9-10).',
+    ].join('\n'),
+    npcs: 'Thrain (patriarca anão, ELE), Dagna (engenheira, ELA), Pip (kobold, ELE), Coração da Montanha (elemental, ELE)',
+    npcDefs: [
+      { id:'thrain', name:'Thrain, o patriarca', short:'Thrain', pronoun:'ele', match:/(thrain|patriarca)/, info:'Thrain bate na mesa: doze mineiros desceram e não voltaram, e a forja apagou sem vento. "Tragam meu povo de volta e o clã forja o que pedirem."' },
+      { id:'dagna', name:'Dagna, a engenheira', short:'Dagna', pronoun:'ela', match:/(dagna|engenheira)/, info:'Dagna abre o mapa dos túneis: há um refúgio de ar onde os mineiros podem estar vivos, e as armadilhas kobolds ficam nos trilhos dos carrinhos.' },
+      { id:'pip', name:'Pip, o kobold', short:'Pip', pronoun:'ele', match:/(pip|kobold covarde)/, info:'Pip treme inteiro: os kobolds não apagaram a forja — fugiram dela. Alguém roubou a pedra-runa que fazia o elemental dormir.' },
+    ],
+    discoveries: [
+      ['forja-apagada','A forja apagada','a forja apagou numa noite sem vento; não foi acidente nem falta de carvão'],
+      ['mapa-tuneis','O mapa dos túneis','Dagna marcou o refúgio de ar e os trechos com armadilhas kobolds'],
+      ['armadilhas-kobolds','Armadilhas nos trilhos','os kobolds armaram os trilhos dos carrinhos; o caminho lateral é mais seguro'],
+      ['mineiros-vivos','Mineiros vivos','os doze mineiros estão vivos no refúgio de ar, esperando resgate'],
+      ['pedra-runa','A pedra-runa roubada','a pedra-runa que fazia o Coração da Montanha dormir foi roubada por alguém de capa com símbolo estranho'],
+      ['ladrao-runa','O ladrão da pedra-runa','o ladrão fugiu para o sul, em direção a Mirendel, levando a pedra-runa'],
+    ],
+    enemies: { common: { name: 'Kobold da mina', art: '/goblin.svg', hp: 5, ac: 12, bonus: 4, dice: 4, dmgBonus: 2, attackName: 'atacar com a picareta' },
+      boss: { name: 'Coração da Montanha', art: '/goblin.svg', hp: 36, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'golpear com punho de magma' } },
+    stages: [
+      mkStage('portao-ferro', 'O Portão de Ferro', 'o Portão de Ferro, entrada do reino anão de Mondor',
+        'Apresentar-se ao clã e entender o que aconteceu com a forja', '/cena-dungeon-entrada.jpg',
+        'massive iron gate carved into mountain, dwarf guards, braziers, snowy peaks of Mondor',
+        'Um portão de ferro da altura de três casas, guardas anões de barba trançada e o cheiro de carvão apagado vindo lá de dentro. Thrain, o patriarca, mede vocês de cima a baixo.',
+        ['Falar com Thrain, o patriarca', 'Perguntar aos guardas dos mineiros', 'Observar o portão e as runas']),
+      mkStage('salao-cla', 'O Salão do Clã', 'o salão de pedra do clã Martelo Cinzento',
+        'Negociar a recompensa e se preparar para descer', '/cena-dungeon-interior.svg',
+        'dwarf clan hall carved in stone, long tables, banners, cold forge in background',
+        'Mesas compridas, estandartes de batalhas antigas e, ao fundo, a grande forja fria como uma boca fechada. Dagna, a engenheira, desenrola o mapa dos túneis.',
+        ['Negociar com o clã', 'Estudar o mapa com Dagna', 'Pedir equipamento de mina']),
+      mkStage('mina-silenciosa', 'A Mina Silenciosa', 'os túneis da mina de Mondor',
+        'Descer com cuidado e achar sinais dos mineiros', '/cena-dungeon-interior.svg',
+        'dark mine tunnels with rails and carts, lantern light, kobold traps, deep silence',
+        'Trilhos, carrinhos parados e um silêncio que pesa. Marcas de picareta nas paredes — e armadilhas kobolds, toscas mas eficientes, escondidas na poeira.',
+        ['Procurar armadilhas no caminho', 'Seguir os trilhos dos carrinhos', 'Escutar o bater fundo da montanha']),
+      mkStage('refugio-mineiros', 'O Refúgio dos Mineiros', 'o refúgio de ar onde os mineiros se esconderam',
+        'Resgatar os mineiros e ouvir o que eles viram', '/cena-dungeon-interior.svg',
+        'miners refuge chamber in a mine, tired dwarf miners, water barrels, barricaded door',
+        'Atrás de uma barricada de carrinhos, doze mineiros exaustos erguem as picaretas — depois choram de alívio. "A montanha acordou", diz o mais velho. "E está com raiva."',
+        ['Acalmar e resgatar os mineiros', 'Perguntar o que eles viram', 'Escoltar o grupo até a saída']),
+      mkStage('forja-apagada', 'A Forja Apagada', 'a câmara da grande forja de Mondor',
+        'Reacender a forja e enfrentar o Coração da Montanha', '/cena-dungeon-entrada.jpg',
+        'giant cold dwarf forge chamber, magma elemental awakening, glowing cracks in stone floor',
+        'A forja é uma catedral de pedra e ferro. No centro, rachaduras brilham em laranja — e algo enorme se mexe lá dentro, respirando fumaça. O Coração da Montanha acordou sem a pedra-runa que o fazia dormir.',
+        ['Procurar a pedra-runa roubada', 'Falar com o elemental', 'Reacender a forja']),
+      mkStage('forja-acesa', 'A Forja Acesa', 'o salão do clã, com a forja rugindo de novo',
+        'Receber a recompensa do clã e decidir o próximo passo', '/cena-vila.jpg',
+        'dwarf forge roaring back to life, sparks, celebrating clan, heroes honored',
+        'A forja ruge, as faíscas sobem como vaga-lumes de fogo e o clã inteiro brinda aos heróis. Mas a pedra-runa foi roubada por alguém com um símbolo estranho na capa...',
+        ['Brindar com o clã', 'Receber a arma forjada', 'Investigar o símbolo do ladrão']),
+    ] },
+  { id: 'cidade-torres-roxas', title: 'A Cidade das Torres Roxas', cover: '/cena-vila.jpg',
+    description: 'Em Notória, uma cidade sombria de torres roxas guarda um culto que coleciona almas. Caravanas somem no deserto — e os mortos de lá não descansam.',
+    tone: ['sombrio', 'mistério', 'terror leve'], levels: 'Nível 1 ao 10 · começa no nível 1',
+    duration: '7–11 sessões', region: 'Notória', regionId: 'notoria', place: 'Oásis do Último Poço',
+    marker: { x: 42, y: 52, label: 'Vocês estão aqui — Oásis do Último Poço, a caminho de Notória' },
+    objective: 'Infiltrar-se em Notória, descobrir o que o culto faz com as almas das caravanas e impedir o ritual sob as torres roxas.',
+    reward: '500 peças de ouro e uma relíquia que afasta os mortos',
+    hook: 'Três caravanas sumiram no caminho de Notória sem deixar corpos — só carroças vazias e sinos tocando sozinhos no vento do deserto. Uma família rica paga por respostas; os mortos, dizem, pagam com segredos.',
+    script: [
+      'Mundo de Verkalis, capítulo 1 (níveis 1-2) em Notória: começa numa caravana no Oásis do Último Poço; atravessar o deserto, entrar na cidade das torres roxas disfarçados ou como viajantes, investigar o mercado das sombras e descer à cripta do ritual para libertar as almas presas.',
+      'NPCs: Sefira, guia de caravana que já perdeu um irmão para a cidade (ELA); o Mercador de Nomes, que vende identidades e segredos no mercado das sombras (ELE); Madre Véu, sacerdotisa do culto, calma e aterrorizante (ELA); as Almas Presas, vozes que sussurram pedidos de ajuda (elas).',
+      'ESQUELETO, NÃO ROTEIRO: objetivos e segredos possíveis apenas. Terror é clima, não gore gratuito; invente infiltrações, barganhas e reviravoltas, e adapte o objetivo conforme as escolhas (fugir com as almas, negociar com o culto, queimar o templo...).',
+      'Segredos que o Mestre pode revelar conforme as ações: o culto serve a um senhor dos mortos que ainda dorme; cada alma presa vira um sino na torre; Madre Véu foi, um dia, uma aventureira como vocês — e ainda hesita.',
+      'Arco até o nível 10 viajando por Verkalis: cap. 2 o culto se espalha por Mirendel (3-4), cap. 3 os mortos de Barim e Mondor se levantam (5-6), cap. 4 a relíquia de Eudoria que fecha portões (7-8), cap. 5 o senhor dos mortos desperta entre Notória e Volkrannis (9-10).',
+    ].join('\n'),
+    npcs: 'Sefira (guia, ELA), Mercador de Nomes (ELE), Madre Véu (sacerdotisa, ELA), Almas Presas (elas)',
+    npcDefs: [
+      { id:'sefira', name:'Sefira, a guia', short:'Sefira', pronoun:'ela', match:/(sefira|guia)/, info:'Sefira confessa, com a voz falhando: o irmão dela sumiu com uma caravana, e os sinos da cidade tocam com os nomes dos desaparecidos.' },
+      { id:'mercador-nomes', name:'o Mercador de Nomes', short:'o Mercador de Nomes', pronoun:'ele', match:/(mercador de nomes|mercador)/, info:'O Mercador de Nomes vende o segredo: o culto anota cada nome que entra na cidade, e o ritual dos sinos acontece na cripta, na lua nova.' },
+      { id:'madre-veu', name:'Madre Véu', short:'Madre Véu', pronoun:'ela', match:/(madre|véu|veu|sacerdotisa)/, info:'Madre Véu hesita por um instante — já foi aventureira um dia. "Vocês não sabem o que ele promete a quem serve", ela sussurra, e some entre as cortinas.' },
+    ],
+    discoveries: [
+      ['sinos-nomes','Sinos com nomes','os sinos de Notória tocam com os nomes dos desaparecidos das caravanas'],
+      ['carrocas-vazias','As carroças vazias','as caravanas foram levadas sem luta: só carroças vazias e sininhos que tilintam sozinhos'],
+      ['livro-nomes','O livro de nomes','os guardas anotam o nome de todo mundo que entra na cidade num livro enorme'],
+      ['ritual-lua-nova','O ritual da lua nova','o culto prepara um ritual na cripta dos sinos para a lua nova'],
+      ['almas-presas','As almas presas','cada sino da cripta guarda uma alma presa, com o nome gravado'],
+      ['ele-sabe-nomes','Ele sabe os nomes','o senhor dos mortos agora conhece os nomes do grupo'],
+    ],
+    enemies: { common: { name: 'Cultista de véu roxo', art: '/aventureiro.svg', hp: 9, ac: 12, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a adaga ritual' },
+      boss: { name: 'Guardião dos Sinos', art: '/aventureiro.svg', hp: 34, ac: 15, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'golpear com o badalo de ferro' } },
+    stages: [
+      mkStage('oasis', 'O Oásis do Último Poço', 'o Oásis do Último Poço, no deserto a caminho de Notória',
+        'Ouvir a caravana e preparar a travessia do deserto', '/cena-vila.jpg',
+        'desert oasis at dusk, caravan camels and tents, purple towers far on horizon, ominous bells',
+        'Palmeiras, água escura e uma caravana que fala baixo demais. Ao longe, as torres roxas de Notória cortam o céu — e, de vez em quando, um sino toca sem vento nenhum.',
+        ['Falar com Sefira, a guia', 'Ouvir os viajantes do oásis', 'Observar as torres ao longe']),
+      mkStage('deserto', 'A Travessia do Deserto', 'o deserto entre o oásis e Notória',
+        'Atravessar o deserto e achar o que restou das caravanas', '/cena-floresta-trilha.jpg',
+        'vast desert with abandoned empty wagons, bells hanging still, purple city ahead, heat haze',
+        'Carroças vazias alinhadas como se os donos tivessem saído para um passeio e nunca voltado. Sininhos pendurados nos varais tilintam sozinhos quando vocês passam.',
+        ['Examinar as carroças vazias', 'Seguir pegadas na areia', 'Escutar os sinos']),
+      mkStage('portoes-notoria', 'Os Portões de Notória', 'os portões da cidade das torres roxas',
+        'Entrar na cidade sem chamar a atenção do culto', '/cena-vila.jpg',
+        'sombre city gates with purple towers, veiled guards, silent streets, dusk',
+        'Guardas de véu roxo revistam quem entra e anotam nomes num livro enorme. Dentro, as ruas são limpas, quietas — e ninguém olha nos olhos de ninguém.',
+        ['Entrar como viajantes comuns', 'Procurar uma entrada discreta', 'Observar os guardas e o livro de nomes']),
+      mkStage('mercado-sombras', 'O Mercado das Sombras', 'o mercado das sombras de Notória',
+        'Achar o Mercador de Nomes e descobrir o ritual', '/cena-taverna.jpg',
+        'shadowy night market, stalls with masks and candles, veiled cultists, purple lanterns',
+        'Barracas de máscaras, velas e coisas que é melhor não perguntar o preço. O Mercador de Nomes sorri de trás de uma cortina de contas: "Todo nome tem preço. O de vocês, então..."',
+        ['Negociar com o Mercador de Nomes', 'Seguir um cultista', 'Ouvir os sussurros do mercado']),
+      mkStage('cripta-ritual', 'A Cripta dos Sinos', 'a cripta sob as torres roxas de Notória',
+        'Libertar as almas presas e impedir o ritual', '/cena-dungeon-interior.svg',
+        'underground crypt with hundreds of hanging bells, ritual circle, ghostly souls, purple candles',
+        'Centenas de sinos pendem do teto, cada um com um nome gravado — e todos tremem quando vocês entram. No centro, o círculo do ritual já está desenhado, esperando a lua.',
+        ['Libertar as almas dos sinos', 'Desfazer o círculo do ritual', 'Enfrentar o Guardião dos Sinos']),
+      mkStage('alvorada-deserto', 'A Alvorada no Deserto', 'o deserto fora de Notória, ao amanhecer',
+        'Escapar da cidade e decidir o próximo passo', '/cena-vila.jpg',
+        'desert dawn escape, purple towers behind, freed souls as lights rising, caravan waiting',
+        'O céu clareia e luzes suaves sobem da cidade, livres enfim. Sefira chora e ri ao mesmo tempo. Mas Madre Véu deixou um recado: "Ele sabe os nomes de vocês agora."',
+        ['Celebrar com a caravana', 'Receber a recompensa', 'Planejar como se proteger do culto']),
+    ] },
+  { id: 'nevoa-de-eudoria', title: 'A Névoa de Eudoria', cover: '/cena-floresta-trilha.jpg',
+    description: 'O farol de Alandor apagou, um navio sumiu na névoa e os elfos de Eudoria fecharam a ilha. Piratas, um sino submerso e um mar que guarda segredos.',
+    tone: ['mistério', 'clássico', 'mar'], levels: 'Nível 1 ao 10 · começa no nível 1',
+    duration: '6–10 sessões', region: 'Eudoria e Alandor', regionId: 'alandor', place: 'Porto de Alandor',
+    marker: { x: 88, y: 72, label: 'Vocês estão aqui — Porto de Alandor, costa sudeste de Verkalis' },
+    objective: 'Descobrir por que o farol apagou, achar o navio sumido na névoa e reabrir o caminho para a ilha élfica de Eudoria.',
+    reward: '350 peças de ouro e um mapa do tesouro dos piratas',
+    hook: 'O farol de Alandor apagou há sete noites e o navio Estrela do Sul sumiu na névoa com quarenta pessoas. Os elfos de Eudoria fecharam a ilha — e o mar, dizem os pescadores, está chamando nomes.',
+    script: [
+      'Mundo de Verkalis, capítulo 1 (níveis 1-2) em Alandor e Eudoria: começa no porto de Alandor entre pescadores e piratas; investigar o farol apagado, navegar pela névoa, negociar com os elfos da ilha e descer ao sino submerso que atrai os navios.',
+      'NPCs: Capitã Maré, pirata aposentada (ou nem tanto) que conhece cada recife (ELA); faroleiro Tomás do Mar, que jura não ter apagado nada (ELE); Lirien, embaixadora élfica de Eudoria, elegante e desconfiada (ELA); o Sino Submerso, presença antiga do fundo do mar (ELE).',
+      'ESQUELETO, NÃO ROTEIRO: objetivos e segredos possíveis apenas. Inventem tempestades, abordagens, negociações e reviravoltas; adapte o objetivo se os jogadores virarem piratas, diplomatas ou mergulhadores.',
+      'Segredos que o Mestre pode revelar conforme as ações: o farol não apagou — foi coberto por névoa viva; o Estrela do Sul está inteiro, preso num mar de espelhos; quem toca o sino submerso ouve o próprio nome chamado de volta.',
+      'Arco até o nível 10 viajando por Verkalis: cap. 2 o mapa do tesouro leva a Mirendel (3-4), cap. 3 a guilda dos mares e Barim (5-6), cap. 4 Eudoria abre os arquivos élficos (7-8), cap. 5 o que dorme sob o mar desperta rumo a Volkrannis (9-10).',
+    ].join('\n'),
+    npcs: 'Capitã Maré (pirata, ELA), Tomás do Mar (faroleiro, ELE), Lirien (embaixadora élfica, ELA), Sino Submerso (ELE)',
+    npcDefs: [
+      { id:'capita-mare', name:'a Capitã Maré', short:'a Capitã Maré', pronoun:'ela', match:/(capitã|capita|maré|mare|pirata)/, info:'A Capitã Maré cospe no molhe: o Estrela do Sul não afundou — está preso na névoa, e quem navega ouvindo o sino submerso nunca volta pelo mesmo caminho.' },
+      { id:'tomas-mar', name:'Tomás do Mar, o faroleiro', short:'Tomás do Mar', pronoun:'ele', match:/(tomás do mar|tomas do mar|faroleiro)/, info:'Tomás do Mar torce o chapéu: a lâmpada está intacta e o óleo cheio, mas a névoa apaga a chama de dentro para fora, como se respirasse.' },
+      { id:'lirien', name:'Lirien, a embaixadora élfica', short:'Lirien', pronoun:'ela', match:/(lirien|embaixadora|elfa)/, info:'Lirien serve chá e verdade: o sino submerso chama navios pelo nome, e Eudoria fechou a ilha porque o mar começou a responder.' },
+    ],
+    discoveries: [
+      ['farol-respira','O farol que respira','o farol não quebrou: a névoa viva cobre a chama e apaga de dentro para fora'],
+      ['lampada-intacta','A lâmpada intacta','óleo cheio e lâmpada perfeita; o problema é a névoa, não o farol'],
+      ['sino-submerso','O sino submerso','um sino antigo no fundo do mar chama os navios pelo nome'],
+      ['mar-espelhos','O mar de espelhos','o Estrela do Sul está inteiro, preso num mar liso como espelho'],
+      ['tripulacao-dormindo','A tripulação dormindo de pé','a tripulação do Estrela do Sul dorme de pé, de olhos abertos'],
+      ['mapa-tesouro','O mapa do tesouro','a Capitã Maré guardava um mapa de tesouro pirata de verdade'],
+    ],
+    enemies: { common: { name: 'Pirata da névoa', art: '/aventureiro.svg', hp: 11, ac: 12, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra' },
+      boss: { name: 'Capitão do Estrela do Sul', art: '/aventureiro.svg', hp: 32, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'golpear com o sabre enferrujado' } },
+    stages: [
+      mkStage('porto-alandor', 'O Porto de Alandor', 'o porto de Alandor, na costa sudeste de Verkalis',
+        'Ouvir pescadores e piratas e entender o sumiço do navio', '/cena-vila.jpg',
+        'seaside port at dawn, fishing boats, pirates tavern, lighthouse dark in fog, seagulls',
+        'Barcos parados, redes secas e pescadores que não saem há sete noites. No fim do molhe, o farol apagado some e reaparece na névoa, como se respirasse.',
+        ['Falar com a Capitã Maré', 'Ouvir os pescadores do porto', 'Observar o farol na névoa']),
+      mkStage('farol-apagado', 'O Farol Apagado', 'o farol de Alandor, sobre as falésias',
+        'Investigar o farol e o faroleiro', '/cena-dungeon-entrada.jpg',
+        'old lighthouse on cliffs, extinguished lamp, fog, spiral stairs, sea below',
+        'A lâmpada está intacta, o óleo cheio — e mesmo assim não acende. Tomás do Mar, o faroleiro, torce o chapéu: "Eu acendo, ela apaga. Como se a névoa soprasse de dentro."',
+        ['Examinar a lâmpada do farol', 'Conversar com Tomás do Mar', 'Procurar sinais na falésia']),
+      mkStage('navio-nevoa', 'A Travessia da Névoa', 'o mar de névoa entre Alandor e Eudoria',
+        'Navegar pela névoa sem se perder — nem ser achado', '/cena-floresta-trilha.jpg',
+        'small ship sailing through thick magical fog, ghostly lights, calm sea, mystery',
+        'A névoa engole o céu, o mar e os sons. Luzes distantes piscam onde não devia haver nada, e de vez em quando um sino toca, fundo, debaixo do casco.',
+        ['Guiar o barco pela névoa', 'Seguir as luzes distantes', 'Escutar o sino submerso']),
+      mkStage('ilha-eudoria', 'A Ilha de Eudoria', 'a ilha élfica de Eudoria, de torres claras e lagos',
+        'Negociar com os elfos e aprender sobre o sino', '/hero-floresta.jpg',
+        'elven island with white towers, lakes and mist, elegant elves, ancient magic',
+        'Torres claras entre lagos espelhados e elfos que falam como quem já viu séculos. Lirien, a embaixadora, recebe vocês com chá e desconfiança em partes iguais.',
+        ['Negociar com Lirien', 'Perguntar sobre o sino submerso', 'Explorar os lagos da ilha']),
+      mkStage('sino-submerso', 'O Sino Submerso', 'o navio preso no mar de espelhos, sobre o sino submerso',
+        'Libertar o Estrela do Sul e silenciar o sino', '/cena-dungeon-interior.svg',
+        'ghost ship trapped in mirror sea, giant submerged bell below, fog, eerie calm',
+        'O Estrela do Sul flutua inteiro num mar liso como espelho, a tripulação dormindo de pé, de olhos abertos. Embaixo do casco, um sino do tamanho de uma casa espera ser tocado — ou silenciado.',
+        ['Acordar a tripulação', 'Descer até o sino', 'Enfrentar o capitão do navio preso']),
+      mkStage('mare-clara', 'A Maré Clara', 'o porto de Alandor, com o farol aceso de novo',
+        'Receber a recompensa e decidir o próximo passo', '/cena-vila.jpg',
+        'port celebrating at sunset, lighthouse shining again, ships returning, grateful sailors',
+        'O farol varre a baía de novo e os barcos voltam ao mar entre gritos e sinos — sinos normais, desta vez. A Capitã Maré entrega um mapa enrolado: "Tesouro de verdade, parceiros. Se tiverem coragem."',
+        ['Celebrar no porto', 'Examinar o mapa do tesouro', 'Descansar ouvindo o mar']),
+    ] },
+];
+const DEFAULT_CAMPAIGN_ID = 'goblins-pedra-alta';
+const campaignById = (id) => CAMPAIGNS.find((c) => c.id === id) || CAMPAIGNS[0];
+const campaignOf = (room) => campaignById(room?.story?.campaign);
+const stagesOf = (room) => campaignOf(room).stages;
+// Cartão público da campanha (sem esqueleto/segredos: isso é só do Mestre).
+const publicCampaign = (c) => ({ id: c.id, title: c.title, cover: c.cover,
+  description: c.description, tone: c.tone, levels: c.levels, duration: c.duration,
+  region: c.region, place: c.place, objective: c.objective, reward: c.reward });
+const campaignCatalog = () => CAMPAIGNS.map(publicCampaign);
+
+const newStory = (campaignId = DEFAULT_CAMPAIGN_ID) => ({ version: 2, campaign: campaignById(campaignId).id, stage: 0, clues: [], discoveries: [],
+  flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null, npcAttitude: {}, recentNarrations: [],
+  corrections: [], customNpcs: [], improv: [], aiSuggestions: [] });
 function ensureStory(room) {
   // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
   if (!room.story || typeof room.story !== 'object' || room.story.version !== 2) room.story = newStory();
   const story = room.story;
   story.clues ??= []; story.discoveries ??= []; story.flags ??= {}; story.actions ??= 0;
   story.discoveredStages ??= [story.stage || 0]; story.memory ??= []; story.npcAttitude ??= {}; story.recentNarrations ??= [];
+  story.corrections ??= []; story.customNpcs ??= []; story.improv ??= []; story.aiSuggestions ??= [];
   story.tableStyle ??= { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 };
-  story.stage = clamp(story.stage || 0, 0, STAGES.length - 1);
+  story.campaign = campaignById(story.campaign).id; // campanha salva na sala/save
+  story.stage = clamp(story.stage || 0, 0, stagesOf(room).length - 1);
   if (!story.discoveredStages.includes(story.stage)) story.discoveredStages.push(story.stage);
   room.sceneIdx = story.stage;
   return story;
 }
-const stageOf = (room) => STAGES[ensureStory(room).stage];
+const stageOf = (room) => stagesOf(room)[ensureStory(room).stage];
 const objectiveOf = (room) => stageOf(room).goal + '.';
+// Trocar de campanha (só anfitrião, validado no handler): reinicia a história
+// mantendo fichas, XP, fotos e jogadores. PV volta cheio para a nova aventura.
+function switchCampaign(room, campaignId) {
+  const campaign = campaignById(campaignId);
+  clearNarrationQueue(room);
+  room.story = newStory(campaign.id);
+  Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0,
+    pendingTest: null, combat: null, narration: null, lastDmAnswer: null });
+  for (const c of Object.values(room.characters)) { c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; }
+  for (const pl of Object.values(room.players)) pl.ready = false;
+  normalizePresence(room);
+  return campaign;
+}
 // IA adaptativa: observa o estilo da mesa (humor, ousadia, cautela, social,
 // combate, exploração, criatividade) e registra preferências na memória da
 // campanha. O Mestre ajusta tom/ritmo/NPCs/rumos sem quebrar regras/script.
@@ -474,6 +776,60 @@ function remember(room, fact) {
     if (story.memory.length > 40) story.memory.shift();
   }
 }
+// Correções da mesa: quando um jogador interrompe e corrige o Mestre, a
+// correção vira aprendizado permanente da campanha (entra no contexto da IA
+// com prioridade máxima) para o erro não se repetir.
+function recordCorrection(room, { playerName, charName, wrong, correction }) {
+  const story = ensureStory(room);
+  const entry = { at: Date.now(), playerName, charName,
+    wrong: String(wrong || '').slice(0, 400), correction: String(correction || '').slice(0, 500) };
+  story.corrections.push(entry);
+  if (story.corrections.length > 30) story.corrections.shift();
+  remember(room, `CORREÇÃO DA MESA (aprendizado obrigatório): ${charName} corrigiu o Mestre — "${entry.correction}". Não repita o erro corrigido.`);
+  return entry;
+}
+function correctionsSummary(room) {
+  const rows = ensureStory(room).corrections.slice(-10);
+  return rows.length
+    ? rows.map((c) => `- ${c.charName} corrigiu: "${c.correction}"${c.wrong ? ` (a narração errada dizia: "${String(c.wrong).slice(0, 160)}")` : ''}`).join('\n')
+    : '';
+}
+// Improviso do Mestre IA: NPCs, reviravoltas e detalhes inventados na hora
+// ficam registrados e voltam no contexto — a história inventada vira cânone
+// da mesa, sem depender de ramos programados.
+function applyAiImprovisation(room, parsed) {
+  if (!parsed || typeof parsed !== 'object') return;
+  const story = ensureStory(room);
+  const clean = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  if (parsed.memory) remember(room, clean(parsed.memory, 220));
+  const npc = parsed.newNpc;
+  if (npc && clean(npc.name, 60)) {
+    const name = clean(npc.name, 60);
+    if (!story.customNpcs.some((n) => n.name.toLowerCase() === name.toLowerCase())) {
+      const entry = { id: 'npc-' + name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').slice(0, 40),
+        name, role: clean(npc.role, 120), trait: clean(npc.trait, 120), at: Date.now() };
+      story.customNpcs.push(entry);
+      if (story.customNpcs.length > 24) story.customNpcs.shift();
+      remember(room, `NPC criado pelo Mestre no improviso: ${entry.name}${entry.role ? ` (${entry.role})` : ''}${entry.trait ? ` — ${entry.trait}` : ''}. Ele existe na história e pode voltar.`);
+    }
+  }
+  if (parsed.twist) {
+    const twist = clean(parsed.twist, 240);
+    if (twist && !story.improv.includes(twist)) {
+      story.improv.push(twist);
+      if (story.improv.length > 24) story.improv.shift();
+      remember(room, `Reviravolta improvisada pelo Mestre: ${twist}`);
+    }
+  }
+  if (Array.isArray(parsed.suggestions)) {
+    const sug = parsed.suggestions.map((x) => clean(x, 90)).filter(Boolean).slice(0, 4);
+    if (sug.length) story.aiSuggestions = sug;
+  }
+}
+function customNpcSummary(room) {
+  const rows = ensureStory(room).customNpcs;
+  return rows.length ? rows.map((n) => `${n.name}${n.role ? ` (${n.role})` : ''}${n.trait ? ` — ${n.trait}` : ''}`).join('; ') : '';
+}
 // Atitude dos NPCs: memória social real. Intimidação/sedução que falha deixa
 // o NPC desconfiado/hostil, sobe a CD das próximas tentativas e muda as falas.
 function attitudeOf(room, npcId) {
@@ -481,17 +837,18 @@ function attitudeOf(room, npcId) {
   story.npcAttitude[npcId] ??= { score: 0, attempts: 0, failures: 0, successes: 0, lastApproach: null };
   return story.npcAttitude[npcId];
 }
-function attitudeLabel(att) {
-  if (!att || att.attempts === 0) return 'neutra';
+function attitudeLabel(att, pronoun = 'ela') {
+  const f = pronoun !== 'ele';
+  if (!att || att.attempts === 0) return f ? 'neutra' : 'neutro';
   if (att.score <= -4) return 'hostil';
-  if (att.score <= -2) return 'desconfiada';
+  if (att.score <= -2) return f ? 'desconfiada' : 'desconfiado';
   if (att.score >= 2) return 'confiante';
-  return 'cautelosa';
+  return f ? 'cautelosa' : 'cauteloso';
 }
 function attitudeSummary(room) {
   const story = ensureStory(room);
   const rows = Object.entries(story.npcAttitude).filter(([, a]) => a.attempts > 0)
-    .map(([id, a]) => { const n = npcById(id); return `${n.name} (${n.pronoun}): atitude ${attitudeLabel(a)} (placar ${a.score}, ${a.failures} falha(s), ${a.successes} sucesso(s) do grupo com ${n.pronoun === 'ela' ? 'ela' : 'ele'}; última abordagem: ${a.lastApproach || 'nenhuma'})`; });
+    .map(([id, a]) => { const n = npcById(id, room); return `${n.name} (${n.pronoun || 'ele'}): atitude ${attitudeLabel(a, n.pronoun)} (placar ${a.score}, ${a.failures} falha(s), ${a.successes} sucesso(s) do grupo com ${n.pronoun === 'ela' ? 'ela' : 'ele'}; última abordagem: ${a.lastApproach || 'nenhuma'})`; });
   return rows.length ? rows.join('\n') : 'nenhum NPC foi abordado ainda';
 }
 function socialDc(room, npcId, base) {
@@ -504,8 +861,8 @@ function recordSocial(room, npcId, approach, ok, delta) {
   att.attempts += 1; att.lastApproach = approach;
   if (ok) att.successes += 1; else att.failures += 1;
   att.score = clamp(att.score + delta, -8, 8);
-  const npc = npcById(npcId);
-  remember(room, `Atitude de ${npc.name} agora: ${attitudeLabel(att)} (placar ${att.score}) depois de ${approach} ${ok ? 'funcionar' : 'falhar'}.`);
+  const npc = npcById(npcId, room);
+  remember(room, `Atitude de ${npc.name} agora: ${attitudeLabel(att, npc.pronoun)} (placar ${att.score}) depois de ${approach} ${ok ? 'funcionar' : 'falhar'}.`);
   return att;
 }
 // ---------- Segurança: violência sexual NUNCA entra (nem no modo +18) ----------
@@ -800,11 +1157,12 @@ function rememberNarration(room, text) {
 const pickVariant = (variants, seed) => variants[Math.abs(seed) % variants.length];
 function setStage(room, idx) {
   const story = ensureStory(room);
-  story.stage = clamp(idx, 0, STAGES.length - 1);
+  const stages = stagesOf(room);
+  story.stage = clamp(idx, 0, stages.length - 1);
   room.sceneIdx = story.stage;
   if (!story.discoveredStages.includes(story.stage)) story.discoveredStages.push(story.stage);
-  remember(room, `O grupo chegou a ${STAGES[story.stage].place}.`);
-  return STAGES[story.stage];
+  remember(room, `O grupo chegou a ${stages[story.stage].place}.`);
+  return stages[story.stage];
 }
 // Quadro de cena: imagem GERADA pela IA do jogo a partir da descrição da cena
 // atual (Pollinations, gratuito por URL), com cache por situação e fallback
@@ -813,7 +1171,7 @@ function sceneSituation(room) {
   const story = ensureStory(room);
   if (room.combat) return `combat-${room.combat.kind || 'fight'}`;
   if (story.encounter) return `encounter-${story.encounter}`;
-  if (story.stage === 6) return 'celebration';
+  if (story.stage === stagesOf(room).length - 1 && story.stage > 0) return 'celebration';
   if (story.flags.prisonerFree && story.stage === 4) return 'prisoner-free';
   if (story.flags.knowsDungeon && story.stage <= 1) return 'knows-dungeon';
   return 'calm';
@@ -837,14 +1195,17 @@ function sceneImageFor(room) {
 }
 function sceneOf(room) {
   const story = ensureStory(room), s = stageOf(room), img = sceneImageFor(room);
+  const campaign = campaignOf(room);
+  const region = WORLD.regions.find((r) => r.id === campaign.regionId) || WORLD.regions[0];
   return { id: s.id, title: s.title, place: s.place, objective: soloText(room, objectiveOf(room)), text: soloText(room, s.desc[0]),
-    description: soloText(room, s.desc[0]), suggestions: s.suggestions,
+    description: soloText(room, s.desc[0]), suggestions: story.aiSuggestions?.length ? story.aiSuggestions : s.suggestions,
     image: img.url, fallbackImage: img.fallback, imagePrompt: img.prompt, imageKey: img.key,
-    map: { image: WORLD.mapImage, world: WORLD.name, region: WORLD.currentRegion,
-      regionDesc: WORLD.regions[0].desc, marker: WORLD.marker, current: s.id,
+    campaign: publicCampaign(campaign), campaigns: campaignCatalog(),
+    map: { image: WORLD.mapImage, world: WORLD.name, region: campaign.region,
+      regionDesc: region.desc, marker: campaign.marker, current: s.id,
       regions: WORLD.regions.map((r) => ({ id: r.id, name: r.name, desc: r.desc, x: r.x, y: r.y,
-        current: !!r.current })),
-      locations: STAGES.map((st, i) => ({ id: st.id, name: st.title, stage: i,
+        current: r.id === campaign.regionId })),
+      locations: stagesOf(room).map((st, i) => ({ id: st.id, name: st.title, stage: i,
         discovered: story.discoveredStages.includes(i), current: i === story.stage })),
       localMap: s.id === 'taverna'
         ? { image: '/mapa-taverna.jpg', title: 'Planta da Taverna do Javali Dourado',
@@ -900,7 +1261,11 @@ function soloText(room, text) {
     .replace(/\bde a /g, 'da ').replace(/\bde o /g, 'do ')
     .replace(/\bpara a a /g, 'para a ').replace(/\bVocê já sabem\b/g, 'Você já sabe');
   if (!soloRoom(room) || !text) return text;
+  // "grupo da taverna" é o grupo de NPCs, não o grupo de jogadores: protege
+  // da singularização para não virar "você da taverna".
   return String(text)
+    .replace(/grupo da taverna/g, '§GRUPO_TAVERNA§')
+    .replace(/grupo reunido/g, '§GRUPO_REUNIDO§')
     .replace(/Vocês deixam/g, 'Você deixa').replace(/Vocês entram/g, 'Você entra')
     .replace(/Vocês podem/g, 'Você pode').replace(/Vocês recuam/g, 'Você recua')
     .replace(/Vocês chegam/g, 'Você chega').replace(/Vocês estão/g, 'Você está')
@@ -908,15 +1273,20 @@ function soloText(room, text) {
     .replace(/vocês já descobriram/g, 'você já descobriu').replace(/vocês ainda não descobriram/g, 'você ainda não descobriu')
     .replace(/vocês vão/g, 'você vai').replace(/vocês estavam/g, 'você estava')
     .replace(/vocês ganharam/g, 'você ganhou').replace(/vocês sabiam/g, 'você sabia')
-    .replace(/o grupo se entreolha/g, 'você olha ao redor').replace(/se entreolham/g, 'olha ao redor')
-    .replace(/cercam o grupo/g, 'cercam você').replace(/para o grupo/g, 'para você')
+    .replace(/o grupo se entreolha/g, 'você olha ao redor')
+    .replace(/conduz o grupo/g, 'segue')
+    .replace(/cercam o grupo/g, 'cercam você').replace(/para cima do grupo/g, 'para cima de você').replace(/para o grupo/g, 'para você').replace(/para cima seu/g, 'para cima de você')
+    .replace(/Você seguem/g, 'Você segue').replace(/você seguem/g, 'você segue')
+    .replace(/Você deixam/g, 'Você deixa').replace(/Você entram/g, 'Você entra')
     .replace(/a favor do grupo/g, 'a seu favor').replace(/contra o grupo/g, 'contra você')
     .replace(/com o grupo/g, 'com você').replace(/do grupo/g, 'seu')
     .replace(/O grupo segue/g, 'Você segue').replace(/o grupo segue/g, 'você segue')
     .replace(/O grupo congela/g, 'Você congela').replace(/o grupo pode/g, 'você pode')
     .replace(/o grupo precisa/g, 'você precisa').replace(/o grupo/g, 'você')
     .replace(/ e entram /g, ' e entra ').replace(/ e deixam /g, ' e deixa ').replace(/ e podem /g, ' e pode ')
-    .replace(/Vocês/g, 'Você').replace(/vocês/g, 'você').replace(/decidam/g, 'decida');
+    .replace(/Vocês/g, 'Você').replace(/vocês/g, 'você').replace(/decidam/g, 'decida')
+    .replace(/§GRUPO_TAVERNA§/g, 'grupo da taverna')
+    .replace(/§GRUPO_REUNIDO§/g, 'grupo reunido');
 }
 // Interpretação fiel: alvo explícito da fala do jogador.
 function actionTarget(text) {
@@ -940,22 +1310,27 @@ function narrationFitsAction(text, narration) {
 }
 function openingText(room) {
   const chars = presentCharacters(room);
-  const intros = chars.map((c) => BACKGROUNDS[c.id]
-    || `${c.name}, ${c.cls} de nível ${c.level}, chegou à vila procurando trabalho de aventureiro.`);
-  const solo = chars.length === 1;
+  const campaign = campaignOf(room), stages = campaign.stages, solo = chars.length === 1;
+  // Grupo grande: background em uma frase curta por personagem, para a
+  // abertura caber na narração sem cortar a cena inicial.
+  const intros = chars.map((c) => {
+    const full = (campaign.id === DEFAULT_CAMPAIGN_ID && BACKGROUNDS[c.id])
+      || `${c.name}, ${c.cls} de nível ${c.level}, chegou a ${campaign.place} em busca de aventura e respostas.`;
+    return chars.length >= 3 ? full.split(';')[0].replace(/\.$/, '') + '.' : full;
+  });
   return [
     solo
-      ? `Bem-vindo a Verkalis, e a "${CAMPAIGN_TITLE}", uma aventura clássica de D&D no reino de Mirendel. Nesta sessão, só ${chars[0].name} está presente — a história é narrada só para ele.`
-      : `Bem-vindos a Verkalis, e a "${CAMPAIGN_TITLE}", uma aventura clássica de D&D no reino de Mirendel.`,
+      ? `Bem-vindo a Verkalis, e a "${campaign.title}", uma aventura de D&D em ${campaign.region}. Nesta sessão, só ${chars[0].name} está presente — a história é narrada só para ele.`
+      : `Bem-vindos a Verkalis, e a "${campaign.title}", uma aventura de D&D em ${campaign.region}.`,
     intros.join(' '),
+    solo ? `Você chegou hoje a ${campaign.place}. ${campaign.hook}` : campaign.hook,
     solo
-      ? 'Você chegou hoje à Taverna do Javali Dourado, em Pedra Alta, nas colinas do sul de Mirendel. Goblins atacaram a vila: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe Rak tomou um medalhão do cemitério.'
-      : 'Vocês se conheceram hoje, na Taverna do Javali Dourado, em Pedra Alta, nas colinas do sul de Mirendel. Goblins atacaram a vila: roubaram suprimentos, levaram o aprendiz do ferreiro e o chefe Rak tomou um medalhão do cemitério.',
-    solo
-      ? 'O objetivo é claro: descobrir onde os goblins se escondem, resgatar o aprendiz, derrotar Rak e voltar para a recompensa. Como fazer isso, você decide.'
-      : 'O objetivo é claro: descobrir onde os goblins se escondem, resgatar o aprendiz, derrotar Rak e voltar para a recompensa. Como fazer isso, vocês decidem.',
-    ...(room.adultMode ? ['É noite de taverna cheia: canecas batendo, cerveja derramada, risadas altas e olhares demorados entre adultos — Pedra Alta tenta rir para esquecer o medo dos goblins.'] : []),
-    STAGES[0].desc[0],
+      ? `O objetivo: ${campaign.objective} e a recompensa: ${campaign.reward}. Você decide como.`
+      : `O objetivo: ${campaign.objective} e a recompensa: ${campaign.reward}. Vocês decidem como.`,
+    ...(room.adultMode ? [campaign.id === DEFAULT_CAMPAIGN_ID
+      ? 'Noite de taverna cheia: cerveja derramada, risadas altas e olhares demorados entre adultos.'
+      : 'O tom é adulto: bebida, humor pesado e olhares demorados entre adultos — o perigo lá fora só torna a noite mais viva.'] : []),
+    `${stages[0].title}: ${stages[0].desc[0].split('. ')[0]}.`,
   ].join(' ');
 }
 const SKILLS = { ...ALL_SKILLS, 'Ataque criativo': 'DES' };
@@ -1003,6 +1378,43 @@ function rollQuestion(room, char) {
 }
 function npcFor(room, t) {
   const stage = stageOf(room);
+  const camp = campaignOf(room);
+  // NPCs da campanha atual mandam: Breno/Iara/Thrain/Sefira/Maré/Lirien
+  // não viram "um morador da vila" fora da campanha dos goblins.
+  const campNpc = (camp.npcDefs || []).find((n) => n.match.test(t));
+  if (campNpc) return campNpc;
+  if (camp.id !== DEFAULT_CAMPAIGN_ID) {
+    const custom0 = ensureStory(room).customNpcs.find((n) =>
+      t.includes(n.name.toLowerCase().split(' ')[0]));
+    if (custom0) return { ...custom0, short: custom0.name.split(' ')[0], pronoun: 'ele' };
+    // Grupo/pessoa genérica citada pelo jogador é o alvo — nunca trocar
+    // "conversar com os kobolds/elfos/um morador" pelo NPC nomeado da cena.
+    const genericGroups = [
+      [/(kobolds?)/, 'kobolds', 'os kobolds', 'eles'],
+      [/(elfos?|elfas?)/, 'elfos', 'os elfos', 'eles'],
+      [/(cultistas?)/, 'cultistas', 'os cultistas', 'eles'],
+      [/(piratas?)/, 'piratas', 'os piratas', 'eles'],
+      [/(lenhadores?)/, 'lenhadores', 'os lenhadores', 'eles'],
+      [/(mineiros?)/, 'mineiros', 'os mineiros', 'eles'],
+      [/(guardas?|soldados?)/, 'guardas', 'os guardas', 'eles'],
+      [/(mercador|comerciante|vendedor)/, 'mercador-local', 'o mercador', 'ele'],
+      [/(morador|moradora|aldeã|aldeao|aldeão|civil|pescador|marinheiro)/, 'morador-local', 'um morador do lugar', 'ele'],
+    ];
+    for (const [match, id, name, pronoun] of genericGroups)
+      if (match.test(t)) return { id, name, short: name, pronoun };
+    return (camp.npcDefs || [])[0]
+      || { id: 'pessoa-do-lugar', name: 'uma pessoa do lugar', short: 'essa pessoa', pronoun: 'ela' };
+  }
+  if (!NPCS.some((n) => n.match.test(t))) {
+    const invented = t.match(/(?:capitã|capitao|capitão|pirata|senhor|senhora|velho|velha|monge|bruxa|bruxo|caçadora|cacadora)\s+([a-zà-ÿ]{3,})/);
+  if (invented && !NPCS.some((n) => n.match.test(t)))
+    return { id: 'inventado-' + invented[1], name: invented[0], short: invented[1][0].toUpperCase() + invented[1].slice(1), pronoun: /(capitã|senhora|velha|bruxa|caçadora|cacadora)/.test(t) ? 'ela' : 'ele' };
+  if (/mercador/.test(t)) return { id: 'mercador', name: 'o mercador', short: 'o mercador', pronoun: 'ele' };
+    if (/(cliente|viajante|bêbado|bebado)/.test(t)) return { id: 'cliente', name: 'um cliente da taverna', short: 'o cliente', pronoun: 'ele' };
+  }
+  const custom = ensureStory(room).customNpcs.find((n) =>
+    t.includes(n.name.toLowerCase().split(' ')[0]));
+  if (custom) return { ...custom, short: custom.name.split(' ')[0], pronoun: 'ele' };
   return NPCS.find((n) => n.match.test(t))
     || NPCS.find((n) => n.place === stage.id)
     || { id: 'morador', name: 'um morador da vila' };
@@ -1015,11 +1427,11 @@ function answerQuestion(room, char, t) {
       ? `${char.name}, você está em ${s.place}. ${s.desc[0]} Sugestões, sem limitar você: ${s.suggestions.join('; ')}.`
       : `${char.name}, vocês estão em ${s.place}. ${s.desc[0]} Sugestões, sem limitar vocês: ${s.suggestions.join('; ')}.`;
   if (/(pista|informação|informacao|descobr|aprend|sabemos|o que sabemos)/.test(t)) {
-    if (!story.discoveries.length) return `${char.name}, vocês ainda não descobriram nada concreto. Sabem o básico: goblins atacaram Pedra Alta, levaram o aprendiz Pipo e o chefe Rak tem um medalhão roubado. Conversar com Marta, o prefeito ou o caçador pode revelar onde eles se escondem.`;
+    if (!story.discoveries.length) return `${char.name}, vocês ainda não descobriram nada concreto. Sabem o básico: ${campaignOf(room).hook} Conversar com quem vive aqui e investigar o lugar pode revelar o caminho.`;
     return `${char.name}, o que vocês já descobriram: ${story.discoveries.map((x, i) => `${i + 1}. ${x.name} — ${x.detail}`).join(' ')}`;
   }
   if (/(objetivo|missão|missao|precisamos fazer|temos que fazer|recompensa)/.test(t))
-    return `O objetivo é concreto: descobrir o esconderijo dos goblins, resgatar o aprendiz Pipo, derrotar o chefe Rak, recuperar o medalhão e voltar para a recompensa de 150 peças de ouro. Agora: ${s.goal}.`;
+    return `O objetivo é concreto: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}. Agora: ${s.goal}.`;
   if (/(onde (estamos|estou|fica)|que lugar)/.test(t))
     return soloRoom(room) ? `Você está em ${s.place}. ${s.desc[0]}` : `Vocês estão em ${s.place}. ${s.desc[0]}`;
   if (/(quem (está|esta|são|sao)|quem veio|grupo)/.test(t)) {
@@ -1027,6 +1439,8 @@ function answerQuestion(room, char, t) {
     const npc = npcFor(room, t);
     return `Nesta cena estão: ${names}. Por perto também está ${npc.name}.`;
   }
+  if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID && /(vilão|vilao|inimigo|perigo|ameaça|ameaca)/.test(t))
+    return `${campaignOf(room).hook} O objetivo do momento: ${s.goal}.`;
   if (/(goblin|rak|dungeon|esconderijo)/.test(t))
     return story.flags.knowsDungeon
       ? `Vocês já sabem: os goblins se escondem numa dungeon na floresta, seguindo a trilha depois da vila. O chefe é Rak, vaidoso e perigoso com lacaios por perto.`
@@ -1034,9 +1448,10 @@ function answerQuestion(room, char, t) {
   if (/(verkalis|mirendel|reino|mundo|mapa|barim|alandor|eudoria|mondor|daesir|notória|notoria|volkrannis|braham|unjatran)/.test(t)) {
     const region = WORLD.regions.find((r) => t.includes(r.name.toLowerCase())
       || t.includes(r.id));
-    if (region && region.id !== 'mirendel')
-      return `${region.name}: ${region.desc} Vocês estão em Pedra Alta, em Mirendel — dá para ver no mapa de Verkalis, na aba Mapa.`;
-    return `Vocês estão em Pedra Alta, vila nas colinas do sul de Mirendel, no mundo de Verkalis. Mirendel é o reino verde do centro-sul, de torres azuis e vilas de pedra; ao redor ficam Mondor (anões, sul), Barim (florestas, leste), Alandor (portos), Eudoria (ilha élfica), Daesir e Notória (deserto e cultos, oeste), Volkrannis (vulcão) e o norte gelado de Braham e Unjatran. O mapa completo está na aba Mapa.`;
+    const camp = campaignOf(room);
+    if (region && region.id !== camp.regionId)
+      return `${region.name}: ${region.desc} Vocês estão em ${camp.place}, em ${camp.region} — dá para ver no mapa de Verkalis, na aba Mapa.`;
+    return `Vocês estão em ${camp.place}, em ${camp.region}, no mundo de Verkalis, na campanha "${camp.title}". Ao redor ficam Mirendel (reino verde), Mondor (anões, sul), Barim (florestas, leste), Alandor (portos), Eudoria (ilha élfica), Daesir e Notória (deserto e cultos, oeste), Volkrannis (vulcão) e o norte gelado de Braham e Unjatran. O mapa completo está na aba Mapa.`;
   }
   if (/(vida|pv|machuc|ferid)/.test(t)) {
     const hp = presentCharacters(room).map((c) => `${c.name} está com ${c.hp} de ${c.maxHp} pontos de vida`).join('; ');
@@ -1064,7 +1479,82 @@ function isCrowdAnnouncement(t) {
   const loud = /(grit|berr|anunci|falar (bem )?alto|voz alta|em voz alta|(subir|subo) (na|numa|em cima da|em cima de uma) (mesa|cadeira|banco))/.test(t);
   const audience = /(quem sabe|alguém sabe|alguem sabe|todos|taverna inteira|salão inteiro|salao inteiro|geral|bem alto|para a taverna|pra taverna|para o salão|pra todo mundo|para todo mundo)/.test(t);
   const specificTarget = /(gritar com|grito com|na cara d|para a marta|pra marta|para o tomás|para a bruna|para o élio|com a marta|com o tomás|com a bruna|com o élio)/.test(t);
-  return loud && audience && !specificTarget;
+  // Alvo coletivo explícito ("intimidar um grupo da taverna", "falar com os
+  // frequentadores") também é multidão — mesmo sem gritar. Grupo de inimigos
+  // (goblins/lobos/guardas) NÃO é multidão social, e NPC nomeado manda.
+  const groupTarget = /(grupo|multidão|multidao|frequentadores|clientes da taverna|moradores|pessoal da taverna|gente da taverna|todos ali|mesa (ao lado|do canto|cheia))/.test(t)
+    && !/(grupo|bando|multidão|multidao) (de|dos|das) (goblins|lobos|guardas|inimigos)/.test(t);
+  const socialVerb = /(intimid|ameaç|ameac|grit|berr|anunci|pergunt|convers|falar|exig|encarar|olhar para)/.test(t);
+  const namedNpc = /(marta|tomás|tomas|bruna|élio|elio|prefeito)/.test(t);
+  return (loud && audience && !specificTarget) || (groupTarget && socialVerb && !namedNpc);
+}
+// Combate contra QUALQUER NPC presente: liberdade total, sem recusar.
+// A ficha de combate nasce do papel do NPC; o mundo reage (guardas,
+// reputação, gente fugindo ou ajudando).
+const NPC_COMBAT_STATS = {
+  marta: { hp: 9, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a caneca de ferro', art: '/aventureiro.svg' },
+  tomas: { hp: 6, ac: 10, bonus: 1, dice: 4, dmgBonus: 0, attackName: 'tentar empurrar', art: '/aventureiro.svg' },
+  bruna: { hp: 16, ac: 13, bonus: 4, dice: 8, dmgBonus: 2, attackName: 'golpear com o martelo de forja', art: '/aventureiro.svg' },
+  elio: { hp: 16, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'atirar com o arco', art: '/aventureiro.svg' },
+  pipo: { hp: 5, ac: 11, bonus: 2, dice: 4, dmgBonus: 0, attackName: 'tentar fugir e se defender', art: '/aventureiro.svg' },
+  mercador: { hp: 9, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a adaga', art: '/aventureiro.svg' },
+  cliente: { hp: 7, ac: 10, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a garrafa', art: '/aventureiro.svg' },
+  morador: { hp: 7, ac: 10, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com o que tiver na mão', art: '/aventureiro.svg' },
+  iara: { hp: 18, ac: 13, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'conjurar espinhos da mata', art: '/aventureiro.svg' },
+  breno: { hp: 16, ac: 12, bonus: 4, dice: 8, dmgBonus: 2, attackName: 'golpear com o machado de lenha', art: '/aventureiro.svg' },
+  coruja: { hp: 12, ac: 12, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'conjurar rajada de vento', art: '/aventureiro.svg' },
+  thrain: { hp: 30, ac: 16, bonus: 6, dice: 8, dmgBonus: 3, attackName: 'golpear com o machado do clã', art: '/aventureiro.svg' },
+  dagna: { hp: 14, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a chave inglesa', art: '/aventureiro.svg' },
+  pip: { hp: 5, ac: 12, bonus: 3, dice: 4, dmgBonus: 1, attackName: 'atacar com a picaretinha', art: '/goblin.svg' },
+  sefira: { hp: 14, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', art: '/aventureiro.svg' },
+  'mercador-nomes': { hp: 12, ac: 12, bonus: 3, dice: 6, dmgBonus: 2, attackName: 'atacar com a adaga curva', art: '/aventureiro.svg' },
+  'madre-veu': { hp: 22, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'conjurar toque necrótico', art: '/aventureiro.svg' },
+  'capita-mare': { hp: 24, ac: 14, bonus: 6, dice: 8, dmgBonus: 3, attackName: 'golpear com o sabre', art: '/aventureiro.svg' },
+  'tomas-mar': { hp: 8, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com o remo', art: '/aventureiro.svg' },
+  lirien: { hp: 20, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'conjurar flecha de luz', art: '/aventureiro.svg' },
+};
+function npcCombatSpec(room, npc) {
+  const base = NPC_COMBAT_STATS[npc.id]
+    || { hp: 12, ac: 12, bonus: 3, dice: 6, dmgBonus: 2, attackName: 'se defender e contra-atacar', art: '/aventureiro.svg' };
+  const populated = ['taverna', 'vila', 'tronco-alto', 'portao-ferro', 'salao-cla', 'oasis', 'portoes-notoria', 'mercado-sombras', 'porto-alandor'].includes(stageOf(room).id);
+  return { ...base, name: npc.name, npcId: npc.id, guardJoins: populated && !['rak', 'pipo'].includes(npc.id) };
+}
+function attackNpcTarget(room, t) {
+  const verb = /(atacar|ataco|matar|mato|lutar contra|enfrentar|agredir|bater n[aoe]|soc[ao]|murro|chut|esfaque|apunhal|derrubar|quebrar a cara|partir para cima|parto para cima|acabar com)/.test(t);
+  if (!verb) return null;
+  if (/(goblin|rak|lobo|cultista|pirata|kobold|guardião|guardiao|elemental)/.test(t)
+      && !NPCS.some((n) => n.id !== 'rak' && n.match.test(t))) return null;
+  const campNpc = (campaignOf(room).npcDefs || []).find((n) => n.match.test(t));
+  if (campNpc) return campNpc;
+  const custom = ensureStory(room).customNpcs.find((n) => t.includes(n.name.toLowerCase().split(' ')[0]));
+  if (custom) return { ...custom, short: custom.name.split(' ')[0], pronoun: 'ele' };
+  const named = NPCS.find((n) => n.id !== 'rak' && n.match.test(t));
+  if (named) {
+    const here = !named.place || named.place === stageOf(room).id || (named.id === 'elio' && ensureStory(room).stage <= 2);
+    return here ? named : { ...named, absent: true };
+  }
+  if (/mercador/.test(t)) return { id: 'mercador', name: 'o mercador', short: 'o mercador', pronoun: 'ele' };
+  if (/(cliente|viajante|bêbado|bebado)/.test(t)) return { id: 'cliente', name: 'um cliente da taverna', short: 'o cliente', pronoun: 'ele' };
+  if (/(morador|aldeão|aldeao|civil)/.test(t)) return { id: 'morador', name: 'um morador', short: 'o morador', pronoun: 'ele' };
+  return null;
+}
+function npcCombatResult(room, char, npc) {
+  const story = ensureStory(room);
+  if (npc.absent)
+    return { kind: 'answer', text: `Espera, ${char.name}: ${npc.short} não está aqui em ${stageOf(room).place}. Quer ir até onde ${npc.pronoun} está, ou atacar alguém que esteja aqui?` };
+  const spec = npcCombatSpec(room, npc);
+  room.pendingNpcCombat = spec;
+  story.encounter = null;
+  story.flags.reputation = (story.flags.reputation || 0) - 1;
+  recordSocial(room, npc.id, 'ataque direto', false, -3);
+  remember(room, `${char.name} atacou ${npc.name} em ${stageOf(room).place}; a reputação do grupo sofreu e o lugar inteiro viu.`);
+  const guardNote = spec.guardJoins
+    ? (presentCharacters(room).length > 1
+      ? ' Gritos, cadeiras caindo — e um guarda corre para ajudar, lança em punho!'
+      : ' Gritos e cadeiras caindo: gente foge, outros chamam os guardas — a reputação de vocês acabou de cair.')
+    : ' O lugar prende a respiração: ninguém esperava violência aqui.';
+  return { kind: 'combat', combatKind: 'npc',
+    lead: `${char.name} parte para cima de ${npc.name}! ${npc.short} arregala os olhos e se defende como pode — combate de verdade, sem volta.${guardNote}` };
 }
 // Interpreta a ação livre com liberdade total. Retorna
 // {kind:'answer'|'narrate'|'test'|'combat', ...}. Nada é recusado: ação
@@ -1077,7 +1567,8 @@ function interpretAction(room, char, rawText) {
   const spoken = (rawText.match(/["“](.+?)["”]/) || [])[1]
     || (rawText.match(/(?:digo|falo|grito|sussurro|pergunto|respondo)\b[^:]{0,40}:\s*(.+)$/i) || [])[1];
   const talksToNpc = NPCS.some((n) => n.match.test(t))
-    || /(morador|guarda|goblin|rak|pipo|grupo|todos)/.test(t) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
+    || (campaignOf(room).npcDefs || []).some((n) => n.match.test(t))
+    || /(morador|guarda|goblin|rak|pipo|grupo|todos|kobold|elfo|elfa|cultista|pirata|lenhador|mineiro|mercador|pescador|marinheiro)/.test(t) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
 
   // 1) Pergunta/explicação PURA: nunca rolagem, nunca consome turno. Mas
   // ação social escrita como pergunta ("flerto com a Marta e pergunto...")
@@ -1097,25 +1588,56 @@ function interpretAction(room, char, rawText) {
     return { kind: 'test', test: makeTest('creative-attack', 'Ataque criativo', 13,
       `${char.name} não pensa duas vezes: ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}! O goblin arregala os olhos — tarde demais para fugir do golpe.`, char, { npcId: 'goblin' }) };
 
+  // 2b) Resgatar prisioneiro/jaula: teste próprio, no lugar certo.
+  if (/(libert\w*|solt\w*|abr\w*|quebr\w*|destranc\w*).{0,30}(jaula|pipo|prisioneiro|refém|refem)|(jaula).{0,20}(abr\w*|quebr\w*|destranc\w*)/.test(t)) {
+    if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID && !/(pipo)/.test(t))
+      return { kind: 'test', test: makeTest('rescue-prisoner', 'Prestidigitação', 13,
+        `${char.name} se aproxima do prisioneiro sem fazer barulho e examina as amarras e a fechadura em ${s.place}, procurando o ponto fraco antes que alguém perceba.`, char) };
+    if (s.id !== 'interior')
+      return { kind: 'answer', text: `Espera, ${char.name}: a jaula do Pipo fica no salão interior da dungeon, não aqui em ${s.place}. Quer voltar para lá libertá-lo, ou fazer outra coisa aqui?` };
+    return { kind: 'test', test: makeTest('rescue-pipo', 'Prestidigitação', 13,
+      `${char.name} examina a fechadura da jaula de Pipo: a chave está com Rak, mas uma ferramenta fina e paciência podem abrir sem chave. Pipo sussurra: "Rápido, antes que eles voltem!"`, char, { npcId: 'pipo', npcName: 'Pipo, o aprendiz' }) };
+  }
+
   // 3) Querer lutar/matar: combate acontece, sem discussão.
-  const wantsFight = /(matar|atacar|lutar|enfrentar|combate|batalha|acabar com|exterminar)/.test(t);
+  const wantsFight = /(matar|atacar|lutar|enfrentar|combate|batalha|acabar com|exterminar|agredir|bater|esfaque|apunhal)/.test(t);
+  const campFight = campaignOf(room).id !== DEFAULT_CAMPAIGN_ID && wantsFight
+    && /(kobold|cultista|pirata|guardião|guardiao|elemental|capitão|capitao|espírito da seiva|espirito da seiva|coração da montanha|coracao da montanha|guardião dos sinos|inimigo|inimigos|monstro|criatura)/.test(t);
+  if (campFight) {
+    const bossFight = /(guardião|guardiao|elemental|capitão|capitao|espírito da seiva|espirito da seiva|coração da montanha|coracao da montanha|guardião dos sinos)/.test(t);
+    const enemy = bossFight ? campaignOf(room).enemies?.boss : campaignOf(room).enemies?.common;
+    story.encounter = null;
+    const wentLooking = story.stage === 0;
+    if (wentLooking) setStage(room, 1);
+    return { kind: 'combat', combatKind: bossFight ? 'campaign-boss' : 'campaign',
+      lead: wentLooking
+        ? `${char.name} não espera o perigo chegar: o grupo sai de ${s.place} em busca do inimigo e o encontra em ${stageOf(room).place}. ${enemy?.name || 'O inimigo'} reage na hora e vem para cima do grupo!`
+        : `${char.name} parte para o ataque em ${s.place}! ${enemy?.name || 'O inimigo'} reage na hora e vem para cima do grupo.` };
+  }
   if (wantsFight && /(lobo|lobos)/.test(t)) {
     story.encounter = null;
+    if (campaignOf(room).id === 'floresta-que-adoece')
+      return { kind: 'combat', combatKind: 'campaign',
+        lead: `${char.name} decide resolver na força. Os lobos de olhos negros surgem da mata cinzenta, cercando o grupo em silêncio — sem rosnar, sem fome, só a seiva negra mandando.` };
     return { kind: 'combat', combatKind: 'wolves',
       lead: `${char.name} decide resolver na força. Vocês seguem os rosnados entre as árvores e os lobos famintos surgem da mata, cercando o grupo!` };
   }
-  if (wantsFight && /(rak|chefe)/.test(t)) {
+  if (wantsFight && /(rak|chefe)/.test(t) && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
     if (story.stage < 5) setStage(room, 5);
     return { kind: 'combat', combatKind: 'boss', lead: `${char.name} parte para cima de Rak! O chefe goblin levanta do trono de sucata, cimitarra na mão, e os lacaios correm para ajudar.` };
   }
-  if (wantsFight && /(goblin|goblins|guarda|guardas|inimigo|inimigos|eles)/.test(t)) {
+  if (wantsFight && /(goblin|goblins|guarda|guardas|inimigo|inimigos|eles)/.test(t) && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
     story.encounter = null;
+    // Goblin não aparece dentro da taverna: quem quer lutar vai até eles.
+    const wentLooking = story.stage < 2;
+    if (wentLooking) setStage(room, 2);
     return { kind: 'combat', combatKind: story.stage >= 5 ? 'boss' : 'goblins',
-      lead: `${char.name} parte para o ataque! Os goblins gritam, sacam cimitarras tortas e vêm para cima do grupo.` };
+      lead: wentLooking
+        ? `${char.name} decide resolver na força: o grupo deixa ${s.place}, segue os rastros até a floresta — e os goblins surgem entre as árvores, cimitarras tortas na mão, vindo para cima do grupo!`
+        : `${char.name} parte para o ataque! Os goblins gritam, sacam cimitarras tortas e vêm para cima do grupo.` };
   }
-  if (wantsFight && talksToNpc)
-    return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', 14,
-      `${char.name} avança sobre ${npc.name} com intenção clara de violência. O lugar inteiro prende a respiração.`, char, { npcId: npc.id, npcName: npc.name }) };
+  const npcTarget = attackNpcTarget(room, t);
+  if (npcTarget && !isCrowdAnnouncement(t)) return npcCombatResult(room, char, npcTarget);
 
   // 3a) Gritar/intimidar INIMIGOS presentes: alvo e local atuais mandam.
   const scareVerb = /(grit|berr|rug|intimid|assust|espant|ameaç|ameac|rosn)/.test(t);
@@ -1131,14 +1653,25 @@ function interpretAction(room, char, rawText) {
   if (scareVerb && /(goblin|goblins|rak)/.test(t) && story.stage >= 3)
     return { kind: 'test', test: makeTest('scare-goblins', 'Intimidação', 13,
       `${char.name} grita para os goblins em ${s.place}, voz ecoando nas pedras. Eles se encolhem, cimitarras tremendo, sem saber se fogem ou atacam.`, char, { npcId: 'goblin' }) };
+  // 3c) Apresentação/discurso: é Atuação sobre o tema dito, não pergunta
+  // disfarçada sobre o esconderijo dos goblins.
+  if (/(discurso|apresentaç|apresentac|cantar|tocar (o |um |meu )?(alaúde|alaude|instrumento|violão|violao)|contar (uma )?história|contar (uma )?historia|declamar|recitar)/.test(t)
+      && !/(onde|esconderijo|quem sabe|alguém sabe|alguem sabe)/.test(t))
+    return { kind: 'test', test: makeTest('performance', 'Atuação', 12,
+      `${char.name} sobe onde todos possam ver e solta a voz em ${s.place} — ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}. A sala inteira para para ouvir.`, char) };
   // 3b) Gritar/anunciar para a sala inteira: a multidão reage, não um NPC só.
   if (isCrowdAnnouncement(t)) {
     const crowdAttempts = story.flags.crowdAttempts || 0;
-    const threatening = /(ameaç|ameac|se não|se nao|vou|matar|quebr|exig)/.test(t);
+    const threatening = /(intimid|ameaç|ameac|se não|se nao|vou|matar|quebr|exig|consequ)/.test(t);
     const skill = threatening ? 'Intimidação' : 'Persuasão';
     const martaAtt = attitudeOf(room, 'marta');
     const dc = clamp(13 + crowdAttempts + (martaAtt.score <= -2 ? 1 : 0), 10, 18);
-    const leads = [
+    const intimidGroup = /(intimid|ameaç|ameac)/.test(t) && /(grupo|multidão|multidao|frequentadores|todos ali)/.test(t);
+    const leads = intimidGroup ? [
+      `${char.name} se aproxima do grupo da taverna com a cara séria e poucas palavras, perguntando se alguém sabe onde os goblins estão — e avisando que, sem resposta, todos ali sofrerão as consequências. O burburinho morre: canecas param no ar, os olhares se cruzam e ninguém quer ser o primeiro a falar.`,
+      `De novo, ${char.name} encara o grupo reunido, voz baixa e perigosa, cobrando a verdade sobre os goblins. Desta vez o silêncio é mais tenso: um velho caçador tosse no canto, dois mercadores se entreolham e alguém sussurra que é melhor responder.`,
+      `${char.name} insiste na pressão sobre o grupo, sem encostar em ninguém — só presença, olhar e ameaça velada. A taverna reage como um corpo só: risos nervosos, cadeiras arrastando e um silêncio que pesa.`,
+    ] : [
       `${char.name} sobe a voz para a taverna inteira, perguntando quem sabe onde os goblins se escondem. Canecas param no ar, o burburinho morre e todos os olhares se voltam para o grupo; Marta, atrás do balcão, franze a testa com o escândalo.`,
       `De novo, ${char.name} fala alto para o salão todo. Desta vez ninguém finge que não ouviu: um velho caçador tosse no canto, dois mercadores se entreolham e Marta bate a caneca no balcão, irritada com a confusão na casa dela.`,
       `${char.name} insiste no anúncio público, e a taverna reage como um corpo só: risos nervosos, cadeiras arrastando e um silêncio que pesa. Até o mercador de Alandor parou de falar de piratas para escutar.`,
@@ -1147,10 +1680,209 @@ function interpretAction(room, char, rawText) {
       pickVariant(leads, crowdAttempts), char, { npcId: 'marta', npcName: 'Marta, a taverneira', crowd: true }) };
   }
 
+  // 3d) Espionar/escutar escondido e seguir sem ser visto: furtividade e
+  // percepção, nunca conversa com o NPC nomeado da cena.
+  if (/(escut\w*|ouvir|espiar|espionar).{0,40}(conversa|escondido|atrás|atras|porta|cortina)|escondido.{0,30}(escut|ouv)/.test(t))
+    return { kind: 'test', test: makeTest('perceive', 'Percepção', 13,
+      `${char.name} prende a respiração e escuta escondido em ${s.place}, pescando cada palavra sem ser notado.`, char) };
+  if (/(seguir|sigo|perseguir|acompanhar).{0,40}(sem ser visto|escondido|à distância|a distancia|de longe|furtiv)/.test(t))
+    return { kind: 'test', test: makeTest('sneak', 'Furtividade', 13,
+      `${char.name} segue o alvo de longe, de sombra em sombra em ${s.place}, sem ser visto.`, char) };
+  // 3e) Subir para enxergar longe é observação, não teleporte para o lugar citado.
+  if (/(subo|subir|escalo|escalar).{0,30}(árvore|arvore|telhado|mirante|torre|muro|pedra alta).{0,40}(ver|enxergar|observar|olhar|avistar)/.test(t))
+    return { kind: 'test', test: makeTest('perceive', 'Percepção', 12,
+      `${char.name} sobe até um ponto alto em ${s.place} e varre o horizonte com os olhos, procurando o que de baixo não se vê.`, char) };
+  // 3f) Chamar/gritar por alguém pelo nome: escuta-se a resposta (ou o silêncio).
+  if (/(grito|gritar|chamo|chamar|berro|berrar).{0,30}(nome|por |mineiros|socorro|ajuda)/.test(t)
+      && !/(marta|taverna inteira|todos|grupo)/.test(t))
+    return { kind: 'test', test: makeTest('perceive', 'Percepção', 12,
+      `${char.name} enche o peito e chama em voz alta em ${s.place}. A voz ecoa — e todo mundo prende a respiração esperando resposta.`, char) };
+  // 3g) Armadilha, imitação e artesanato/conserto: a ação dita é a ação narrada.
+  if (/(armar|armo|montar|monto|preparar).{0,25}armadilha/.test(t))
+    return { kind: 'test', test: makeTest('trap', 'Sobrevivência', 13,
+      `${char.name} arma a armadilha com calma em ${s.place}: corda, nó e isca no ponto certo, apagando os próprios rastros depois.`, char) };
+  if (/(imito|imitar|imitaç|imitar o som|faço o som|faco o som)/.test(t))
+    return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
+      `${char.name} capricha na imitação em ${s.place}, no tom e no ritmo certos, esperando quem morde a isca.`, char, { npcId: 'imitacao', npcName: 'quem ouvir' }) };
+  if (/(consertar|conserto|reparar|acender|acendo|reacender|forjar|construir|plantar|planto|cultivar)/.test(t))
+    return { kind: 'test', test: makeTest('craft', /(plantar|planto|cultivar)/.test(t) ? 'Natureza' : 'Sobrevivência', 12,
+      `${char.name} põe as mãos na massa em ${s.place} — ${rawText.charAt(0).toLowerCase() + rawText.slice(1)} — com paciência de quem sabe o que faz.`, char) };
+  // 3h) Beber/comer algo suspeito é teste do corpo, com consequência real.
+  if (/(bebo|beber|como|comer|provo|provar|engulo|engolir).{0,40}(envenenad|veneno|suspeit|estragad|água do rio|agua do rio|seiva)/.test(t))
+    return { kind: 'test', test: makeTest('endure', 'Sobrevivência', 12,
+      `${char.name} encara o risco e prova em ${s.place}, sentindo o gosto estranho na língua enquanto o corpo decide se aguenta.`, char) };
+  if (/(entro|entrar|subo|subir|escalo|escalar).{0,30}(janela|telhado|muro|parede)/.test(t))
+    return { kind: 'test', test: makeTest('athletics', 'Atletismo', 13,
+      `${char.name} procura apoio para as mãos e os pés em ${s.place} e sobe sem fazer barulho, testando cada pedra antes de confiar o peso.`, char) };
+  // 3i) Nadar é Atletismo, mesmo que a frase também diga "investigar".
+  if (/\b(nado|nadar|mergulho|mergulhar|atravesso a nado)\b/.test(t))
+    return { kind: 'test', test: makeTest('athletics', 'Atletismo', 13,
+      `${char.name} entra na água em ${s.place} e nada com braçadas firmes contra a correnteza.`, char) };
+
+
+  // 3j) Ações concretas do dia a dia: consequência real, alvo certo.
+  const farKingdom = WORLD.regions.find((r) => r.id !== campaignOf(room).regionId
+    && (t.includes(r.name.toLowerCase()) || t.includes(r.id)));
+  if (farKingdom && /\b(ir|vou|vamos|parto|partir|viajar|viajo|navegar|chegar|chego|seguir|embarcar)\b/.test(t)
+      && !/(carta|mapa|pergunt|história|historia|rumor)/.test(t))
+    return { kind: 'narrate', advance: true, text: `${char.name} quer ir para ${farKingdom.name}: ${farKingdom.desc} É viagem de dias por estrada ou mar, não um passo — o grupo ainda está em ${s.place}, em ${campaignOf(room).region}. Dá para preparar a jornada (suprimentos, barco, guia) e o anfitrião pode trocar a campanha no catálogo quando quiserem mudar de reino de verdade. Por agora, a aventura atual continua aqui.` };
+  if (/(comprar|compro|adquirir)/.test(t)) {
+    ensureCharacter(char);
+    const catalog = [['corda', 'Corda (15 m)', 1], ['tocha', 'Tochas (5)', 1], ['ração', 'Rações de viagem', 5],
+      ['racao', 'Rações de viagem', 5], ['poção', 'Poção de cura', 50], ['pocao', 'Poção de cura', 50],
+      ['flecha', 'Flechas (20)', 1], ['lamparina', 'Lamparina', 1], ['óleo', 'Óleo (frasco)', 1],
+      ['oleo', 'Óleo (frasco)', 1], ['saco de dormir', 'Saco de dormir', 1], ['tenda', 'Tenda', 2],
+      ['ferramenta', 'Ferramentas de ladrão', 25], ['cerveja', 'Caneca de cerveja', 1], ['comida', 'Refeição quente', 1]];
+    const seen = new Set(); const wanted = [];
+    for (const [k, name, price] of catalog) if (t.includes(k) && !seen.has(name)) { seen.add(name); wanted.push([name, price]); }
+    const qty = clamp(Number((t.match(/\b(\d+)\s+(cordas|tochas|poções|pocoes|flechas|rações|racoes)/) || [])[1]) || 1, 1, 20);
+    const items = (wanted.length ? wanted : [['Suprimentos de viagem', 5]]).map(([n, pr]) => [n, pr * qty, qty]);
+    const total = items.reduce((a, [, price]) => a + price, 0);
+    if (char.gold < total)
+      return { kind: 'narrate', advance: true, text: `${char.name} conta as moedas na frente de quem vende: ${char.gold} po — não basta para ${items.map(([n]) => n).join(' e ')} (${total} po). Quem vende cruza os braços: "Sem ouro, sem mercadoria. Mas aceito troca ou um favor em troca."` };
+    char.gold -= total;
+    for (const [item, , q] of items) for (let i = 0; i < (q || 1); i++) char.equipment.push(item);
+    remember(room, `${char.name} comprou ${items.map(([n]) => n).join(', ')} por ${total} po em ${s.place}; já está na ficha.`);
+    return { kind: 'narrate', advance: true, text: `${char.name} negocia, paga ${total} po (restam ${char.gold} po) e sai de ${s.place} com ${items.map(([n]) => n).join(' e ')} — já anotado na ficha, pronto para usar. Quem vendeu ainda joga um conselho de graça: "Voltem vivos, ouviram?"` };
+  }
+
+  if (/^(entrego|dou|passo|empresto)\b/.test(t) && /(para|pra|ao|à|a)\s/.test(t)) {
+    ensureCharacter(char);
+    const ally = presentCharacters(room).find((c) => c.id !== char.id
+      && t.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
+    const item = char.equipment.find((x) => x.toLowerCase().split(/[^a-zà-ÿ]+/)
+      .filter((w) => w.length > 3).some((w) => t.includes(w)));
+    if (ally && item) {
+      char.equipment.splice(char.equipment.indexOf(item), 1);
+      ensureCharacter(ally); ally.equipment.push(item);
+      remember(room, `${char.name} entregou ${item} para ${ally.name}.`);
+      return { kind: 'narrate', advance: true, text: `${char.name} entrega ${item} para ${ally.name}, que guarda na própria mochila. O item sai da ficha de ${char.name} e entra na de ${ally.name}.` };
+    }
+    if (ally && !item)
+      return { kind: 'answer', text: `Espera, ${char.name}: esse item não está na sua ficha (você tem: ${char.equipment.join(', ') || 'nada'}). Quer entregar outra coisa?` };
+  }
+  // Beber/usar poção consome o item e cura; sem poção, o Mestre avisa.
+  if (/(bebo|beber|tomo|tomar|uso|usar|engulo).{0,30}poção|poção.{0,20}(bebo|beber|tomo|tomar)/.test(t)) {
+    ensureCharacter(char);
+    const idx = char.equipment.findIndex((x) => /poção de cura/i.test(x));
+    if (idx < 0)
+      return { kind: 'answer', text: `Espera, ${char.name}: você não tem poção de cura na ficha. Dá para comprar com um mercador, pedir ajuda a quem cura, ou descansar. O que você prefere?` };
+    char.equipment.splice(idx, 1);
+    const heal = d(4) + d(4) + 2;
+    const before = char.hp; char.hp = Math.min(char.maxHp, char.hp + heal);
+    if (char.hp > 0) char.conditions = (char.conditions || []).filter((x) => !/inconsciente/i.test(x));
+    return { kind: 'narrate', advance: true, text: `${char.name} desarrolha a poção de cura e bebe de uma vez: gosto de cereja e ferro, calor subindo pelo peito. Recupera ${char.hp - before} PV (de ${before} para ${char.hp}/${char.maxHp}) e a poção sai da ficha.` };
+  }
+  // Vender item da ficha: sai do equipamento, ouro entra (preço justo, sem
+  // inventar item que o personagem não tem).
+  if (/\b(vendo|vender|vendendo)\b/.test(t) && !/(mapa falso|tesouro)/.test(t)) {
+    ensureCharacter(char);
+    const item = char.equipment.find((x) => {
+      const words = x.toLowerCase().split(/[^a-zà-ÿ]+/).filter((w) => w.length > 3);
+      return words.some((w) => t.includes(w));
+    });
+    if (!item)
+      return { kind: 'answer', text: `Espera, ${char.name}: esse item não está na sua ficha (você tem: ${char.equipment.join(', ') || 'nada'}). Quer vender outra coisa, ou fazer outra ação?` };
+    const asked = Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]) || 10;
+    const price = clamp(Math.round(asked / 2), 1, /poção/i.test(item) ? 25 : 10);
+    char.equipment.splice(char.equipment.indexOf(item), 1);
+    char.gold += price;
+    remember(room, `${char.name} vendeu ${item} por ${price} po em ${s.place}.`);
+    return { kind: 'narrate', advance: true, text: `Quem compra examina ${item}, pechincha sem dó e fecha por ${price} po — metade do pedido, como manda o costume. ${char.name} entrega o item (sai da ficha) e guarda o ouro: agora tem ${char.gold} po.` };
+  }
+  // Apostar ouro: dado de verdade, ouro sobe ou desce na ficha.
+  if (/(aposto|apostar|aposta).{0,40}(dado|moeda|ouro|po\b)|jogo de dados valendo/.test(t)) {
+    ensureCharacter(char);
+    const stake = clamp(Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]) || 5, 1, 100);
+    if (char.gold < stake)
+      return { kind: 'answer', text: `Espera, ${char.name}: você tem ${char.gold} po e a aposta é de ${stake} po. Aposta menor, ou outra ideia?` };
+    const mine = d(6) + d(6), theirs = d(6) + d(6);
+    if (mine > theirs) { char.gold += stake; return { kind: 'narrate', advance: true, text: `Os dados rolam na mesa: ${char.name} tira ${mine}, o oponente tira ${theirs}. Vitória! ${char.name} recolhe ${stake} po da aposta e agora tem ${char.gold} po, sob olhares tortos de quem perdeu.` }; }
+    if (mine < theirs) { char.gold -= stake; return { kind: 'narrate', advance: true, text: `Os dados rolam na mesa: ${char.name} tira ${mine}, o oponente tira ${theirs}. Derrota. As ${stake} po mudam de bolso e ${char.name} fica com ${char.gold} po — e uma lição sobre sorte.` }; }
+    return { kind: 'narrate', advance: true, text: `Os dados empatam em ${mine} para cada lado. Ninguém ganha, ninguém perde: as ${stake} po voltam para o bolso de ${char.name} (${char.gold} po) e a mesa pede revanche.` };
+  }
+  // Queda de braço / desafio de força é Atletismo contra quem foi desafiado.
+  if (/(queda de braço|queda de braco|braço de ferro|braco de ferro|desafio.*força|desafio.*forca)/.test(t))
+    return { kind: 'test', test: makeTest('arm-wrestle', 'Atletismo', 13,
+      `${char.name} apoia o cotovelo na mesa, encara o oponente e trava a mão: queda de braço valendo orgulho (e talvez uma cerveja). A sala forma roda para assistir.`, char) };
+  // Quebrar objeto com golpe/karatê é Atletismo — nunca golpe do mapa falso.
+  if (/(quebr|partir|rachar).{0,30}(mesa|cadeira|porta|tábua|tabua|pedra|tijolo|barril)|golpe de karatê|golpe de karate/.test(t))
+    return { kind: 'test', test: makeTest('break-object', 'Atletismo', 13,
+      `${char.name} respira, firma a base e concentra o golpe no alvo de madeira/pedra em ${s.place}, com a sala inteira olhando.`, char) };
+  // Treinar golpes/flexões é treino de verdade, não enganação.
+  if (/(treino|treinar|treinando).{0,40}(golpe|monge|espada|arco|luta|corpo)|faço flexões|faco flexoes|flexões e|flexoes e/.test(t))
+    return { kind: 'test', test: makeTest('train', 'Atletismo', 12,
+      `${char.name} treina em ${s.place} com disciplina: sequência, respiração e repetição até o corpo aprender o caminho.`, char) };
+  if (/(curar ferimentos|cure wounds|palavra curativa|healing word)/.test(t)) {
+    ensureCharacter(char);
+    const spellName = /palavra curativa|healing word/.test(t) ? 'Palavra Curativa' : 'Curar Ferimentos';
+    const known = (char.spells || []).some((x) => x.toLowerCase().includes(spellName.toLowerCase()));
+    if (!known)
+      return { kind: 'answer', text: `Espera, ${char.name}: você não conhece ${spellName} (magias da ficha: ${(char.spells || []).join(', ') || 'nenhuma'}). Quer usar outra magia, uma poção, ou descansar?` };
+    const maxSlots = char.cls === 'Bruxo' ? (char.level >= 2 ? 2 : 1)
+      : (DRUID_SLOTS[clamp(char.level, 1, 10)] || [2]).reduce((a, b) => a + b, 0);
+    char.slotsUsed = char.slotsUsed || 0;
+    if (char.slotsUsed >= maxSlots)
+      return { kind: 'answer', text: `Espera, ${char.name}: você está sem espaços de magia (usou ${char.slotsUsed} de ${maxSlots}). Um descanso longo recupera. Quer descansar ou fazer outra coisa?` };
+    const ally = presentCharacters(room).find((c) => c.id !== char.id
+      && t.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
+    const target = ally || char;
+    const castAttr = ['Bardo', 'Bruxo'].includes(char.cls) ? 'CAR' : 'SAB';
+    char.slotsUsed += 1;
+    let healed = Math.max(1, (spellName === 'Curar Ferimentos' ? d(8) + d(8) : d(4)) + attrMod(char.attrs[castAttr]));
+    const before = target.hp; target.hp = Math.min(target.maxHp, target.hp + healed);
+    if (target.hp > 0) { target.stable = false; target.deathSaves = { s: 0, f: 0 }; }
+    return { kind: 'narrate', advance: true, text: `${char.name} conjura ${spellName} em ${target.name}: luz quente fecha os ferimentos e ${target.name} recupera ${target.hp - before} PV (${before} → ${target.hp} PV). Espaço de magia consumido (${char.slotsUsed} de ${maxSlots} usados; descanso longo recupera).` };
+  }
+  if (/(bola de fogo|fireball|relâmpago|relampago|desintegrar|meteoro)/.test(t) && char.level < 5)
+    return { kind: 'answer', text: `Espera, ${char.name}: essa é magia de círculo alto e você, nível ${char.level}, ainda não alcança esse poder (magias da ficha: ${(char.spells || []).join(', ') || 'nenhuma'}). Quer conjurar uma que conhece?` };
+  // Magia nomeada/conjuração explícita: Arcanismo com o atributo da classe,
+  // alvo certo — falar com os mortos não vira conversa com a taverneira.
+  if (/(conjuro|conjurar|invoco|invocar|lanço a magia|lanco a magia|uso (minha )?magia|falar com os mortos|familiar|mãos mágicas|maos magicas)/.test(t)) {
+    const castAttr = ['Bardo', 'Bruxo'].includes(char.cls) ? 'CAR' : ['Druida', 'Monge'].includes(char.cls) ? 'SAB' : 'INT';
+    const bonus = attrMod(char.attrs[castAttr]) + profBonusFor(char.level);
+    return { kind: 'test', test: makeTest('magic-cast', 'Arcanismo', 13,
+      `${char.name} reúne o poder do pacto/classe e conjura em ${s.place}: ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}. O ar ganha cheiro de chuva e ozônio, e todo mundo prende a respiração.`, char, { bonus }) };
+  }
+  // Cachorro/companheiro: adotar e alimentar são Lidar com Animais com memória.
+  if (/(adoto|adotar).{0,30}(cachorro|gato|animal)|dou o nome de/.test(t) && /(cachorro|gato|animal)/.test(t))
+    return { kind: 'test', test: makeTest('adopt-pet', 'Lidar com Animais', 11,
+      `${char.name} se abaixa devagar, oferece comida e espera o animal decidir confiar. Se der certo, o grupo ganha um companheiro de quatro patas.`, char) };
+  if (/(alimento|alimentar|dou comida|dou um pedaço|dou um pedaco).{0,40}(cachorro|gato|animal|lobo|cavalo)/.test(t))
+    return { kind: 'test', test: makeTest('animal', 'Lidar com Animais', 11,
+      `${char.name} oferece comida com a mão aberta, sem movimentos bruscos, ganhando a confiança do animal em ${s.place}.`, char) };
+  // Escrever carta/mensagem: fica registrado, sem inventar reação de NPC.
+  if (/(escrevo|escrever|mando|envio|enviar).{0,30}(carta|mensagem|recado|bilhete)/.test(t)) {
+    remember(room, `${char.name} escreveu uma carta em ${s.place}: ${rawText.slice(0, 140)}`);
+    return { kind: 'narrate', advance: true, text: `${char.name} senta, pega pena e papel e escreve com calma em ${s.place}. A carta fica pronta e guardada na mochila, esperando um mensageiro ou o caminho certo para chegar ao destino.` };
+  }
+  // Rapel/descer poço, minerar e construir ponte: perícia do corpo/trabalho.
+  if (/(rapel|desço pelo|desco pelo|descer pelo|desço o poço|desco o poco)/.test(t))
+    return { kind: 'test', test: makeTest('athletics', 'Atletismo', 13,
+      `${char.name} amarra a corda, testa o nó duas vezes e desce devagar em ${s.place}, pés na parede e coração na boca.`, char) };
+  if (/(minerar|minero|picareta).{0,40}(cristal|parede|pedra|minério|minerio|ouro)/.test(t))
+    return { kind: 'test', test: makeTest('mine', 'Sobrevivência', 13,
+      `${char.name} escolhe o veio certo na parede de ${s.place} e trabalha com a picareta em ritmo paciente, ouvindo a pedra antes de bater.`, char) };
+  if (/(construo|construir|monto|montar|improviso).{0,30}(ponte|jangada|escada|barricada)/.test(t))
+    return { kind: 'test', test: makeTest('craft', 'Sobrevivência', 13,
+      `${char.name} junta madeira, corda e teimosia em ${s.place} e constrói a passagem peça por peça, testando cada tábua com o próprio peso.`, char) };
+  // Acusação pública gritada é para a sala ouvir, não mentira ao ausente.
+  if (/(grito|gritar|anuncio|anunciar|berro).{0,60}(é um|e um|é uma|e uma).{0,30}(goblin|monstro|traidor|bruxo|bruxa|demônio|demonio|vampiro)/.test(t))
+    return { kind: 'test', test: makeTest('accuse', 'Enganação', 14,
+      `${char.name} aponta o dedo e grita a acusação para todo mundo ouvir em ${s.place}. A sala inteira vira a cabeça: uns riem, outros já procuram pedra para jogar.`, char, { npcId: 'multidao', npcName: 'a multidão' }) };
+
+  const namedNpcAbsent = npc.place && npc.place !== s.id
+    && !(npc.id === 'elio' && story.stage <= 2)
+    && (NPCS.some((n) => n.id === npc.id && n.match.test(t)));
+  const absentAnswer = () => ({ kind: 'answer', text: `Espera, ${char.name}: ${npc.short} não está aqui em ${s.place} — ${npc.pronoun} fica ${npc.place === 'taverna' ? 'na Taverna do Javali Dourado' : npc.place === 'vila' ? 'na praça da vila' : 'em outro lugar da aventura'}. Quer ir até lá, ou fazer outra coisa aqui?` });
   // 4) Intimidar/ameaçar/agarrar: o Mestre vira o NPC e pede Intimidação.
   if (/(intimid|ameaç|ameac|agarr|pescoço|pescoco|encurral|gritar com|ordenar|exigir|forçar.*(falar|contar)|tirar.*(informação|informacao).*força|na marra)/.test(t)) {
+    if (namedNpcAbsent) return absentAnswer();
     const att = attitudeOf(room, npc.id);
-    const leads = spoken ? [
+    // Só agarra/encurrala se o jogador disse isso explicitamente; intimidar
+    // com presença/voz não vira mão no colarinho inventada pelo Mestre.
+    const explicitGrab = /(agarr|colarinho|pescoço|pescoco|encurral|segur\w* (pelo|no|a) (colarinho|pescoço|pescoco|braço|braco)|pux\w* (pelo|no) colarinho)/.test(t);
+    const leads = explicitGrab ? (spoken ? [
       `${char.name} agarra ${npc.name} e rosna: "${spoken.trim()}". Os olhos de ${npc.short} arregalam — medo e raiva disputam a resposta d${npc.pronoun === 'ela' ? 'ela' : 'ele'}.`,
       `${char.name} encurrala ${npc.name} e solta, entre os dentes: "${spoken.trim()}". ${npc.short} já viu esse truque antes e não recua tão fácil desta vez.`,
       `A mão de ${char.name} fecha no colarinho de ${npc.name}: "${spoken.trim()}". Ao redor, cadeiras arrastam — a sala inteira percebeu que passou do limite.`,
@@ -1158,18 +1890,29 @@ function interpretAction(room, char, rawText) {
       `${char.name} agarra ${npc.name} pelo colarinho e exige respostas, bem de perto. O silêncio ao redor fica pesado.`,
       `${char.name} avança sobre ${npc.name} com a voz baixa e perigosa. ${npc.short} ergue o queixo, tentando não tremer.`,
       `Sem rodeios, ${char.name} encurrala ${npc.name} contra a parede e cobra a verdade na marra. Alguém, ao fundo, já corre para chamar ajuda.`,
-    ];
+    ]) : (spoken ? [
+      `${char.name} chega perto de ${npc.name}, cara séria e poucas palavras: "${spoken.trim()}". ${npc.short} sustenta o olhar, avaliando se aquilo é blefe ou ameaça de verdade.`,
+      `${char.name} encara ${npc.name} e solta, entre os dentes: "${spoken.trim()}". Sem encostar um dedo, a pressão enche o espaço entre os dois.`,
+      `A voz de ${char.name} baixa até virar ameaça velada diante de ${npc.name}: "${spoken.trim()}". Ao redor, as conversas morrem uma a uma.`,
+    ] : [
+      campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+        ? `${char.name} se aproxima de ${npc.name} com a cara séria e poucas palavras, exigindo respostas sobre os goblins. O silêncio ao redor fica pesado.`
+        : `${char.name} se aproxima de ${npc.name} com a cara séria e poucas palavras, exigindo respostas sobre o que está acontecendo em ${campaignOf(room).place}. O silêncio ao redor fica pesado.`,
+      `${char.name} encara ${npc.name} com a voz baixa e perigosa, sem encostar em ninguém. ${npc.short} ergue o queixo, tentando não tremer.`,
+      `Sem rodeios, ${char.name} cobra a verdade de ${npc.name} na base da presença e da ameaça velada. Alguém, ao fundo, já observa a cena de olho arregalado.`,
+    ]);
     return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', socialDc(room, npc.id, 13),
       pickVariant(leads, att.attempts), char, { npcId: npc.id, npcName: npc.name }) };
   }
 
   // Viajar para outro local vem antes de conversar (ex.: "vamos para a vila
   // falar com o prefeito" é viagem; a conversa acontece ao chegar).
-  const travelVerbEarly = /(ir|vamos|vou|segu|cheg|entr|avanç|avanc|caminh|and|volt|retorn|part|sair|atravess)/.test(t);
+  const travelVerbEarly = /\b(ir|vamos|vou|seguir|seguimos|sigo|chegar|chego|entrar|entro|avançar|avancar|caminhar|andar|voltar|volto|retornar|partir|parto|sair|saio|atravessar)\b/.test(t);
   const explicitDest = /(?:para|pra|até|ate|à|ao|na|no|em direção|em direcao)\s+(?:a\s+|o\s+)?(taverna|vila|praça|praca|floresta|trilha|mata|dungeon|encosta)/.test(t)
     || /^(vamos|ir|seguir|entrar|sair|voltar|chegar)\b/.test(t);
-  const travelDestEarly = travelVerbEarly && explicitDest && (!talksToNpc || /^(vamos|ir|seguir|entrar|sair|voltar|chegar)\b/.test(t)) && !socialAction
-    && !/(escond|furtiv|mansinho|silêncio|silencio|rastro|pegada)/.test(t)
+  const travelDestEarly = campaignOf(room).id === DEFAULT_CAMPAIGN_ID && travelVerbEarly && explicitDest && (!talksToNpc || /^(vamos|ir|seguir|entrar|sair|voltar|chegar)\b/.test(t)) && !socialAction
+    && !/(escond|furtiv|mansinho|silêncio|silencio|fininho|sem ser visto)/.test(t)
+    && !(/(rastro|pegada)/.test(t) && !/(para|pra|até|ate)\s+(a\s+|o\s+)?(floresta|vila|taverna|dungeon|encosta)/.test(t))
     ? [...TRAVEL].reverse().find((x) => x.match.test(t) && x.stage !== story.stage) : null;
   if (travelDestEarly && !(travelDestEarly.stage >= 4 && story.stage < 3 && !story.flags.knowsDungeon)) {
     const from = s;
@@ -1185,6 +1928,10 @@ function interpretAction(room, char, rawText) {
 
   // 5) Conversar/perguntar/persuadir/enganar NPC.
   if (/(mentir|engan|blef|disfarç|disfarc|fingir)/.test(t)) {
+    if (namedNpcAbsent && !/(disfarç|disfarc)/.test(t)) return absentAnswer();
+    if (/(disfarç|disfarc)/.test(t) && !NPCS.some((n) => n.match.test(t)) && !(campaignOf(room).npcDefs || []).some((n) => n.match.test(t)))
+      return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
+        `${char.name} monta o disfarce com o que tem à mão em ${s.place}: roupa, postura e cara de quem pertence ao lugar. Agora é sustentar o personagem.`, char, { npcId: 'disfarce', npcName: 'quem olhar' }) };
     const att = attitudeOf(room, npc.id);
     const leads = [
       `${char.name} inventa uma história convincente para ${npc.name}, sem piscar.`,
@@ -1195,15 +1942,17 @@ function interpretAction(room, char, rawText) {
       pickVariant(leads, att.attempts), char, { npcId: npc.id, npcName: npc.name }) };
   }
   // Mentira/golpe/disfarce: Enganação, não Persuasão.
-  if (/(mentir|mentira|enganar|golpe|mapa falso|fingir que|disfarç|disfarc|blefar|blefe|inventar uma história|inventar uma historia)/.test(t))
+  if (/(mentir|mentira|enganar|golpe do mapa|mapa falso|vender.*mapa|fingir que|disfarç|disfarc|blefar|blefe|inventar uma história|inventar uma historia)/.test(t))
     return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
       `${char.name} capricha na atuação — ${rawText.charAt(0).toLowerCase() + rawText.slice(1)} — e observa se ${npc.short} morde a isca.`, char, { npcId: npc.id }) };
 
   // Mão leve/furtividade explícita: teste da perícia, não conversa.
-  if (/(surrupiar|furtar|roubar|bolso|fechadura|destrancar|prestidigitação|prestidigitacao|mão leve|mao leve|esconder|furtiv)/.test(t)
-      && !/(convers|pergunt|flert|seduz)/.test(t))
-    return { kind: 'test', test: makeTest('sleight', /(esconder|furtiv)/.test(t) ? 'Furtividade' : 'Prestidigitação', 13,
+  if (/(surrupiar|furtar|roub\w*|bolso|fechadura|destrancar|prestidigitação|prestidigitacao|mão leve|mao leve|se esconder|escondido|furtiv)/.test(t)
+      && !/(convers|pergunt|flert|seduz|observ|escut|vigiar)/.test(t)) {
+    if (namedNpcAbsent && /(roub\w*|furtar|bolso|surrupiar)/.test(t)) return absentAnswer();
+    return { kind: 'test', test: makeTest('sleight', /(se esconder|escondido|furtiv)/.test(t) ? 'Furtividade' : 'Prestidigitação', 13,
       `${char.name} disfarça a intenção — ${rawText.charAt(0).toLowerCase() + rawText.slice(1)} — dedos rápidos e cara de quem não fez nada.`, char, { npcId: npc.id }) };
+  }
 
   if (talksToNpc || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar|seduz|charme|carisma|flert)/.test(t)) {
     const npcHere = !npc.place || npc.place === s.id || (npc.id === 'elio' && story.stage <= 2);
@@ -1213,9 +1962,9 @@ function interpretAction(room, char, rawText) {
     }
     const att = attitudeOf(room, npc.id);
     const seducing = /(seduz|charme|carisma|galante|flert)/.test(t);
-    const bribe = /(suborn|pagar|ouro|moeda)/.test(t);
+    const bribe = /(suborn|pagar|\bouro\b|moedas?\b|gorjeta)/.test(t);
     const hostileNote = att.score <= -2
-      ? ` ${npc.short} já está ${attitudeLabel(att)} com o grupo depois das tentativas anteriores, então a conversa começa morro acima.`
+      ? ` ${npc.short} já está ${attitudeLabel(att, npc.pronoun)} com o grupo depois das tentativas anteriores, então a conversa começa morro acima.`
       : '';
     const leads = seducing ? [
       room.adultMode
@@ -1224,14 +1973,18 @@ function interpretAction(room, char, rawText) {
       `${char.name} tenta de novo o charme com ${npc.name}, agora com elogio e proximidade calculada. ${npc.short} percebe a intenção de longe.${hostileNote}`,
       `O galanteio de ${char.name} muda de estratégia diante de ${npc.name}: menos sorriso, mais promessa sussurrada.${hostileNote}`,
     ] : bribe ? [
-      `${char.name} desliza moedas pelo balcão em direção a ${npc.name}, sem dizer uma palavra a mais que o necessário.${hostileNote}`,
+      `${char.name} ${s.id === 'taverna' ? 'desliza moedas pelo balcão em direção a' : 'oferece moedas a'} ${npc.name}, sem dizer uma palavra a mais que o necessário.${hostileNote}`,
       `${char.name} aumenta a oferta diante de ${npc.name}, e o brilho do ouro compete com a desconfiança d${npc.pronoun === 'ela' ? 'ela' : 'ele'}.${hostileNote}`,
     ] : spoken ? [
       `${char.name} fala com ${npc.name}: "${spoken.trim()}". ${npc.short} escuta, avaliando vocês.${hostileNote}`,
       `${char.name} volta a falar com ${npc.name}: "${spoken.trim()}". Desta vez, o tom é outro — e ${npc.short} nota.${hostileNote}`,
     ] : [
-      `${char.name} puxa conversa com ${npc.name}, perguntando sobre os goblins e o que aconteceu na vila.${hostileNote}`,
-      `${char.name} tenta outra abordagem com ${npc.name}: menos perguntas diretas, mais escuta sobre a vila e os ataques.${hostileNote}`,
+      campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+        ? `${char.name} puxa conversa com ${npc.name}, perguntando sobre os goblins e o que aconteceu na vila.${hostileNote}`
+        : `${char.name} puxa conversa com ${npc.name}, perguntando o que está acontecendo em ${campaignOf(room).place}.${hostileNote}`,
+      campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+        ? `${char.name} tenta outra abordagem com ${npc.name}: menos perguntas diretas, mais escuta sobre a vila e os ataques.${hostileNote}`
+        : `${char.name} tenta outra abordagem com ${npc.name}: menos perguntas diretas, mais escuta sobre o lugar e o perigo.${hostileNote}`,
       `${char.name} se aproxima de ${npc.name} com calma renovada, oferecendo ajuda antes de pedir qualquer informação.${hostileNote}`,
     ];
     return { kind: 'test', test: makeTest('persuade', 'Persuasão', socialDc(room, npc.id, bribe ? 11 : 12),
@@ -1243,10 +1996,20 @@ function interpretAction(room, char, rawText) {
   }
 
   // 6) Viajar entre locais: cenas avançam pela história, sem botão.
-  const moveVerb = /(ir|vamos|vou|segu|cheg|entr|avanç|avanc|caminh|and|volt|retorn|part|sair|subir|descer|atravess)/.test(t);
-  if (moveVerb) {
-    const dest = TRAVEL.find((x) => x.match.test(t) && x.stage !== story.stage)
-      || (/(dungeon|esconderijo)/.test(t) && story.stage < 3 ? { stage: 3 } : null);
+  const moveVerb = /\b(ir|vamos|vou|seguir|seguimos|sigo|chegar|chego|entrar|entro|avançar|avancar|caminhar|andar|voltar|volto|retornar|partir|parto|sair|saio|subir|subo|descer|desço|atravessar|guiar|navegar|remar|continuar|prosseguir)\b/.test(t);
+  // Seguir rastros/pegadas é teste de Sobrevivência (seção 8), não viagem.
+  if (moveVerb && !/(rastro|pegada|farejar)/.test(t)) {
+    const dest = (campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+      ? TRAVEL.find((x) => x.match.test(t) && x.stage !== story.stage)
+        || (/(dungeon|esconderijo)/.test(t) && story.stage < 3 ? { stage: 3 } : null)
+      // Outras campanhas: viagem só para a cena vizinha (seguinte ou
+      // anterior) citada pelo nome/lugar — nada de pular da aldeia direto
+      // para o rio nem de teleportar por palavra solta ("seiva", "mina").
+      : (() => {
+          const target = stagesOf(room).map((st, i) => ({ stage: i, words: (st.title + ' ' + st.place).toLowerCase().split(/[^a-zà-ÿ]+/).filter((w) => w.length > 4) }))
+            .find((x) => x.stage !== story.stage && x.words.some((w) => t.includes(w)));
+          return target ? { stage: story.stage + Math.sign(target.stage - story.stage) } : null;
+        })());
     if (dest) {
       if (dest.stage >= 4 && story.stage < 3 && !story.flags.knowsDungeon)
         return { kind: 'narrate', advance: true, text: `${char.name} quer ir direto ao esconderijo, mas vocês ainda não sabem onde ele fica. A floresta é grande e os goblins escondem bem os rastros: investigar na vila ou seguir pegadas na trilha pode revelar o caminho.` };
@@ -1260,10 +2023,10 @@ function interpretAction(room, char, rawText) {
       if (dest.stage === 3) story.encounter = 'goblin-guards';
       return { kind: 'narrate', advance: true, text: `${char.name} conduz o grupo de ${from.place} até ${now.place}. ${now.desc[0]}` };
     }
-    if (/(continuar|seguir em frente|avançar|avancar|prosseguir)/.test(t) && story.stage < STAGES.length - 1) {
+    if (/(continuar|seguir em frente|avançar|avancar|prosseguir)/.test(t) && story.stage < stagesOf(room).length - 1) {
       setStage(room, story.stage + 1);
       const now = stageOf(room);
-      if (now.id === 'floresta' && !story.flags.wolvesResolved) { story.flags.wolvesSeen = true; story.encounter = 'wolves'; }
+      if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && now.id === 'floresta' && !story.flags.wolvesResolved) { story.flags.wolvesSeen = true; story.encounter = 'wolves'; }
       if (now.id === 'entrada') story.encounter = 'goblin-guards';
       return { kind: 'narrate', advance: true, text: `O grupo segue em frente e chega a ${now.place}. ${now.desc[0]}` };
     }
@@ -1289,13 +2052,14 @@ function interpretAction(room, char, rawText) {
 
   // 8) Perícias variadas, combinando com a ação escrita.
   const skillRules = [
-    [/(escond|furtiv|silêncio|silencio|sombra|mansinho)/, 'sneak', 'Furtividade', 13, 'se mistura às sombras, controlando até a respiração'],
-    [/(rastro|pegada|seguir.*(trilha|pegadas)|farejar)/, 'track', 'Sobrevivência', 12, 'se abaixa e lê a lama: pegadas, galhos quebrados e o caminho dos goblins'],
+    [/(rastro|pegada|seguir.*(trilha|pegadas|rastros)|farejar)/, 'track', 'Sobrevivência', 12, 'se abaixa e lê o chão: pegadas, marcas e o caminho que elas contam'],
     [/(procur|investig|examin|revist|vasculh|armadilha|pista|procurar)/, 'search', 'Investigação', 12, 'examina o lugar de perto, procurando o que os outros olhos deixaram passar'],
-    [/(percep|escut|ouvir|prestar atenção|prestar atencao|observar|vigiar)/, 'perceive', 'Percepção', 12, 'para, escuta e observa cada detalhe ao redor'],
+    [/(percep|escut|ouvir|prestar atenção|prestar atencao|observ\w*|vigiar|olho ao redor|olhar ao redor)/, 'perceive', 'Percepção', 12, 'para, escuta e observa cada detalhe ao redor'],
+    [/(curar|medicina|ferimento|primeiros socorros|estabilizar|animal doente|animal ferido)/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
+    [/(rez|medit|oraç|orac|morto|espírito|espirito|myrkul|religião|religiao|sagrado|cemitério|cemiterio|deus|deusa|alma)/, 'religion', 'Religião', 12, 'fecha os olhos, respira fundo e busca orientação no sagrado'],
+    [/(se esconder|escondido|furtiv|\bsilêncio\b|\bsilencio\b|sombra|mansinho|fininho|sem ser visto)/, 'sneak', 'Furtividade', 13, 'se mistura às sombras, controlando até a respiração'],
     [/(natureza|animal|planta|floresta|equilíbrio|equilibrio|terra)/, 'nature', 'Natureza', 12, 'lê os sinais vivos do lugar: cheiros, silêncios e o que a terra guarda'],
-    [/(magia|feitiço|feitico|conjura|ritual|arcano|detectar magia)/, 'magic', char.cls === 'Bruxo' ? 'Arcanismo' : 'Arcanismo', 13, 'reúne concentração e poder; o ar ao redor ganha cheiro de chuva e ozônio'],
-    [/(morto|espírito|espirito|myrkul|religião|religiao|sagrado|cemitério|cemiterio)/, 'religion', 'Religião', 12, 'invoca o que sabe sobre deuses, mortos e ritos antigos'],
+    [/(magia|feitiço|feitico|conjura|ritual|arcano|detectar magia)/, 'magic', 'Arcanismo', 13, 'reúne concentração e poder; o ar ao redor ganha cheiro de chuva e ozônio'],
     [/(história|historia|lenda|antigo|ruína|ruina)/, 'history', 'História', 12, 'puxa da memória lendas e fatos sobre este lugar'],
     [/(intuição|intuicao|ler.*(pessoa|expressão)|desconfiar|sentir.*mentira)/, 'insight', 'Intuição', 12, 'observa expressões e hesitações, procurando o que não foi dito'],
     [/(escal|subir|pular|salt|correr|empurr|arromb|forçar|forcar|quebr|levantar|nadar)/, 'athletics', 'Atletismo', 13, 'usa o corpo sem hesitar: músculos e coragem contra o obstáculo'],
@@ -1307,7 +2071,7 @@ function interpretAction(room, char, rawText) {
   ];
   for (const [match, intent, skill, dc, verb] of skillRules) {
     if (match.test(t)) {
-      if (intent === 'track' && story.stage < 2) {
+      if (intent === 'track' && story.stage < 2 && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
         setStage(room, 2);
         const now = stageOf(room);
         return { kind: 'test', test: makeTest(intent, skill, dc,
@@ -1317,14 +2081,21 @@ function interpretAction(room, char, rawText) {
     }
   }
 
-  // 9) Descansar/comer/comprar/preparar: consequência narrada, sem rolagem.
-  if (/(descans|acamp|comer|beber|comprar|preparar|tocha|suprimento|dormir)/.test(t))
-    return { kind: 'narrate', advance: true, text: `${char.name} aproveita ${s.place} para se preparar: comida, água, equipamento conferido. ${npc.name} comenta que aventureiro preparado volta vivo — e a vila inteira torce por vocês.` };
-
+  // 9) Dormir/descansar/comprar: consequência de verdade, sem rolagem.
+  if (/(dormir|descanso longo|passar a noite|acampar e dormir)/.test(t)) {
+    const healed = presentCharacters(room).map((c) => { const before = c.hp; c.hp = c.maxHp; c.conditions = []; c.stable = false; c.slotsUsed = 0; c.deathSaves = { s: 0, f: 0 }; return `${c.name} ${before}→${c.hp} PV`; }).join(', ');
+    remember(room, `O grupo fez um descanso longo em ${s.place} e recuperou PV e recursos.`);
+    return { kind: 'narrate', advance: true, text: `${char.name} organiza o descanso longo em ${s.place}: vigia combinada, comida quente e sono de verdade. Ao acordar, o grupo está inteiro de novo (${healed}) e os recursos diários voltaram. O mundo, porém, não dormiu: o tempo passou e o perigo continua lá fora.` };
+  }
+  if (/(descans|acamp|comer|beber|preparar)/.test(t)) {
+    const gain = Math.min(char.maxHp - char.hp, Math.max(1, char.level + attrMod(char.attrs.CON)));
+    char.hp += gain;
+    return { kind: 'narrate', advance: true, text: `${char.name} faz uma pausa de verdade em ${s.place}: come, bebe água, trata os ferimentos e respira. Recupera ${gain} PV (agora ${char.hp}/${char.maxHp}) e os recursos de descanso curto voltam. Aventureiro descansado volta vivo.` };
+  }
   // 10) Qualquer outra ação livre: o mundo reage, sem recusar e sem loop.
   const reactions = [
-    `${char.name} faz exatamente isso: "${rawText}". Em ${s.place}, a reação é imediata — ${npc.name} arregala os olhos, o grupo se entreolha e a situação muda de um jeito que ninguém previu.`,
-    `${char.name} tenta: "${rawText}". Funciona do seu jeito torto e divertido: algo se move, alguém ri nervoso e uma oportunidade nova aparece em ${s.place}.`,
+    `${char.name} faz exatamente isso: "${rawText}". A reação ao redor é imediata — ${npc.short} arregala os olhos, todo mundo se entreolha e a situação muda de um jeito que ninguém previu.`,
+    `${char.name} tenta: "${rawText}". Funciona do seu jeito torto e divertido: algo se move, alguém ri nervoso e uma oportunidade nova aparece.`,
     `Sem hesitar, ${char.name} põe a ideia em prática: "${rawText}". O resultado não é o esperado, mas é real — e agora todos precisam lidar com a consequência.`,
   ];
   return { kind: 'narrate', advance: true, text: reactions[story.actions % reactions.length] };
@@ -1332,6 +2103,12 @@ function interpretAction(room, char, rawText) {
 
 function discoveryForStage(room, char, intent) {
   const story = ensureStory(room);
+  const campDisc = campaignOf(room).discoveries;
+  if (campDisc?.length) {
+    const next = campDisc.find(([id]) => !story.discoveries.some((x) => x.id === id));
+    if (!next) return null;
+    return grantDiscovery(room, next[0], next[1], next[2]);
+  }
   const byStage = [
     ['rumor-taverna', 'O rumor da taverna', 'os goblins atacam sempre ao entardecer e levam comida, ferramentas e o aprendiz Pipo'],
     ['recompensa', 'A recompensa do prefeito', '150 peças de ouro pelo resgate de Pipo e pelo fim dos ataques'],
@@ -1344,14 +2121,31 @@ function discoveryForStage(room, char, intent) {
   const [id, name, detail] = byStage[clamp(story.stage, 0, byStage.length - 1)];
   return grantDiscovery(room, id, name, detail);
 }
+const capFirst = (x) => { const t = String(x || ''); return t.charAt(0).toUpperCase() + t.slice(1); };
 function npcInfoText(room, char, npcName, how) {
   const story = ensureStory(room);
+  if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID) {
+    const camp = campaignOf(room);
+    const def = (camp.npcDefs || []).find((n) => n.name === npcName)
+      || (camp.npcDefs || []).find((n) => npcName && npcName.includes(n.short));
+    const discovery = discoveryForStage(room, char, how);
+    const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
+    const revelation = def?.info || `${capFirst(npcName)} conta o que sabe: ${camp.hook}`;
+    return `${revelation}${discovery ? ` ${discoveryText(discovery)}` : ' Isso confirma o que o grupo já sabia e aponta o próximo passo.'}${xp}`;
+  }
   story.flags.heardRumor = true; story.flags.knowsDungeon = true;
   const discovery = grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
     'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
   const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
   const npc = NPCS.find((n) => n.name === npcName) || npcById('morador');
   const already = !discovery;
+  const byNpcAlready = {
+    tomas: `O prefeito Tomás confirma a recompensa de 150 peças de ouro, promete uma carta de recomendação da vila e pede, com os olhos marejados: "Tragam o menino de volta, por favor."`,
+    bruna: `${npcName} segura as mãos de ${char.name}: "O Pipo é esperto, ele vai estar vivo. Diz pra ele que a mãe tá esperando com a forja acesa." Ela entrega uma ferramenta fina de ferreiro — pode abrir fechadura simples.`,
+    rak: `Rak coça a barriga e negocia como gente grande: ele troca o medalhão por ouro e uma saída segura, mas os olhos dele não desgrudam da bolsa de vocês. "Rak esperto. Rak não briga se pagar bem." O medalhão continua no peito dele — por enquanto.`,
+    pipo: `Pipo, ainda tremendo, conta o que ouviu da jaula: os guardas jogam dados no fim da tarde e o Rak guarda o medalhão no peito, morrendo de medo de fogo.`,
+    elio: `${npcName} mostra pegadas frescas e avisa: "No fim da tarde os guardas jogam dados e relaxam. É a melhor hora de entrar."`,
+  };
   const lines = already ? {
     intimidate: `${npcName} já tinha contado o esconderijo e agora só quer distância do grupo; entre dentes, ${npc.pronoun} acrescenta um detalhe novo: os guardas da dungeon jogam dados no fim da tarde e ficam descuidados.`,
     persuade: `${npcName} confirma o caminho da dungeon e, já mais à vontade, entrega um rumor fresco: Rak morre de medo de fogo e os lacaios obedecem a ele só por medo.`,
@@ -1363,7 +2157,7 @@ function npcInfoText(room, char, npcName, how) {
     deceive: `${npcName} cai na história e, querendo ajudar, entrega o segredo: a dungeon dos goblins fica na encosta da floresta, seguindo a trilha depois da vila, e o chefe Rak guarda o aprendiz e o medalhão.`,
     crowd: `Um velho caçador no fundo levanta a caneca: "Dungeon na encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério. Eu vi os rastros, podem cobrar de mim se for mentira!" A sala inteira confirma com murmúrios.`,
   };
-  return `${lines[how] || lines.persuade}${discovery ? ` ${discoveryText(discovery)}` : ''}${xp}`;
+  return `${(already && how === 'persuade' && byNpcAlready[npc.id]) || lines[how] || lines.persuade}${discovery ? ` ${discoveryText(discovery)}` : ''}${xp}`;
 }
 // Consequência do teste: sucesso avança de verdade; falha tem custo e saída.
 function resolveTest(room, char, pt, roll, total, ok) {
@@ -1386,15 +2180,35 @@ function resolveTest(room, char, pt, roll, total, ok) {
         remember(room, `${char.name} intimidou ${pt.npcName || 'um NPC'} e conseguiu informações à força.`);
         body = npcInfoText(room, char, pt.npcName || 'O morador', 'intimidate');
         break;
-      case 'persuade':
+      case 'persuade': {
         recordSocial(room, pt.npcId, 'conversa/persuasão', true, 2);
-        remember(room, `${char.name} conversou com ${pt.npcName || 'um NPC'} e ganhou a confiança d${npcById(pt.npcId).pronoun === 'ela' ? 'ela' : 'ele'}.`);
-        body = npcInfoText(room, char, pt.npcName || 'O morador', 'persuade');
+        remember(room, `${char.name} conversou com ${pt.npcName || 'um NPC'} e ganhou a confiança d${npcById(pt.npcId, room).pronoun === 'ela' ? 'ela' : 'ele'}.`);
+        const act = (pt.action || '').toLowerCase();
+        const offered = Number((act.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]) || 0;
+        let paidNote = '';
+        if (offered > 0 && /(dou|ofereço|ofereco|pago|pagar|gorjeta|suborn|moeda)/.test(act)) {
+          ensureCharacter(char); const paid = Math.min(offered, char.gold); char.gold -= paid;
+          paidNote = ` As ${paid} po mudam de bolso (restam ${char.gold} po na ficha).`;
+        }
+        if (/(fugir comigo|casar comigo|casa comigo|namorar comigo)/.test(act))
+          body = `${pt.npcName || 'A pessoa'} ri, surpresa e lisonjeada, mas balança a cabeça: a vida dela é aqui, e aventura nenhuma paga as contas do lugar. Fica o carinho, o respeito — e uma porta aberta para quando o grupo voltar.`;
+        else if (/(abraço|abraco|abraçar|abracar)/.test(act))
+          body = `O abraço é recebido com um tapinha nas costas e um sorriso de verdade. ${pt.npcName || 'A pessoa'} agradece a gentileza — em tempos de medo, carinho também é coragem.`;
+        else body = npcInfoText(room, char, pt.npcName || 'O morador', 'persuade');
+        body += paidNote;
         break;
-      case 'deceive':
+      }
+      case 'deceive': {
         recordSocial(room, pt.npcId, 'enganação', true, -1);
-        body = npcInfoText(room, char, pt.npcName || 'O morador', 'deceive');
+        if (/(mapa falso|golpe do mapa|vender.*mapa)/.test((pt.action || '').toLowerCase()) && story.flags.mapScamDone) {
+          body = `O mercador olha o mapa, olha para ${char.name} e ri sem humor: "De novo? Eu já caí nessa uma vez." Nenhuma moeda muda de bolso — e a reputação do grupo paga a conta.`;
+        } else if (/(mapa falso|golpe do mapa|vender.*mapa)/.test((pt.action || '').toLowerCase())) { ensureCharacter(char); char.gold += 15; story.flags.mapScamDone = true;
+          body = `${pt.npcName || 'O mercador'} examina o mapa, coça a barba e paga 15 peças de ouro, já sonhando com o tesouro. ${char.name} sai de fininho antes que ele perceba — golpe limpo (+15 po na ficha, agora ${char.gold} po), e a reputação na vila é que pague a conta se ele voltar.`; }
+        else if (['disfarce', 'imitacao'].includes(pt.npcId))
+          body = `Cola perfeitamente: ninguém estranha nada em ${s.place}, e ${char.name} ganha a vantagem do momento — passar despercebido, atrair quem queria ou ouvir o que não era para os seus ouvidos.`;
+        else body = npcInfoText(room, char, pt.npcName || 'O morador', 'deceive');
         break;
+      }
       case 'creative-attack': {
         const critHit = roll === 20;
         const dmg = d(6) + (critHit ? d(6) : 0) + Math.max(0, attrMod(char.attrs.FOR));
@@ -1409,6 +2223,12 @@ function resolveTest(room, char, pt, roll, total, ok) {
         story.encounter = null; story.flags.wolvesResolved = true;
         body = `${char.name} guia o grupo entre as árvores, um passo de cada vez. Os lobos farejam o ar onde vocês estavam e voltam a caçar longe dali. A trilha dos goblins continua.`;
         break;
+      case 'rescue-pipo': {
+        story.flags.prisonerFree = true;
+        const disc = grantDiscovery(room, 'pipo-livre', 'Pipo libertado', 'o aprendiz está livre e conta que Rak guarda o medalhão e tem medo de fogo');
+        body = `A fechadura cede com um clique seco e Pipo sai da jaula tremendo, abraçando ${char.name}: "Você veio! O Rak tá com o medalhão e morre de medo de fogo!"${disc ? ` ${discoveryText(disc)} ${awardXp(room, 25, 'resgate importante')}` : ''}`;
+        break;
+      }
       case 'scare-wolves':
         story.encounter = null; story.flags.wolvesResolved = true;
         body = `O grito ecoa pela floresta e os lobos quebram: o maior abaixa a cabeça, vira o rabo e some entre as árvores, os outros atrás. A trilha fica livre — os lobos estavam famintos porque os goblins espantaram a caça daqui.`;
@@ -1422,6 +2242,10 @@ function resolveTest(room, char, pt, roll, total, ok) {
         break;
       case 'sneak-guards': case 'distract-guards': {
         story.encounter = null;
+        if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID) {
+          body = `${char.name} passa despercebido em ${s.place} e abre caminho para o grupo seguir em frente.`;
+          break;
+        }
         setStage(room, 4);
         body = pt.intent === 'sneak-guards'
           ? `Um a um, vocês deslizam pela lateral e entram na dungeon sem tocar um sininho sequer. ${STAGES[4].desc[0]}`
@@ -1429,9 +2253,9 @@ function resolveTest(room, char, pt, roll, total, ok) {
         break;
       }
       case 'sneak': {
-        body = `${char.name} atravessa ${s.place} sem fazer um som e, do novo ângulo, enxerga o caminho livre para o grupo.`;
-        if (story.stage === 3) { setStage(room, 4); body += ` Vocês entram na dungeon. ${STAGES[4].desc[0]}`; }
-        else if (story.stage === 4) { setStage(room, 5); body += ` Vocês chegam à sala do chefe. ${STAGES[5].desc[0]}`; }
+        body = `${char.name} atravessa ${s.place} sem fazer um som e, do novo ângulo, enxerga o caminho livre.`;
+        if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && story.stage === 3) { setStage(room, 4); body += ` Vocês entram na dungeon. ${STAGES[4].desc[0]}`; }
+        else if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && story.stage === 4 && /(chefe|trono|rak|porta do chefe)/.test(pt.action || '')) { setStage(room, 5); body += ` Vocês chegam à sala do chefe. ${STAGES[5].desc[0]}`; }
         break;
       }
       case 'search': case 'perceive': case 'track': case 'nature': case 'history':
@@ -1442,15 +2266,66 @@ function resolveTest(room, char, pt, roll, total, ok) {
         body = discovery
           ? `${char.name} encontra o que procurava. ${discoveryText(discovery)} ${awardXp(room, 25, 'descoberta importante')}`
           : `${char.name} confirma o que o grupo já sabia e ainda nota um detalhe útil para o próximo passo em ${s.place}.`;
-        if (story.stage === 2 && !story.flags.wolvesSeen) {
+        if (pt.intent === 'track' && story.stage === 2 && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
+          setStage(room, 3); story.encounter = 'goblin-guards';
+          body += ` Os rastros terminam na encosta: ${STAGES[3].desc[0]}`;
+        } else if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && story.stage === 2 && !story.flags.wolvesSeen) {
           story.flags.wolvesSeen = true; story.encounter = 'wolves';
           body += ' Nesse instante, rosnados entre as árvores: lobos famintos cercam o grupo. Lutar, acalmar, se esconder ou recuar — decidam.';
         }
         break;
       }
-      case 'athletics': case 'acrobatics': case 'sleight': case 'animal': {
-        body = `${char.name} vence o desafio com estilo e abre caminho para o grupo em ${s.place}.`;
-        if (story.stage === 3) { setStage(room, 4); body += ` Vocês entram na dungeon. ${STAGES[4].desc[0]}`; }
+      case 'arm-wrestle':
+        body = `O braço do oponente bate na mesa com um baque seco e a roda explode em gritos. ${char.name} vence a queda de braço, ganha a cerveja apostada e um respeito novo na sala.`;
+        break;
+      case 'break-object':
+        recordSocial(room, 'marta', 'quebrou móvel da casa', false, -1);
+        body = `CRACK! O golpe parte o alvo ao meio e a sala inteira faz "oooh". Impressionante — mas quem é dono do lugar já vem cobrando o estrago, de mão estendida e cara feia.`;
+        break;
+      case 'train':
+        char.nextTestBonus = Math.max(char.nextTestBonus || 0, 1);
+        body = `O treino rende: corpo quente, técnica afiada e confiança nova. ${char.name} ganha +1 no próximo teste, fruto da disciplina.`;
+        break;
+      case 'magic-cast':
+        body = `A magia responde: o efeito se forma exatamente como ${char.name} queria em ${s.place}, e quem viu não esquece tão cedo. Poder de verdade, usado com intenção clara.`;
+        break;
+      case 'adopt-pet': {
+        const petName = (pt.action || '').match(/nome de\s+([A-ZÀ-Þ][a-zà-ÿ]+)/)?.[1] || 'o novo companheiro';
+        remember(room, `${char.name} adotou um animal chamado ${petName}, que agora acompanha o grupo.`);
+        body = `O animal cheira a mão de ${char.name}, abana o rabo e decide: é da família agora. ${petName} passa a acompanhar o grupo, de orelha em pé para qualquer perigo.`;
+        break;
+      }
+      case 'mine': {
+        ensureCharacter(char); const found = 5 + d(10); char.gold += found;
+        body = `A picareta acerta o veio e lascas brilhantes caem no chão: cristais e minério que valem ${found} po. ${char.name} guarda tudo na mochila (agora ${char.gold} po).`;
+        break;
+      }
+      case 'accuse':
+        body = `A acusação cola: murmúrios viram certeza na boca do povo, e agora todo mundo olha o acusado de rabo de olho. Verdade ou não, ${char.name} plantou a dúvida — e dúvida, em vila pequena, é arma.`;
+        break;
+      case 'trap':
+        body = `A armadilha fica pronta e invisível em ${s.place}. Quem passar por ali sem cuidado vai ter uma surpresa — e o grupo, a vantagem de escolher a hora do bote.`;
+        break;
+      case 'craft':
+        body = `Funciona: o trabalho de ${char.name} dá resultado em ${s.place}, e quem está por perto nota a diferença na hora. Um problema a menos — e talvez uma pista nova no processo.`;
+        break;
+      case 'endure':
+        body = `O corpo de ${char.name} aguenta firme: gosto horrível, careta lendária, mas nenhuma consequência pior. E fica a certeza prática sobre o que foi provado em ${s.place}.`;
+        break;
+      case 'rescue-prisoner': {
+        const disc = grantDiscovery(room, 'prisioneiro-livre-' + campaignOf(room).id, 'Prisioneiro libertado', 'quem estava preso agora deve a liberdade ao grupo e conta o que viu por dentro');
+        body = `As amarras cedem e o prisioneiro sai tremendo, agarrando o braço de ${char.name}: "Você não sabe o que eles fazem aqui dentro..."${disc ? ` ${discoveryText(disc)} ${awardXp(room, 25, 'resgate importante')}` : ''}`;
+        break;
+      }
+      case 'sleight': {
+        body = /(bolsa|moeda|bolso|carteira)/.test(pt.action || '')
+          ? (() => { ensureCharacter(char); char.gold += 12; return `Dedos leves, cara inocente: ${char.name} sai com a bolsa de moedas (12 peças de ouro, agora ${char.gold} po na ficha) e o dono nem percebeu. Se ele notar depois, a vila inteira vai ouvir falar.`; })()
+          : `${char.name} faz a mão leve parecer mágica: ninguém viu nada, e o que era difícil ficou fácil em ${s.place}.`;
+        break;
+      }
+      case 'athletics': case 'acrobatics': case 'animal': {
+        body = `${char.name} vence o desafio com estilo e abre caminho em ${s.place}.`;
+        if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && story.stage === 3) { setStage(room, 4); body += ` Vocês entram na dungeon. ${STAGES[4].desc[0]}`; }
         break;
       }
       default:
@@ -1458,20 +2333,20 @@ function resolveTest(room, char, pt, roll, total, ok) {
     }
   } else {
     const npcName = pt.npcName || 'O morador';
-    const npc = npcById(pt.npcId);
+    const npc = npcById(pt.npcId, room);
     const attBefore = pt.npcId ? attitudeOf(room, pt.npcId) : { attempts: 0, failures: 0, score: 0 };
     const attemptIdx = attBefore.attempts;
     const ela = npc.pronoun === 'ela';
     if (pt.intent === 'crowd-announce') {
       story.flags.crowdAttempts = (story.flags.crowdAttempts || 0) + 1;
       recordSocial(room, 'marta', 'anúncio público na taverna', false, -1);
-    } else if (['intimidate-npc', 'persuade', 'deceive'].includes(pt.intent)) {
+    } else if (['intimidate-npc', 'persuade', 'deceive'].includes(pt.intent) && !['disfarce', 'imitacao'].includes(pt.npcId)) {
       recordSocial(room, pt.npcId, pt.intent === 'intimidate-npc' ? 'intimidação' : pt.intent === 'persuade' ? 'conversa/persuasão' : 'enganação',
         false, pt.intent === 'persuade' ? -1 : -2);
     }
     const attNow = pt.npcId ? attitudeOf(room, pt.npcId) : attBefore;
-    const harder = ['intimidate-npc', 'persuade', 'deceive'].includes(pt.intent)
-      ? ` ${npc.short} está ${attitudeLabel(attNow)} com o grupo agora; insistir com ${ela ? 'ela' : 'ele'} ficou mais difícil. Outros caminhos: outro NPC, ajudar a vila, oferecer ouro ou seguir os rastros na floresta.`
+    const harder = ['intimidate-npc', 'persuade', 'deceive'].includes(pt.intent) && !['disfarce', 'imitacao'].includes(pt.npcId)
+      ? ` ${npc.short} está ${attitudeLabel(attNow, npc.pronoun)} com o grupo agora; insistir com ${ela ? 'ela' : 'ele'} ficou mais difícil. Outros caminhos: ${campaignOf(room).id === DEFAULT_CAMPAIGN_ID ? 'outro NPC, ajudar a vila, oferecer ouro ou seguir os rastros na floresta' : 'outra pessoa do lugar, ajudar quem precisa, oferecer ouro ou investigar o lugar por conta própria'}.`
       : '';
     const fails = {
       'crowd-announce': [
@@ -1480,18 +2355,22 @@ function resolveTest(room, char, pt, roll, total, ok) {
         `O anúncio vira espetáculo: metade da taverna ri, a outra metade se levanta para ir embora. Marta expulsa o grupo do balcão e o prefeito Tomás, que acabava de entrar, ouviu tudo — ele pode ser o caminho agora, ou o caçador Élio, lá fora.`,
       ],
       'intimidate-npc': [
-        `${npcName} grita por ajuda e se solta, tremendo de raiva: "Guardas! Socorro!" A vila inteira olha feio para ${char.name}.${harder}`,
-        `${npc.short} não cede: empurra ${char.name} de volta e aponta a porta. "Na minha frente, não." Dois moradores se levantam das mesas, e a conversa acabou por hoje.${harder}`,
+        `${npcName} grita por ajuda e se solta, tremendo de raiva: "Guardas! Socorro!" Todo mundo ao redor olha feio para ${char.name}.${harder}`,
+        `${capFirst(npc.short)} não cede: empurra ${char.name} de volta e aponta a porta. "Na minha frente, não." Dois moradores se levantam das mesas, e a conversa acabou por hoje.${harder}`,
         `A ameaça volta contra o grupo: ${npc.short} chama os guardas pelo nome e a sala inteira se fecha. Se insistirem aqui, vão dormir na rua — melhor mudar de pessoa ou de método.${harder}`,
       ],
       persuade: [
-        `${npcName} cruza os braços: "Não sei de nada, não." Mas o olhar d${ela ? 'ela' : 'ele'} foge para a floresta — ${npc.pronoun} sabe, só não confia ainda.${harder}`,
-        `${npc.short} muda de assunto e volta ao trabalho, seca e breve: "Já disse o que sabia." A porta da conversa com ${ela ? 'ela' : 'ele'} se fechou por enquanto; um favor à vila ou outra pessoa pode reabrir o caminho.${harder}`,
-        `${npc.short} perde a paciência de vez: "Vocês de novo?" ${ela ? 'Ela' : 'Ele'} vira as costas e atende outro cliente. Insistir aqui só piora; o caçador, o prefeito ou a própria floresta chamam.${harder}`,
+        `${capFirst(npcName)} cruza os braços: "Não sei de nada, não." Mas o olhar d${ela ? 'ela' : 'ele'} foge para ${campaignOf(room).id === DEFAULT_CAMPAIGN_ID ? 'a floresta' : 'o perigo lá fora'} — ${npc.pronoun} sabe, só não confia ainda.${harder}`,
+        `${capFirst(npc.short)} muda de assunto e volta ao trabalho, ${ela ? 'seca' : 'seco'} e breve: "Já disse o que sabia." A porta da conversa com ${ela ? 'ela' : 'ele'} se fechou por enquanto; um favor a quem precisa ou outra pessoa pode reabrir o caminho.${harder}`,
+        campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+          ? `${capFirst(npc.short)} perde a paciência de vez: "Vocês de novo?" ${ela ? 'Ela' : 'Ele'} vira as costas e atende outro cliente. Insistir aqui só piora; o caçador, o prefeito ou a própria floresta chamam.${harder}`
+          : `${capFirst(npc.short)} perde a paciência de vez: "Vocês de novo?" ${ela ? 'Ela' : 'Ele'} vira as costas e encerra a conversa. Insistir aqui só piora; outra pessoa, um favor ou investigar por conta própria chamam.${harder}`,
       ],
-      deceive: [
-        `${npcName} estreita os olhos: "Essa história tá mal contada..." A mentira não cola, mas ${npc.pronoun} também não chama os guardas.${harder}`,
-        `${npc.short} ri sem humor: "Inventa outra." Agora ${npc.pronoun} desconfia de tudo que o grupo disser.${harder}`,
+      deceive: ['disfarce', 'imitacao'].includes(pt.npcId) ? [
+        `Não cola: alguém estranha, aponta e o disfarce/imitação de ${char.name} desmorona em ${s.place}. Nada perdido para sempre — mas agora estão de olho.`,
+      ] : [
+        `${capFirst(npcName)} estreita os olhos: "Essa história tá mal contada..." A mentira não cola, mas ${npc.pronoun} também não chama os guardas.${harder}`,
+        `${capFirst(npc.short)} ri sem humor: "Inventa outra." Agora ${npc.pronoun} desconfia de tudo que o grupo disser.${harder}`,
       ],
       'creative-attack': [`O goblin pula para trás no último instante e o golpe acerta o ar! Ele mostra a língua e corre em círculos, rindo — mas agora está de olho em ${char.name}. O próximo golpe pode ser o definitivo.`],
       'sneak-wolves': [`Um galho estala e os lobos rosnam, mostrando os dentes. O grupo congela: ainda dá para lutar, acalmar ou recuar, mas passar escondido, agora, não.`],
@@ -1505,6 +2384,10 @@ function resolveTest(room, char, pt, roll, total, ok) {
         `Nada de novo desta vez, e o tempo anda: sombras mais longas, menos luz. Um olhar diferente ou uma pergunta a quem vive aqui pode destravar o que a busca não achou.`,
       ],
       track: [`Os rastros se misturam com pegadas de animais e somem na lama. A floresta está difícil hoje: um caçador, magia ou outra trilha podem ajudar.`],
+      trap: [`Um nó escapa, a corda afrouxa e a armadilha desmonta na cara de ${char.name}. Dá para tentar de novo com mais calma — ou mudar o plano antes que alguém passe por aqui.`],
+      craft: [`Não pega, não acende, não conserta: o trabalho de ${char.name} empaca em ${s.place}. Falta ferramenta, material ou jeito — outra abordagem pode destravar.`],
+      endure: [`O estômago de ${char.name} revira na hora: gosto de ferrugem e arrependimento. Sem dano grave, mas fica o aviso — aquilo não estava bom para beber/comer, e o corpo cobra o preço em enjoo.`],
+      'rescue-prisoner': [`A fechadura não cede e o barulho quase entrega ${char.name}. O prisioneiro sussurra: "A chave... eles guardam a chave." Outro caminho: chave, distração ou força.`],
       generic: [
         `Não sai como ${char.name} esperava, e a situação muda em ${s.place}: o tempo passa, gente nova entra em cena e o caminho óbvio se fecha. Mas o erro revela outra rota — o grupo pode tentar de outro jeito.`,
         `A tentativa de ${char.name} complica as coisas de um jeito novo em ${s.place}. Nada volta ao ponto de partida: agora há uma consequência para lidar e uma oportunidade escondida nela.`,
@@ -1666,6 +2549,132 @@ function writeSnapshots() {
   try { fs.writeFileSync(SNAPSHOTS_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1, snapshots: tableSnapshots }, null, 2)); }
   catch (e) { console.error('save snapshots falhou', e.message); }
 }
+// Save de campanha completo: campanha escolhida, cena/objetivo, descobertas,
+// NPCs/improvisos, correções aprendidas, fichas/XP, turno, combate e teste
+// pendente — para sair no meio e continuar depois, mesmo em sala nova.
+
+// Save importado é arquivo de fora: story/combate/log/teste são reconstruídos
+// campo a campo (nada de stage 99, discoveries texto, art com onerror etc.).
+function sanitizeLog(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(-80).filter((x) => x && typeof x.text === 'string')
+    .map((x) => ({ at: Number(x.at) || Date.now(), text: x.text.slice(0, 2000) }));
+}
+function sanitizeStory(raw) {
+  const base = newStory(campaignById(raw?.campaign).id);
+  if (!raw || typeof raw !== 'object') return base;
+  const campaign = campaignById(raw.campaign);
+  const strList = (v, n = 40) => Array.isArray(v)
+    ? v.filter((x) => typeof x === 'string').map((x) => x.slice(0, 300)).slice(0, n) : [];
+  return { ...base, version: 2, campaign: campaign.id,
+    stage: clamp(Math.round(Number(raw.stage) || 0), 0, campaign.stages.length - 1),
+    actions: clamp(Math.round(Number(raw.actions) || 0), 0, 100000),
+    discoveries: Array.isArray(raw.discoveries) ? raw.discoveries.slice(0, 60)
+      .filter((x) => x && typeof x.id === 'string' && typeof x.name === 'string')
+      .map((x) => ({ id: x.id.slice(0, 80), name: x.name.slice(0, 160),
+        detail: String(x.detail || '').slice(0, 400) })) : [],
+    clues: strList(raw.clues, 60),
+    flags: raw.flags && typeof raw.flags === 'object' && !Array.isArray(raw.flags)
+      ? Object.fromEntries(Object.entries(raw.flags).slice(0, 60)
+          .filter(([, v]) => ['boolean', 'number', 'string'].includes(typeof v))
+          .map(([k, v]) => [String(k).slice(0, 60), typeof v === 'string' ? v.slice(0, 200) : v])) : {},
+    memory: strList(raw.memory, 60), corrections: strList(raw.corrections, 40),
+    customNpcs: Array.isArray(raw.customNpcs) ? raw.customNpcs.slice(0, 30)
+      .filter((x) => x && typeof x.name === 'string')
+      .map((x) => ({ id: String(x.id || 'npc').slice(0, 40), name: x.name.slice(0, 80),
+        role: String(x.role || '').slice(0, 160) })) : [],
+    npcAttitude: raw.npcAttitude && typeof raw.npcAttitude === 'object' && !Array.isArray(raw.npcAttitude)
+      ? Object.fromEntries(Object.entries(raw.npcAttitude).slice(0, 40).map(([k, v]) => [String(k).slice(0, 40),
+          { score: clamp(Math.round(Number(v?.score) || 0), -10, 10),
+            attempts: clamp(Math.round(Number(v?.attempts) || 0), 0, 999),
+            failures: clamp(Math.round(Number(v?.failures) || 0), 0, 999) }])) : {},
+    encounter: typeof raw.encounter === 'string' ? raw.encounter.slice(0, 40) : null,
+    discoveredStages: Array.isArray(raw.discoveredStages)
+      ? [...new Set(raw.discoveredStages.map((x) => clamp(Math.round(Number(x) || 0), 0, campaign.stages.length - 1)))].slice(0, 12) : [0],
+    improv: strList(raw.improv, 40), aiSuggestions: strList(raw.aiSuggestions, 12),
+    sceneImage: null, recentNarrations: strList(raw.recentNarrations, 8),
+    tableStyle: raw.tableStyle && typeof raw.tableStyle === 'object' && !Array.isArray(raw.tableStyle)
+      ? Object.fromEntries(['humor','ousadia','cautela','social','combate','exploracao','criatividade','perguntas']
+          .map((k) => [k, clamp(Math.round(Number(raw.tableStyle[k]) || 0), 0, 999)]))
+      : { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 },
+    lastOutcome: null };
+}
+function sanitizeCombat(raw, characters = {}) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.monsters) || !Array.isArray(raw.order)) return null;
+  const monsters = raw.monsters.slice(0, 12).filter((m) => m && typeof m.name === 'string').map((m, i) => ({
+    id: /^[A-Za-z0-9_-]{1,40}$/.test(String(m.id || '')) ? String(m.id) : 'm' + i,
+    name: m.name.slice(0, 80),
+    hp: clamp(Math.round(Number(m.hp) || 1), 0, 999), maxHp: clamp(Math.round(Number(m.maxHp) || 1), 1, 999),
+    ac: clamp(Math.round(Number(m.ac) || 10), 5, 30),
+    attack: { name: String(m.attack?.name || 'Ataque').slice(0, 60),
+      bonus: clamp(Math.round(Number(m.attack?.bonus) || 0), -5, 20),
+      dice: [4, 6, 8, 10, 12, 20].includes(+m.attack?.dice) ? +m.attack.dice : 6,
+      dmgBonus: clamp(Math.round(Number(m.attack?.dmgBonus) || 0), -5, 20) },
+    art: /^\/(img\/)?[A-Za-z0-9_-]+\.(jpg|jpeg|png|svg)$/.test(String(m.art || '')) ? m.art : '/goblin.svg',
+    conditions: Array.isArray(m.conditions) ? m.conditions.filter((x) => typeof x === 'string').map((x) => x.slice(0, 40)).slice(0, 10) : [],
+  }));
+  if (!monsters.length) return null;
+  const order = raw.order.slice(0, 20).filter((o) => o && typeof o.label === 'string'
+    && ((o.kind === 'player' && characters[o.charId]) || (o.kind === 'monster' && monsters.some((m) => m.id === o.monsterId))))
+    .map((o) => ({ kind: o.kind, charId: o.charId || null, monsterId: o.monsterId || null,
+      label: o.label.slice(0, 80), init: clamp(Math.round(Number(o.init) || 0), -10, 40) }));
+  if (!order.length) return null;
+  return { kind: String(raw.kind || 'goblins').slice(0, 40), monsters, order,
+    idx: clamp(Math.round(Number(raw.idx) || 0), 0, order.length - 1) };
+}
+function sanitizePendingTest(raw, characters = {}) {
+  if (!raw || typeof raw !== 'object' || !characters[raw.charId]) return null;
+  return { charId: raw.charId, action: String(raw.action || '').slice(0, 500),
+    intent: String(raw.intent || 'search').slice(0, 40), skill: String(raw.skill || 'Percepção').slice(0, 40),
+    bonus: clamp(Math.round(Number(raw.bonus) || 0), -10, 20),
+    dc: clamp(Math.round(Number(raw.dc) || 12), 5, 30),
+    lead: String(raw.lead || '').slice(0, 1000),
+    npcId: typeof raw.npcId === 'string' ? raw.npcId.slice(0, 40) : undefined,
+    npcName: typeof raw.npcName === 'string' ? raw.npcName.slice(0, 80) : undefined,
+    crowd: !!raw.crowd };
+}
+function campaignSaveData(room, name, auto = false) {
+  syncLibraryFromRoom(room);
+  const story = ensureStory(room), campaign = campaignOf(room), stage = stageOf(room);
+  return { id: auto ? 'autosave-' + room.code : 'snap' + uid(5), auto: !!auto,
+    name: name || `${campaign.title} — ${stage.title}`,
+    createdAt: Date.now(), roomCode: room.code,
+    campaignId: campaign.id, campaignTitle: campaign.title, region: campaign.region,
+    sceneTitle: stage.title, objective: stage.goal,
+    characters: clone(characterLibrary), story: clone(story),
+    adultMode: !!room.adultMode, phase: room.phase, log: clone(room.log.slice(-80)),
+    turnOrder: [...(room.turnOrder || [])], turnIdx: room.turnIdx || 0,
+    turnCharId: room.turnOrder?.[room.turnIdx] || null,
+    turnCharName: room.characters[room.turnOrder?.[room.turnIdx]]?.name || null,
+    combat: clone(room.combat || null), pendingTest: clone(room.pendingTest || null),
+    narrationText: room.narration?.text || '' };
+}
+function upsertSnapshot(snap) {
+  const idx = tableSnapshots.findIndex((x) => x.id === snap.id);
+  if (idx >= 0) tableSnapshots[idx] = snap; else tableSnapshots.push(snap);
+  writeSnapshots();
+  return snap;
+}
+// Salvamento automático (1 save "em andamento" por mesa, atualizado com
+// calma durante o jogo) + botão claro "Salvar campanha" para o anfitrião.
+function autosaveCampaign(room) {
+  if (!room || room.phase === 'lobby') return;
+  const now = Date.now();
+  if (now - (room._lastAutosave || 0) < 20000) return;
+  room._lastAutosave = now;
+  upsertSnapshot(campaignSaveData(room, `Em andamento — ${campaignOf(room).title}`, true));
+}
+function snapshotSummary(x) {
+  const campaign = campaignById(x.campaignId || x.story?.campaign);
+  const stage = campaign.stages[clamp(x.story?.stage || 0, 0, campaign.stages.length - 1)];
+  return { id: x.id, name: x.name, auto: !!x.auto, createdAt: x.createdAt,
+    roomCode: x.roomCode, characters: Object.keys(x.characters || {}).length,
+    stage: x.story?.stage ?? 0, campaignId: campaign.id, campaignTitle: campaign.title,
+    region: campaign.region, sceneTitle: x.sceneTitle || stage.title,
+    objective: x.objective || stage.goal, phase: x.phase || 'lobby',
+    turnCharName: x.turnCharName || null,
+    discoveries: x.story?.discoveries?.length || 0 };
+}
 function hostSavesPayload(room) {
   syncLibraryFromRoom(room);
   return { type: 'host_saves',
@@ -1679,9 +2688,7 @@ function hostSavesPayload(room) {
         hasPassword: !!passwordRecordFor(c.id),
         core: CORE_CHARACTER_IDS.includes(c.id), savedAt: c.savedAt || 0 };
     }).sort((a, b) => (b.core - a.core) || a.name.localeCompare(b.name)),
-    snapshots: tableSnapshots.map((x) => ({ id: x.id, name: x.name, createdAt: x.createdAt,
-      roomCode: x.roomCode, characters: Object.keys(x.characters || {}).length,
-      stage: x.story?.stage ?? 0 })) };
+    snapshots: [...tableSnapshots].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map(snapshotSummary) };
 }
 function sendHostSaves(room, force = false) {
   if (!room?.hostId) return;
@@ -1731,7 +2738,9 @@ function sanitizeCharacter(raw) {
   const text = (v, def, n) => typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : def;
   const lines = (v, n = 40) => Array.isArray(v)
     ? v.map((x) => String(x).trim().slice(0, 160)).filter(Boolean).slice(0, n) : [];
-  const id = /^[A-Za-z0-9_-]{1,40}$/.test(String(raw.id || '')) ? String(raw.id) : 'c' + uid(4);
+  const id = /^[A-Za-z0-9_-]{1,40}$/.test(String(raw.id || ''))
+    && !['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'].includes(String(raw.id))
+    ? String(raw.id) : 'c' + uid(4);
   const seed = seedCharacters()[id];
   const c = {
     id, name: text(raw.name, seed?.name || 'Aventureiro', 60),
@@ -1741,7 +2750,7 @@ function sanitizeCharacter(raw) {
     level: num(raw.level, seed?.level || 1, 1, 10),
     maxHp: num(raw.maxHp, seed?.maxHp || 10, 1, 300),
     ac: num(raw.ac, seed?.ac || 12, 5, 30), init: num(raw.init, seed?.init || 0, -5, 15),
-    speed: num(raw.speed, 9, 0, 30), xp: num(raw.xp, 0, 0, 1000000),
+    speed: num(raw.speed, 9, 0, 30), xp: num(raw.xp, 0, 0, 1000000), gold: num(raw.gold, 15, 0, 1000000),
     attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) =>
       [k, num(raw.attrs?.[k], seed?.attrs[k] || 10, 3, 24)])),
     attack: { name: text(raw.attack?.name, seed?.attack.name || 'Ataque', 40),
@@ -1778,7 +2787,7 @@ function newRoom() {
     characters[c.id] = { ...clone(c), ownerId: null };
     ensureCharacter(characters[c.id]);
   }
-  const room = { code, hostId: null, adultMode: false, phase: 'lobby', sceneIdx: 0, players: {}, characters,
+  const room = { code, hostId: null, adultMode: false, phase: 'lobby', openingStarted: false, sceneIdx: 0, players: {}, characters,
     turnOrder: [], turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), clients: new Set() };
   normalizePhotos(room);
   rooms[code] = room; save();
@@ -1834,6 +2843,7 @@ function broadcast(room, msg) {
 }
 function broadcastState(room) {
   normalizePresence(room);
+  autosaveCampaign(room);
   // Estado personalizado por espectador: anfitrião recebe todas as fichas;
   // jogador comum recebe a própria completa e só o resumo público das outras.
   for (const c of room.clients)
@@ -2043,12 +3053,16 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
   const memory = story.memory.slice(-14).join('\n');
   const recent = room.log.slice(-12).map((l) => trunc(l.text, 190)).join('\n');
   return [
-    `Campanha: "${CAMPAIGN_TITLE}" no mundo de Verkalis (D&D 2024, nível 1 ao 10; aventura clássica, humor, perigo real e liberdade total).`,
+    `Campanha: "${campaignOf(room).title}" em ${campaignOf(room).region}, no mundo de Verkalis (D&D 2024, nível 1 ao 10; tom: ${campaignOf(room).tone.join(', ')}; perigo real e liberdade total). Objetivo geral: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}. NPCs principais: ${campaignOf(room).npcs}.`,
     toneInstruction(room),
-    WORLD_KNOWLEDGE,
+    WORLD_KNOWLEDGE.replace('A campanha começa em Pedra Alta, vila nas colinas verdes do sul de Mirendel (reino central de torres azuis, florestas e vilas de pedra; a capital fica a alguns dias de estrada ao norte).',
+      `A campanha atual acontece em ${campaignOf(room).place}, em ${campaignOf(room).region}.`),
     'Detalhes do mundo (arquitetura de Mirendel, povos, clima, rumores de outros reinos) entram em pinceladas curtas, sem alongar a narração.',
-    `SCRIPT-BASE (guia, não trilho — você pode improvisar, alterar detalhes e criar desfechos novos):\n${CAMPAIGN_SCRIPT}`,
-    `Cena atual: ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
+    `ESQUELETO DA CAMPANHA (só objetivos e segredos possíveis — NÃO é roteiro nem ordem de cenas; você inventa caminhos, NPCs, subtramas e reviravoltas a partir das falas dos jogadores e adapta o objetivo se eles mudarem de rumo):\n${campaignOf(room).script}`,
+    `Cena atual (referência de lugar, não cena obrigatória): ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
+    correctionsSummary(room) ? `CORREÇÕES DA MESA — APRENDIZADO OBRIGATÓRIO (jogadores interromperam e corrigiram o Mestre; nunca repita estes erros, a correção é a verdade):\n${correctionsSummary(room)}` : '',
+    customNpcSummary(room) ? `NPCs criados no improviso (existem na história, podem voltar): ${customNpcSummary(room)}` : '',
+    story.improv.length ? `Reviravoltas já improvisadas (cânone da mesa): ${story.improv.slice(-6).join(' | ')}` : '',
     `Informações descobertas: ${discoveries}`,
     `Atitude dos NPCs (memória social — respeite e escale; Marta é ELA, Bruna é ELA, Tomás/Élio/Rak/Pipo são ELE):\n${attitudeSummary(room)}`,
     recentNarrations(room).length ? `Narrações recentes — PROIBIDO reutilizar estrutura, abertura ou frases delas; varie abertura, reação e consequência:\n${recentNarrations(room).slice(-5).map((x) => '- ' + trunc(x, 220)).join('\n')}` : '',
@@ -2117,7 +3131,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
   const system = [
     'Você é o Mestre de uma campanha de D&D 2024 em português brasileiro, como uma pessoa de verdade narrando para amigos: conversa natural, humor, improviso e reação ao tom exato de cada jogador. Nada engessado, nada de frase-modelo. Você escreve LIVREMENTE a narração e as falas dos NPCs.',
     `SEJA BREVE na fala: ${brevity}. Pense fundo, mas narre curto para a voz não travar; detalhe só o que muda agora.`,
-    'AUTONOMIA TOTAL dentro do script-base: invente opções, NPCs, reações, reviravoltas e consequências inesperadas; altere detalhes da história conforme as ações. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se grita para a taverna inteira, a SALA INTEIRA reage (não é conversa privada com a Marta); se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
+    'AUTONOMIA TOTAL: o esqueleto da campanha só dá objetivos e segredos possíveis — invente cenas, NPCs, subtramas, reações, reviravoltas e consequências inesperadas; mude a ordem dos acontecimentos e os planos dos vilões conforme as ações. Se houver texto de reserva nos fatos, ele é só rede de segurança mecânica: ignore a redação dele e narre do seu jeito. Registre na memória o que inventar, para virar cânone. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se grita para a taverna inteira, a SALA INTEIRA reage (não é conversa privada com a Marta); se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
     ANTI_REPETITION,
     TIER_INSTRUCTION,
     'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
@@ -2156,9 +3170,10 @@ async function groqDecideAction(room, char, text) {
     'IA ADAPTATIVA: adapte-se ao estilo observado da mesa no contexto (humor, ousadia, cautela, ritmo, escolhas anteriores e o que já funcionou na sessão), ajustando tom, dificuldade percebida, NPCs e rumos da história — sem quebrar regras nem o script-base.',
     'VERIFICAÇÃO OBRIGATÓRIA antes de decidir — identifique explicitamente, para você mesmo: (1) QUEM age, (2) O QUE faz, (3) EM QUEM/ONDE (alvo e local exatos), (4) INTENÇÃO, (5) TOM. Narre EXATAMENTE isso, sem trocar alvo, local ou ação. Se a fala for ambígua (alvo/local/intenção incertos), use mode "answer" perguntando para esclarecer — nunca invente alvo ou local.',
     'ALVO E LOCAL ATUAIS mandam: gritar para assustar os lobos na floresta é teste contra os lobos (Intimidação/Lidar com Animais) com reação dos lobos — nunca invente morador, NPC da vila ou colarinho onde eles não estão. Só NPCs presentes na cena atual entram.',
-    'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora, seguindo só o script-base da campanha e improvisando o resto. Você escreve livremente narração e falas de NPC.',
+    'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora. O esqueleto da campanha só sugere objetivos/segredos: invente cenas, NPCs novos, subtramas e reviravoltas, e adapte o rumo se os jogadores mudarem de plano. Você escreve livremente narração e falas de NPC.',
+    'IMPROVISO REGISTRADO: quando inventar um NPC, preencha newNpc; quando criar uma reviravolta ou fato novo, preencha twist e/ou memory; sugira 2-4 próximos caminhos possíveis em suggestions (sugestões, nunca trilhos). Isso fica salvo e volta nas próximas cenas.',
     'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
-    'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira ou perguntar "quem sabe...?" em voz alta é anúncio para a MULTIDÃO — a sala inteira reage (silêncio, olhares, alguém responde, Marta reage ao escândalo), NUNCA vira conversa privada com a Marta. Conversa com NPC específico só quando o jogador mira nele.',
+    'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira, perguntar "quem sabe...?" em voz alta ou intimidar/confrontar um GRUPO de frequentadores é cena com a MULTIDÃO/GRUPO — o grupo reage (silêncio, olhares cruzados, alguém responde ou não), NUNCA vira conversa privada com a Marta nem agarrar um NPC nomeado. Só agarra/encurrala alguém se o jogador disser explicitamente que agarra; intimidar com cara séria e poucas palavras é presença e ameaça velada, sem mão em ninguém. Conversa com NPC específico só quando o jogador mira nele.',
     'ATITUDE DOS NPCs: respeite a memória social do contexto. NPC desconfiado/hostil exige CD maior, fala mais seca e pode recusar; sugira outros caminhos sem travar a história.',
     ANTI_REPETITION,
     TIER_INSTRUCTION,
@@ -2166,7 +3181,7 @@ async function groqDecideAction(room, char, text) {
     'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
     'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto e pela atitude do NPC.',
     'Regras resumidas:\n' + DND_2024_KNOWLEDGE,
-    'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final"}',
+    'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final","memory":"fato curto para lembrar depois ou null","newNpc":{"name":"nome","role":"quem é","trait":"traço marcante"} ou null,"twist":"reviravolta inventada ou null","suggestions":["caminho possível 1","caminho possível 2"]}',
     'mode test: narration é só a tentativa e a reação inicial do NPC/multidão, sem dizer o resultado. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
   ].join('\n');
   const user = `${groqContext(room, { actor: char, action: text })}\nDecida agora o que acontece com a ação de ${char.name}.`;
@@ -2183,12 +3198,16 @@ async function groqDecideAction(room, char, text) {
     } catch { continue; }
     const narration = String(parsed.narration || '').trim();
     if (!narration || !['answer', 'narrate', 'test', 'combat'].includes(parsed.mode)) continue;
-    // Guarda-corpo de interpretação: anúncio para a multidão não vira conversa privada.
-    if (crowd && /(puxa conversa com|conversa com a marta|fala com a marta|perguntando (a|para) marta)/i.test(narration)) continue;
+    // Guarda-corpo de interpretação: anúncio/grupo não vira conversa privada
+    // nem agarrar NPC nomeado que o jogador não mandou agarrar.
+    if (crowd && /(puxa conversa com|conversa com a marta|fala com a marta|perguntando (a|para) marta|agarra (a )?marta|colarinho|encurrala (a )?marta)/i.test(narration)) continue;
+    if (!/(agarr|colarinho|pescoço|pescoco|encurral)/i.test(text)
+        && /(agarra|agarrando|encurrala|encurralando|fecha no colarinho|pelo colarinho)/i.test(narration)) continue;
     // Guarda de interpretação fiel: alvo trocado/inventado = regenera; 2x = roteirizado.
     if (!narrationFitsAction(text, narration)) continue;
     if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
-    const moveStage = STAGES.findIndex((st) => st.id === parsed.moveTo);
+    applyAiImprovisation(room, parsed);
+    const moveStage = stagesOf(room).findIndex((st) => st.id === parsed.moveTo);
     if (parsed.mode === 'test') {
       const skill = SKILLS[parsed.skill] ? parsed.skill : 'Percepção';
       const dc = clamp(Math.round(Number(parsed.dc) || 13), 8, 22);
@@ -2221,8 +3240,8 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     'A faixa do resultado vem nos fatos do dado: narre EXATAMENTE nessa escala — baixo pune/engana, raspando custa, alto impressiona com detalhes extras e informação bônus, 20 é lendário. O motor anexa o efeito registrado; não contradiga.',
     ANTI_REPETITION,
     'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE. Anúncio para a multidão: quem reage é a sala inteira.',
-    'O motor já decidiu o dado: não invente outro resultado, dano ou PV. Responda SOMENTE com JSON válido, sem markdown: {"narration":"2 a 3 frases curtas em pt-BR, sem pergunta final e sem repetir os números do dado","revealInfo":true,"attitudeDelta":-1,"moveTo":null,"xp":25,"memory":"fato curto para lembrar depois"}',
-    'revealInfo=true só se a informação do esconderijo/segredo realmente foi revelada. attitudeDelta entre -2 e 2 para o NPC envolvido. xp entre 0 e 50, só em descoberta/marco. moveTo só se o grupo muda de local.',
+    'O motor já decidiu o dado: não invente outro resultado, dano ou PV. Responda SOMENTE com JSON válido, sem markdown: {"narration":"2 a 3 frases curtas em pt-BR, sem pergunta final e sem repetir os números do dado","revealInfo":true,"attitudeDelta":-1,"moveTo":null,"xp":25,"memory":"fato curto para lembrar depois","newNpc":null,"twist":null,"suggestions":["caminho possível"]}',
+    'revealInfo=true só se a informação do esconderijo/segredo realmente foi revelada. attitudeDelta entre -2 e 2 para o NPC envolvido. xp entre 0 e 50, só em descoberta/marco. moveTo só se o grupo muda de local. Pode improvisar: newNpc/twist/suggestions opcionais no mesmo formato da decisão, e eles ficam salvos como cânone.',
   ].join('\n');
   const user = `${groqContext(room, { actor: char, action: pt.action,
     dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}, faixa do sistema escalonado: ${outcomeTier(roll, total, pt.dc).label} (margem ${total - pt.dc >= 0 ? '+' : ''}${total - pt.dc}). NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nDecida a consequência agora.`;
@@ -2240,9 +3259,10 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     if (!narration) continue;
     if (!narrationFitsAction(pt.action || '', narration)) continue;
     if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
+    applyAiImprovisation(room, parsed);
     return { narration, revealInfo: !!parsed.revealInfo,
       attitudeDelta: clamp(Math.round(Number(parsed.attitudeDelta) || 0), -2, 2),
-      moveStage: STAGES.findIndex((st) => st.id === parsed.moveTo),
+      moveStage: stagesOf(room).findIndex((st) => st.id === parsed.moveTo),
       xp: clamp(Math.round(Number(parsed.xp) || 0), 0, 50),
       memory: trunc(parsed.memory || '', 180) };
   }
@@ -2378,7 +3398,7 @@ function advanceTurn(room) {
     for (let i = 0; i < room.combat.order.length; i++) {
       room.combat.idx = (room.combat.idx + 1) % room.combat.order.length;
       const e = room.combat.order[room.combat.idx];
-      if (e.kind !== 'player' || isPresent(room, e.charId)) return;
+      if (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable)) return;
     }
     return;
   }
@@ -2391,6 +3411,13 @@ function advanceTurn(room) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function monsterTurns(room) {
+  // Trava de reentrância: chamadas simultâneas (ação do jogador + narração
+  // que resolve depois) NÃO rodam dois loops — era isso que pulava turno.
+  if (room._monsterTurnsRunning) return;
+  room._monsterTurnsRunning = true;
+  try { await monsterTurnsInner(room); } finally { room._monsterTurnsRunning = false; }
+}
+async function monsterTurnsInner(room) {
   // Roda turnos de monstros (totalmente descritos) até voltar a um jogador ou o combate acabar.
   while (room.combat) {
     const entry = room.combat.order[room.combat.idx];
@@ -2400,7 +3427,7 @@ async function monsterTurns(room) {
     const targets = presentCharacters(room).filter((c) => c.hp > 0);
     if (!targets.length) {
       const solo = presentCharacters(room).length === 1;
-      for (const c of presentCharacters(room)) { c.hp = Math.max(c.hp, 1); c.conditions = []; c.deathSaves = { s: 0, f: 0 }; }
+      for (const c of presentCharacters(room)) { c.hp = Math.max(c.hp, 1); c.conditions = []; c.deathSaves = { s: 0, f: 0 }; c.stable = false; c._wakeAfterCombat = false; }
       room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
       await narrate(room, solo
         ? 'Você caiu... mas a história não termina aqui. Acorda horas depois, machucado e com 1 PV, arrastado para um canto seguro. O combate acabou — descanse, cure-se e pense no próximo passo.'
@@ -2430,14 +3457,25 @@ async function monsterTurns(room) {
     advanceTurn(room); broadcastState(room);
   }
   if (room.combat && room.combat.monsters.every((m) => m.hp <= 0)) {
+    for (const c of presentCharacters(room)) if (c._wakeAfterCombat) { c.hp = Math.max(c.hp, 1); c.stable = false; c._wakeAfterCombat = false; }
     const kind = room.combat.kind || 'goblins';
-    const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40 }[kind] || 50;
+    const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40, campaign: 50, 'campaign-boss': 250, npc: 25 }[kind] || 50;
     const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * baseXp / Math.max(1, ownedCharacters(room).length)));
     room.combat = null; room.phase = 'playing';
     const story = ensureStory(room);
     story.encounter = null;
     let text = '';
-    if (kind === 'wolves') {
+    if (kind === 'npc') {
+      const npcName = room.pendingNpcCombat?.name || 'O NPC';
+      text = `${npcName} cai ou foge, e o silêncio que sobra é pesado: todo mundo viu o que aconteceu em ${stageOf(room).place}. A reputação do grupo caiu, guardas podem vir cobrar explicações — e a história continua, com essa consequência no caminho. Objetivo: ${objectiveOf(room)}`;
+      remember(room, `O grupo venceu um combate contra ${npcName}; a reputação sofreu.`);
+      room.pendingNpcCombat = null;
+    } else if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID) {
+      const stages = stagesOf(room);
+      if (kind === 'campaign-boss' && story.stage < stages.length - 1) setStage(room, stages.length - 1);
+      text = `O último inimigo cai ou foge, e o silêncio volta a ${stageOf(room).place}. ${stageOf(room).desc[0]} Objetivo: ${objectiveOf(room)}`;
+      remember(room, `O grupo venceu um combate em ${campaignOf(room).title}.`);
+    } else if (kind === 'wolves') {
       story.flags.wolvesResolved = true;
       text = `O último lobo cai e a floresta silencia. A trilha dos goblins está livre — pegadas e rodas de carroça levam à encosta. Objetivo: ${objectiveOf(room)}`;
       remember(room, 'O grupo venceu os lobos da floresta.');
@@ -2474,14 +3512,25 @@ const MONSTER_KINDS = {
 };
 function startCombat(room, kind = 'goblins') {
   const players = presentCharacters(room);
-  const cfg = MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
+  const campEnemies = campaignOf(room).enemies;
+  const cfg = (kind === 'npc' && room.pendingNpcCombat && { ...room.pendingNpcCombat, count: () => 1 })
+    || (kind === 'campaign' && campEnemies?.common && { ...campEnemies.common, count: (n) => Math.max(1, n) })
+    || (kind === 'campaign-boss' && campEnemies?.boss && { ...campEnemies.boss, count: () => 1 })
+    || MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
   let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
     art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
     dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2 }));
-  if (kind === 'boss') {
-    const lac = MONSTER_KINDS.goblins;
-    monsters = monsters.concat((players.length > 1 ? [1, 2] : [1]).map((i) => ({ id: `boss-lacaio${i}`, name: `Goblin lacaio ${i}`,
+  if (kind === 'npc' && room.pendingNpcCombat?.guardJoins && players.length > 1) {
+    const g = MONSTER_KINDS.guards;
+    monsters = monsters.concat([{ id: 'guarda-ajudando', name: 'Guarda da vila', art: g.art, hp: g.hp,
+      maxHp: g.hp, ac: g.ac, bonus: g.bonus, dice: g.dice, dmgBonus: g.dmgBonus,
+      attackName: g.attackName, conditions: [], init: d(20) + 2 }]);
+  }
+  if (kind === 'boss' || kind === 'campaign-boss') {
+    const lac = kind === 'boss' ? MONSTER_KINDS.goblins
+      : { ...(campaignOf(room).enemies?.common || MONSTER_KINDS.goblins) };
+    monsters = monsters.concat((players.length > 1 ? [1, 2] : [1]).map((i) => ({ id: `boss-lacaio${i}`, name: `${lac.name} ${i}`,
       art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
       dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2 })));
   }
@@ -2521,6 +3570,7 @@ class WSClient {
       else if (len === 127) { if (this.buf.length < 10) return; len = Number(this.buf.readBigUInt64BE(2)); off = 10; }
       const masked = (this.buf[1] & 0x80) !== 0;
       if (masked) off += 4;
+      if (len > 2000000) { onClose(); return; }
       if (this.buf.length < off + len) return;
       let payload = this.buf.subarray(off, off + len);
       if (masked) { const mask = this.buf.subarray(off - 4, off); payload = Buffer.from(payload.map((b, i) => b ^ mask[i % 4])); }
@@ -2529,6 +3579,7 @@ class WSClient {
       if (op === 9) { try { this.socket.write(Buffer.from([0x8a, 0])); } catch {} continue; }
       if (op === 1 || op === 0) {
         this.frag.push(payload);
+        if (this.frag.reduce((a, b) => a + b.length, 0) > 2000000) { this.frag = []; onClose(); return; }
         if (fin) { const msg = Buffer.concat(this.frag).toString('utf8'); this.frag = []; onMessage(msg); }
       }
     }
@@ -2537,16 +3588,20 @@ class WSClient {
 
 // ---------- Lógica de mensagens ----------
 async function handle(client, raw) {
-  let m; try { m = JSON.parse(raw); } catch { return; }
   const err = (text) => client.sendObj({ type: 'error', text });
+  let m; try { m = JSON.parse(raw); } catch { return err('Mensagem inválida.'); }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return err('Mensagem inválida.');
   const room = client.room, me = room?.players[client.playerId];
   const isHost = room && room.hostId === client.playerId;
+  const isTableAdmin = isHost && CORE_CHARACTER_IDS.includes(me?.charId);
 
   if (m.type === 'create_room' || m.type === 'join_room') {
     const playerName = String(m.playerName || '').trim().slice(0, 40);
     if (!playerName) return err('Diga seu nome de jogador para entrar.');
     const origin = client.ip || 'local';
-    let charId = m.characterId;
+    let charId = String(m.characterId || '');
+    if (['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'].includes(charId))
+      return err('Personagem inválido. Escolha um personagem da lista ou importe uma ficha nova.');
     let imported = null; // ficha nova (manual ou importada e confirmada na prévia)
     if (m.newCharacter) {
       const n = m.newCharacter;
@@ -2595,12 +3650,25 @@ async function handle(client, raw) {
     const ch = r.characters[charId];
     if (!ch) return err('Escolha um personagem ou importe uma ficha nova.');
     if (ch.ownerId && r.players[ch.ownerId]?.connected) return err(`${ch.name} já está sendo jogado por outra pessoa nesta sala.`);
+    if (!imported) {
+      const elsewhere = Object.values(rooms).filter((other) => other !== r)
+        .flatMap((other) => Object.values(other.players))
+        .filter((p) => p.charId === charId && p.connected);
+      // Outra pessoa com o mesmo personagem em outra sala: bloqueia. O mesmo
+      // jogador (nome + senha conferidos) retomando assume e a sessão velha cai.
+      if (elsewhere.some((p) => normalizePlayerName(p.name) !== normalizePlayerName(playerName)))
+        return err(`${ch.name} já está jogando em outra sala agora. Saia de lá primeiro para entrar aqui.`);
+      for (const p of elsewhere) p.connected = false;
+    }
     if (m.photo) {
       const own = validPhoto(m.photo);
       if (!own) return err('Não consegui usar essa foto. Tente outra imagem (JPG, PNG ou WebP).');
       ch.photo = own; // foto própria do login substitui o retrato padrão, visível para todos
     }
-    const playerId = uid(6), token = uid(16);
+    // Reconexão: mesmo personagem voltando à mesma sala retoma a identidade
+    // (e o posto de anfitrião), sem duplicar jogador desconectado.
+    const returning = Object.values(r.players).find((p) => p.charId === charId && !p.connected);
+    const playerId = returning?.id || uid(6), token = uid(16);
     r.players[playerId] = { id: playerId, name: playerName, charId, ready: false, connected: true, token };
     ch.ownerId = playerId; ch.ownerName = playerName;
     ensureCharacter(ch);
@@ -2615,9 +3683,26 @@ async function handle(client, raw) {
   if (!room || !me) return err('Entre numa sala primeiro.');
 
   switch (m.type) {
+    case 'choose_campaign': {
+      if (!isHost) return err('Só o anfitrião escolhe a campanha da mesa.');
+      const campaign = CAMPAIGNS.find((c) => c.id === String(m.campaignId || ''));
+      if (!campaign) return err('Campanha não encontrada no catálogo.');
+      if (ensureStory(room).campaign === campaign.id && room.phase === 'lobby') {
+        log(room, `📖 A campanha da mesa já é "${campaign.title}" (${campaign.region}).`);
+        broadcastState(room); break;
+      }
+      const started = room.phase !== 'lobby' || room.openingStarted;
+      if (started && !m.confirm)
+        return err(`A campanha atual já começou. Confirme para trocar para "${campaign.title}": a história reinicia, mas fichas e XP são mantidos.`);
+      switchCampaign(room, campaign.id);
+      log(room, `📖 O anfitrião escolheu a campanha "${campaign.title}" (${campaign.region}). Objetivo: ${campaign.objective} Marquem "Estou pronto" para começar.`);
+      broadcast(room, { type: 'control', action: 'choose_campaign', campaignId: campaign.id });
+      broadcastState(room);
+      break;
+    }
     case 'set_adult_mode': {
       if (!isHost) return err('Só o anfitrião liga ou desliga o modo +18 da sala.');
-      room.adultMode = !!m.enabled;
+      room.adultMode = m.enabled === true;
       log(room, room.adultMode
         ? '🔞 O anfitrião ligou o modo +18: tom adulto de taverna, bebida, humor pesado, romance consensual sugerido. Combate com gore proporcional ao dado. Violência sexual e coerção continuam proibidas.'
         : '🌿 O anfitrião desligou o modo +18: a mesa volta ao tom padrão.');
@@ -2627,14 +3712,20 @@ async function handle(client, raw) {
     case 'ready': me.ready = !!m.ready; log(room, `${me.ready ? '✅' : '⏳'} ${me.name} ${me.ready ? 'está pronto' : 'não está pronto'}.`); broadcastState(room); break;
     case 'start': {
       if (!isHost) return err('Só o anfitrião pode começar a narração.');
+      // Idempotente: clique duplo, reenvio ou reconexão durante a espera da
+      // IA/voz (ou depois que a campanha começou) NÃO repete a abertura.
+      // A trava é marcada de forma síncrona, antes de qualquer await.
+      if (room.openingStarted || room.phase !== 'lobby')
+        return err('A campanha já começou: a abertura é narrada uma única vez.');
       const connected = Object.values(room.players).filter((p) => p.connected);
       if (!connected.every((p) => p.ready)) return err('Ainda há jogador que não marcou "Estou pronto".');
+      room.openingStarted = true;
       room.phase = 'playing'; room.turnIdx = 0;
       normalizePresence(room); // turnos só de quem está presente/conectado
       ensureStory(room);
       const opening = openingText(room);
       await narrate(room, await groqNarrate(room, {
-        event: 'abertura na taverna: introdução, uma frase de background por personagem presente encaixada na campanha, por que estão juntos, objetivo concreto (goblins, resgate, recompensa) e cena inicial',
+        event: `abertura da campanha "${campaignOf(room).title}" em ${campaignOf(room).place} (${campaignOf(room).region}): introdução, uma frase de background por personagem presente encaixada na campanha, por que estão juntos, objetivo concreto e recompensa, e cena inicial`,
         fallback: opening, engine: opening, maxTokens: 420, maxChars: 1250,
         brevity: 'no máximo 6 frases curtas e 170 palavras; uma frase de background por personagem',
         ending: turnQuestion(room) }), 'opening');
@@ -2672,9 +3763,46 @@ async function handle(client, raw) {
         if (entry.kind !== 'player' || entry.charId !== me.charId)
           return err(`Aguarde: agora é o turno de ${entry.label}. Cada jogador comanda só o próprio personagem.`);
         log(room, `✍️ ${ch.name}: ${text}`);
-        const mon = room.combat.monsters.find((x) => x.hp > 0);
+        const lowText = text.toLowerCase();
+        const namedMon = room.combat.monsters.find((x) => x.hp > 0 && lowText.includes(x.name.toLowerCase()))
+          || (() => { const num = Number((lowText.match(/(?:goblin|inimigo|monstro|lobo|guarda|pirata|cultista|kobold)\s*(\d+)/) || [])[1]);
+              const base = room.combat.monsters.filter((x) => x.hp > 0);
+              return num ? base.find((x) => x.name.endsWith(' ' + num)) || base[num - 1] : null; })();
+        const mon = namedMon || room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
         if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente. Role o teste de morte na aba Combate.`);
+        const allyTarget = presentCharacters(room).find((c) => c.id !== ch.id
+          && lowText.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
+        const endCombatAction = async (narrationText) => {
+          advanceTurn(room);
+          await narrate(room, narrationText, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+          broadcastState(room); monsterTurns(room);
+        };
+        // Poupar os Moribundos / estabilizar aliado caído
+        if (/(poupar os moribundos|spare the dying|estabiliz)/.test(lowText)) {
+          const fallen = allyTarget || presentCharacters(room).find((c) => c.hp <= 0 && c.id !== ch.id);
+          if (!fallen) return err('Ninguém caído para estabilizar agora.');
+          fallen.stable = true; fallen.deathSaves = { s: 0, f: 0 };
+          await endCombatAction(`${ch.name} se ajoelha ao lado de ${fallen.name} e estabiliza o aliado caído: respiração volta, perigo de morte passa. ${fallen.name} continua inconsciente a 0 PV até ser curado — mas vivo.`);
+          break;
+        }
+        // Beber poção em combate consome e cura (não vira ataque)
+        if (/(bebo|beber|tomo|tomar|uso|usar).{0,30}poção/.test(lowText)) {
+          ensureCharacter(ch);
+          const idx = ch.equipment.findIndex((x) => /poção de cura/i.test(x));
+          if (idx < 0) return err(`${ch.name} não tem poção de cura na ficha.`);
+          ch.equipment.splice(idx, 1);
+          const heal = d(4) + d(4) + 2, before = ch.hp;
+          ch.hp = Math.min(ch.maxHp, ch.hp + heal); ch.stable = false;
+          await endCombatAction(`${ch.name} bebe a poção de cura no meio da luta: recupera ${ch.hp - before} PV (${before} → ${ch.hp} PV). A poção sai da ficha.`);
+          break;
+        }
+        // Conversar/entregar item em combate não vira ataque
+        if (/^(converso|falo|digo|pergunto|entrego|dou meu|dou minha|jogo minha|jogo meu)\b/.test(lowText)
+            && !/(ataco|matar|golpe|conjuro)/.test(lowText)) {
+          await endCombatAction(`${ch.name} usa o turno para isso, no meio do caos: \"${text}\". A cena reage — mas os inimigos não esperam gentileza.`);
+          break;
+        }
         // Magia escrita em combate: usa CD/dano da magia, não o ataque com arma.
         const SPELL_COMBAT = [
           [/(zombaria cruel|vicious mockery)/, { name: 'Zombaria Cruel', save: 'SAB', dice: 6, note: 'dano psíquico e desvantagem no próximo ataque do alvo' }],
@@ -2683,11 +3811,27 @@ async function handle(client, raw) {
           [/(raio de fogo|fire bolt)/, { name: 'Raio de Fogo', attack: true, dice: 10, note: 'dano de fogo' }],
           [/(explosão mística|explosao mistica|eldritch blast)/, { name: 'Explosão Mística', attack: true, dice: 10, note: 'dano de força' }],
           [/(onda trovejante|thunderwave)/, { name: 'Onda Trovejante', save: 'CON', dice: 8, count: 2, note: 'dano trovejante e empurrão' }],
-          [/(palavra curativa|healing word|curar ferimentos|cure wounds)/, { name: 'Magia de cura', heal: true, dice: 4, note: 'cura' }],
+          [/(enredar|entangle)/, { name: 'Enredar', save: 'FOR', dice: 1, count: 0, note: 'vinhas prendem o alvo no lugar' }],
+          [/(palavra curativa|healing word)/, { name: 'Palavra Curativa', heal: true, dice: 4, note: 'cura' }],
+          [/(curar ferimentos|cure wounds)/, { name: 'Curar Ferimentos', heal: true, dice: 8, count: 2, note: 'cura' }],
         ];
         const spellHit = SPELL_COMBAT.find(([re]) => re.test(text.toLowerCase()));
         if (spellHit) {
           const spell = spellHit[1];
+          ensureCharacter(ch);
+          const known = (ch.spells || []).some((x) => x.toLowerCase().includes(spell.name.toLowerCase().split(' ')[0])
+            && x.toLowerCase().includes(spell.name.toLowerCase().split(' ').slice(-1)[0]));
+          const cantrip = ['Zombaria Cruel', 'Raio de Fogo', 'Explosão Mística'].includes(spell.name);
+          if (!known && !cantrip)
+            return err(`${ch.name} não conhece ${spell.name} (magias da ficha: ${(ch.spells || []).join(', ') || 'nenhuma'}). Escolha uma magia que conhece ou outra ação — o turno não foi gasto.`);
+          if (!cantrip) {
+            const maxSlots = ch.cls === 'Bruxo' ? (ch.level >= 2 ? 2 : 1)
+              : (DRUID_SLOTS[clamp(ch.level, 1, 10)] || [2]).reduce((a, b) => a + b, 0);
+            ch.slotsUsed = ch.slotsUsed || 0;
+            if (ch.slotsUsed >= maxSlots)
+              return err(`${ch.name} está sem espaços de magia (usou ${ch.slotsUsed} de ${maxSlots}). Descanse para recuperar, ou use um truque/ataque — o turno não foi gasto.`);
+            ch.slotsUsed += 1;
+          }
           const castAttr = ['Bardo', 'Bruxo', 'Feiticeiro', 'Paladino'].includes(ch.cls) ? 'CAR'
             : ['Druida', 'Clérigo', 'Patrulheiro'].includes(ch.cls) ? 'SAB' : 'INT';
           const spellDc = 8 + profBonusFor(ch.level) + attrMod(ch.attrs[castAttr]);
@@ -2696,9 +3840,13 @@ async function handle(client, raw) {
           const endingS = combatQuestion(room, nextEntryS);
           let narrationS;
           if (spell.heal) {
-            const healed = d(spell.dice) + attrMod(ch.attrs[castAttr]);
-            const before = ch.hp; ch.hp = Math.min(ch.maxHp, ch.hp + healed);
-            narrationS = `${ch.name} conjura ${spell.name}: recupera ${healed} PV (${before} → ${ch.hp} PV) e volta à luta com um acorde triunfante.`;
+            const target = allyTarget || ch;
+            let healed = attrMod(ch.attrs[castAttr]);
+            for (let i = 0; i < (spell.count || 1); i++) healed += d(spell.dice);
+            healed = Math.max(1, healed);
+            const before = target.hp; target.hp = Math.min(target.maxHp, target.hp + healed);
+            if (target.hp > 0) { target.stable = false; target.deathSaves = { s: 0, f: 0 }; }
+            narrationS = `${ch.name} conjura ${spell.name} em ${target.name}: recupera ${target.hp - before} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e volta à luta, olhos abertos!' : ''}. Espaço de magia consumido (${ch.slotsUsed} usados).`;
           } else if (spell.attack) {
             const roll = d(20), total = roll + spellAtk;
             broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${spell.name}`, at: Date.now() } });
@@ -2753,19 +3901,24 @@ async function handle(client, raw) {
       }
       if (currentCharId(room) !== me.charId) return err(`Aguarde: agora é o turno de ${room.characters[currentCharId(room)]?.name}. Cada jogador comanda só o próprio personagem.`);
       if (room.pendingTest) return err('Role o dado do teste pedido antes de outra ação.');
+      if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente: não consegue agir. Um aliado pode curar/estabilizar, o grupo pode descansar, ou o anfitrião restaura PV no painel.`);
       log(room, `✍️ ${ch.name}: ${text}`);
-      // Mestre IA decide com autonomia; roteirizado é a reserva. O roteirizado
-      // roda primeiro como reserva, mas se a IA decidir, o estado volta ao
-      // ponto anterior para a decisão dela valer sem conflito.
-      const storyBefore = structuredClone(ensureStory(room));
-      const scripted = interpretAction(room, ch, text);
-      const aiDecision = await groqDecideAction(room, ch, text);
-      let result = scripted;
-      if (aiDecision) {
-        room.story = storyBefore;
+      // IA PRIMEIRO, de verdade: com a Groq ativa, nenhum ramo roteirizado
+      // roda antes nem engessa a decisão — o Mestre improvisa a partir da
+      // fala do jogador e a programação só valida dado/PV/CA/XP e guardas
+      // essenciais. O roteirizado só entra se a IA estiver desligada, no
+      // limite ou falhar de verdade (fallback visível no cartão do anfitrião).
+      const npcAttack = attackNpcTarget(room, text.toLowerCase());
+      const aiDecision = npcAttack ? null : (groqUnavailableReason() ? null : await groqDecideAction(room, ch, text));
+      let result;
+      if (npcAttack) {
+        result = npcCombatResult(room, ch, npcAttack);
+      } else if (aiDecision) {
         ensureStory(room).actions += 1;
         if (aiDecision.moveStage >= 0) setStage(room, aiDecision.moveStage);
         result = aiDecision;
+      } else {
+        result = interpretAction(room, ch, text);
       }
       remember(room, `${ch.name} fez/disse: "${text.slice(0, 160)}"`);
       if (result.kind === 'answer') {
@@ -2850,7 +4003,8 @@ async function handle(client, raw) {
       break;
     }
     case 'free_roll': {
-      const sides = [4,5,6,7,8,9,10,12,20,100].includes(+m.sides) ? +m.sides : 20;
+      if (![4,5,6,7,8,9,10,12,20,100].includes(+m.sides)) return err('Dado inválido: use d4, d5, d6, d7, d8, d9, d10, d12, d20 ou d100.');
+      const sides = +m.sides;
       const result = d(sides);
       broadcast(room, { type: 'dice', dice: { sides, result, label: `${me.name} rolou d${sides}`, at: Date.now() } });
       log(room, `🎲 ${me.name} rolou d${sides}: ${result}.`); broadcastState(room);
@@ -2858,8 +4012,11 @@ async function handle(client, raw) {
     }
     case 'start_combat': {
       if (room.combat) return err('O combate já começou.');
+      const storyNow = ensureStory(room);
       const kindByStage = { 2: 'wolves', 5: 'boss' };
-      const order = startCombat(room, kindByStage[ensureStory(room).stage] || 'goblins');
+      const order = startCombat(room, campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+        ? (kindByStage[storyNow.stage] || 'goblins')
+        : (storyNow.stage >= stagesOf(room).length - 2 ? 'campaign-boss' : 'campaign'));
       ensureStory(room).encounter = null;
       await narrate(room, `Combate! Os inimigos avançam. Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
       broadcastState(room);
@@ -2908,18 +4065,26 @@ async function handle(client, raw) {
           text = `${ch.name} rolou ${roll} no teste de morte: sucesso (${ch.deathSaves.s} de 3 para estabilizar, ${ch.deathSaves.f} falhas).`; }
         else { ch.deathSaves.f += 1;
           text = `${ch.name} rolou ${roll} no teste de morte: falha (${ch.deathSaves.s} sucessos, ${ch.deathSaves.f} de 3 falhas).`; }
-        if (ch.deathSaves.s >= 3) { ch.hp = 1; ch.deathSaves = { s: 0, f: 0 }; removeCondition(ch, 'Inconsciente');
-          text += ` ${ch.name} estabiliza e acorda com 1 PV.`; }
-        if (ch.deathSaves.f >= 3) { text += ` ${ch.name} não resistiu... mas o Mestre não encerra histórias assim: o personagem fica fora de combate e acorda depois, com uma cicatriz e uma dívida com quem o salvou.`;
-          ch.hp = 1; ch.deathSaves = { s: 0, f: 0 }; room.combat = null; room.phase = 'playing'; }
+        if (ch.deathSaves.s >= 3) { ch.stable = true; ch.deathSaves = { s: 0, f: 0 };
+          text += ` ${ch.name} ESTABILIZA: continua inconsciente a 0 PV, fora de perigo, até alguém curar. Os aliados seguem lutando.`; }
+        if (ch.deathSaves.f >= 3) { text += ` ${ch.name} não resistiu e cai de vez, fora de combate... mas o Mestre não encerra histórias assim: acorda depois do combate, com uma cicatriz e uma dívida com quem o salvou. Os aliados seguem lutando!`;
+          ch.hp = 0; ch.stable = true; ch.deathSaves = { s: 0, f: 0 }; ch._wakeAfterCombat = true; }
         advanceTurn(room);
         await narrate(room, text, 'combat', room.combat ? combatEnding : undefined);
       } else if (m.type === 'flee') {
         const roll = d(20), bonus = attrMod(ch.attrs.DES), total = roll + bonus;
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} tenta fugir`, at: Date.now() } });
         if (roll === 20 || total >= 12) {
-          room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
-          await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`, 'scene');
+          const leftInCombat = room.combat.order.filter((o) => o.kind === 'player' && o.charId !== ch.id);
+          if (!leftInCombat.length) {
+            room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
+            await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`, 'scene');
+          } else {
+            room.combat.order = room.combat.order.filter((o) => !(o.kind === 'player' && o.charId === ch.id));
+            if (room.combat.idx >= room.combat.order.length) room.combat.idx = 0;
+            advanceTurn(room);
+            await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate e se afasta em segurança — mas os aliados continuam na luta!`, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+          }
         } else {
           advanceTurn(room);
           await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar! O inimigo corta a saída e o turno passa.`, 'combat', combatEnding);
@@ -2950,7 +4115,7 @@ async function handle(client, raw) {
       if (m.type === 'restart_table') {
         const keepPlayers = room.players, keepHost = room.hostId;
         clearNarrationQueue(room);
-        Object.assign(room, { phase: 'lobby', sceneIdx: 0, turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), lastDmAnswer: null });
+        Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(ensureStory(room).campaign), lastDmAnswer: null });
         for (const c of Object.values(room.characters)) { c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; }
         for (const p of Object.values(keepPlayers)) p.ready = false;
         room.players = keepPlayers; room.hostId = keepHost;
@@ -2980,13 +4145,14 @@ async function handle(client, raw) {
         return err(`${ch.name} ainda não pode subir: faltam ${info.missing} XP.`);
       const nextLevel = ch.level + 1;
       const choices = choicesFor(ch, nextLevel);
-      const choice = choices.find((x) => x.id === m.choiceId) || choices.find((x) => x.recommended) || choices[0] || null;
+      const alreadyChose = (ch.choicesTaken || []).some((x) => x.level === nextLevel);
+      const choice = alreadyChose ? null : (choices.find((x) => x.id === m.choiceId) || choices.find((x) => x.recommended) || choices[0] || null);
       const before = { level: ch.level, hp: ch.hp, maxHp: ch.maxHp, prof: profBonusFor(ch.level) };
       const gain = hpGainFor(ch);
       ch.level = nextLevel; ch.maxHp += gain; ch.hp += gain;
       if (choice) {
         const fx = choice.effects || {};
-        if (fx.attrs) for (const [k, v] of Object.entries(fx.attrs)) ch.attrs[k] = clamp(ch.attrs[k] + v, 3, 24);
+        if (fx.attrs) for (const [k, v] of Object.entries(fx.attrs)) ch.attrs[k] = clamp(ch.attrs[k] + v, 3, 20);
         if (fx.subclass) ch.subclass = fx.subclass;
         if (fx.attack) ch.attack = { ...ch.attack, ...fx.attack };
         if (fx.extraFeature) ch.extraFeatures.push({ level: nextLevel, ...fx.extraFeature });
@@ -3050,9 +4216,51 @@ async function handle(client, raw) {
       }
       break;
     }
+    case 'interrupt_narration': {
+      // Qualquer jogador pode interromper a narração na hora (não só o
+      // anfitrião): a voz/fila para para todos e abre espaço para corrigir.
+      clearNarrationQueue(room);
+      skipNarration(room);
+      if (room.narration) room.narration.paused = true;
+      log(room, `✋ ${me.name} interrompeu a narração do Mestre.`);
+      broadcast(room, { type: 'control', action: 'interrupt_narration' });
+      broadcastState(room);
+      break;
+    }
+    case 'correct_dm': {
+      // Corrigir o Mestre: para a narração, registra a correção como
+      // aprendizado permanente da campanha e o Mestre reconhece e refaz a
+      // narração corrigida. Não consome turno nem pede rolagem.
+      const correction = String(m.text || '').trim().slice(0, 500);
+      if (!correction) return err('Escreva a correção: o que o Mestre entendeu errado e como é o certo.');
+      const ch = room.characters[me.charId];
+      if (isSexualViolence(correction))
+        return err('Essa correção não entra: violência sexual nunca faz parte da história, nem como correção. Descreva a cena de outro jeito.');
+      clearNarrationQueue(room);
+      skipNarration(room);
+      broadcast(room, { type: 'control', action: 'interrupt_narration' });
+      const wrong = room.narration?.text || recentNarrations(room).at(-1) || '';
+      recordCorrection(room, { playerName: me.name, charName: ch.name, wrong, correction });
+      log(room, `✋ ${me.name} (${ch.name}) corrigiu o Mestre: ${correction}`);
+      const ending = room.pendingTest
+        ? rollQuestion(room, room.characters[room.pendingTest.charId])
+        : room.combat
+          ? combatQuestion(room, room.combat.order[room.combat.idx])
+          : room.phase === 'lobby' ? '' : turnQuestion(room, currentCharId(room));
+      const fallback = `Você tem razão, ${ch.name} — eu errei, obrigado por me corrigir. Corrigindo a cena: ${correction.replace(/[.!?]+$/, '')}. Guardei a correção e não repito esse erro.`;
+      const redone = await groqNarrate(room, {
+        event: `o jogador INTERROMPEU e corrigiu o Mestre. Correção (é a verdade, incorpore): "${correction}". Narração errada anterior: "${trunc(wrong, 300)}". Reconheça o erro em meia frase, sem se defender, e REFAÇA a narração da cena já corrigida, seguindo a história daí.`,
+        fallback, actor: ch, action: correction, engine: fallback,
+        maxTokens: 260, maxChars: 750, brevity: '2 a 4 frases curtas, no máximo 90 palavras', ending });
+      broadcastState(room);
+      await narrate(room, redone, 'scene', ending);
+      broadcastState(room);
+      break;
+    }
     case 'grant_xp': {
       if (!isHost) return err('Só o anfitrião concede XP manualmente (o Mestre concede sozinho após combates, descobertas e marcos).');
-      const amount = clamp(Math.round(Number(m.amount) || 0), 1, 10000);
+      const amount = Math.round(Number(m.amount));
+      if (!Number.isFinite(amount) || amount < 1 || amount > 10000) return err('Informe um XP válido, de 1 a 10000.');
       const reason = String(m.reason || 'marco da campanha').slice(0, 80);
       await narrate(room, awardXp(room, amount, reason), 'xp');
       broadcastState(room);
@@ -3078,6 +4286,7 @@ async function handle(client, raw) {
       ch.ac = num(f.ac, ch.ac, 5, 30);
       ch.init = num(f.init, ch.init, -5, 15);
       ch.speed = num(f.speed, ch.speed, 0, 30);
+      if (f.gold !== undefined) ch.gold = num(f.gold, ch.gold ?? 15, 0, 1000000);
       if (f.attrs && typeof f.attrs === 'object')
         for (const k of ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR']) ch.attrs[k] = num(f.attrs[k], ch.attrs[k], 3, 24);
       if (f.attack && typeof f.attack === 'object') {
@@ -3098,7 +4307,11 @@ async function handle(client, raw) {
     }
     case 'host_saves': {
       // Painel do anfitrião: resetar/organizar saves. Servidor valida sempre.
+      // A biblioteca é GLOBAL: só o anfitrião jogando com um personagem
+      // principal da mesa mexe nela (criar sala própria não vira admin).
       if (!isHost) return err('Só o anfitrião reseta e organiza os saves das fichas.');
+      if (!isTableAdmin && !['snapshot_create', 'snapshot_export'].includes(String(m.action || '')))
+        return err('O painel global de fichas/saves é só do anfitrião da mesa principal (Daichi, Destruidor ou Vayl). Nesta sala você pode salvar/exportar a sua campanha.');
       const action = String(m.action || '');
       const charId = String(m.characterId || '');
       const target = room.characters[charId] || characterLibrary[charId];
@@ -3121,26 +4334,28 @@ async function handle(client, raw) {
       }
       if (action === 'set_xp') {
         if (needTarget()) break;
-        const xp = clamp(Math.round(Number(m.xp) || 0), 0, 1000000);
+        const xp = Math.round(Number(m.xp));
+        if (!Number.isFinite(xp) || xp < 0 || xp > 1000000) return err('Informe um XP válido, de 0 a 1000000.');
         const c = putCharacterEverywhere(room, { ...clone(target), xp });
         done(`⭐ O anfitrião ajustou o XP de ${c.name} para ${xp}.`);
         break;
       }
       if (action === 'set_level') {
         if (needTarget()) break;
-        const level = clamp(Math.round(Number(m.level) || target.level), 1, 10);
+        const level = Math.round(Number(m.level));
+        if (!Number.isFinite(level) || level < 1 || level > 10) return err('Informe um nível válido, de 1 a 10.');
         const c = clone(target); ensureCharacter(c);
         const diff = level - c.level;
         if (diff !== 0) {
           const delta = hpGainFor(c) * diff;
           c.maxHp = clamp(c.maxHp + delta, 1, 300);
           c.hp = clamp(c.hp + Math.max(delta, 0), 0, c.maxHp);
-          if (diff > 0 && c.hp < c.maxHp) c.hp = c.maxHp;
+          if (diff > 0 && c.hp > 0 && c.hp < c.maxHp) c.hp = c.maxHp;
         }
         c.level = level;
         if ((c.xp || 0) < XP_THRESHOLDS[level - 1]) c.xp = XP_THRESHOLDS[level - 1];
         c.extraFeatures = (c.extraFeatures || []).filter((f) => f.level <= level);
-        c.choicesTaken = (c.choicesTaken || []).filter((x) => x.level <= level);
+        // escolhas já feitas ficam registradas: baixar e re-subir não concede ASI de novo
         if (level < 3) c.subclass = '';
         const saved = putCharacterEverywhere(room, c);
         done(`📈 O anfitrião ajustou ${saved.name} para o nível ${level} (${saved.xp} XP, ${saved.hp}/${saved.maxHp} PV).`);
@@ -3207,14 +4422,57 @@ async function handle(client, raw) {
         break;
       }
       if (action === 'snapshot_create') {
-        const name = String(m.name || '').trim().slice(0, 60) || `Save ${new Date().toLocaleString('pt-BR')}`;
-        if (tableSnapshots.length >= 30) return err('Limite de 30 saves nomeados: apague um antigo primeiro.');
-        syncLibraryFromRoom(room);
-        const snap = { id: 'snap' + uid(5), name, createdAt: Date.now(), roomCode: room.code,
-          characters: clone(characterLibrary), story: clone(ensureStory(room)),
-          adultMode: !!room.adultMode, phase: room.phase, log: clone(room.log.slice(-60)) };
-        tableSnapshots.push(snap); writeSnapshots();
-        done(`💾 O anfitrião criou o save nomeado "${name}" (fichas + campanha).`);
+        if (tableSnapshots.filter((x) => !x.auto).length >= 30) return err('Limite de 30 saves: apague um antigo primeiro.');
+        const name = String(m.name || '').trim().slice(0, 80)
+          || `${campaignOf(room).title} — ${stageOf(room).title} (${new Date().toLocaleString('pt-BR')})`;
+        const snap = upsertSnapshot(campaignSaveData(room, name));
+        done(`💾 Campanha salva: "${snap.name}" (${snap.campaignTitle}, cena "${snap.sceneTitle}"). Dá para sair e continuar depois, mesmo em sala nova.`);
+        break;
+      }
+      if (action === 'snapshot_export') {
+        const snap = m.snapshotId
+          ? tableSnapshots.find((x) => x.id === String(m.snapshotId))
+          : campaignSaveData(room, `${campaignOf(room).title} — ${stageOf(room).title}`);
+        if (!snap) return err('Save de campanha não encontrado para exportar.');
+        client.sendObj({ type: 'campaign_save_export',
+          filename: `campanha-${snap.campaignId || 'mesa-rpg'}-${new Date().toISOString().slice(0, 10)}.json`,
+          data: { app: 'mesa-rpg-multiplayer', kind: 'campaign-save', version: 1,
+            exportedAt: new Date().toISOString(), save: snap } });
+        log(room, `💾 ${me.name} exportou o save da campanha "${snap.name}" em arquivo.`);
+        broadcastState(room);
+        break;
+      }
+      if (action === 'snapshot_import') {
+        const raw = m.data?.save || m.data;
+        if (!raw || typeof raw !== 'object' || !raw.story || !raw.characters)
+          return err('Arquivo de save inválido: escolha o JSON exportado pelo botão "Exportar save da campanha".');
+        if (tableSnapshots.filter((x) => !x.auto).length >= 30) return err('Limite de 30 saves: apague um antigo primeiro.');
+        const characters = {};
+        for (const c of Object.values(raw.characters).slice(0, 60)) {
+          const clean = sanitizeCharacter(c); if (clean) characters[clean.id] = libraryCopy(clean, room);
+        }
+        if (!Object.keys(characters).length) return err('O save não tem fichas válidas.');
+        const story = sanitizeStory(raw.story);
+        const snap = upsertSnapshot({ ...campaignSaveData(room, 'temporário'),
+          id: 'snap' + uid(5), auto: false,
+          name: String(raw.name || 'Campanha importada').slice(0, 80),
+          createdAt: Date.now(), roomCode: room.code,
+          campaignId: campaignById(raw.campaignId || story.campaign).id,
+          campaignTitle: campaignById(raw.campaignId || story.campaign).title,
+          characters, story,
+          adultMode: !!raw.adultMode, phase: raw.phase === 'playing' || raw.phase === 'combat' ? raw.phase : 'lobby',
+          log: sanitizeLog(raw.log),
+          turnOrder: Array.isArray(raw.turnOrder) ? raw.turnOrder.filter((id) => characters[id]) : [],
+          turnIdx: clamp(Math.round(raw.turnIdx) || 0, 0, 20),
+          turnCharId: characters[raw.turnCharId] ? raw.turnCharId : null,
+          turnCharName: raw.turnCharName || null,
+          combat: sanitizeCombat(raw.combat, characters),
+          pendingTest: sanitizePendingTest(raw.pendingTest, characters),
+          narrationText: String(raw.narrationText || '').slice(0, 2000) });
+        // sceneTitle/objective recalculados da campanha importada
+        Object.assign(snap, snapshotSummary(snap), { characters: snap.characters, story: snap.story });
+        snap.characters = characters; snap.story = story; writeSnapshots();
+        done(`📂 Save de campanha importado: "${snap.name}" (${snap.campaignTitle}). Use "Continuar" na lista de campanhas salvas para retomar.`);
         break;
       }
       if (action === 'snapshot_restore') {
@@ -3237,16 +4495,31 @@ async function handle(client, raw) {
           room.characters[c.id] = { ...clone(c), ownerId: owners[c.id] || null };
           ensureCharacter(room.characters[c.id]);
         }
-        room.story = clone(snap.story || newStory()); ensureStory(room);
+        room.story = sanitizeStory(snap.story || newStory(snap.campaignId)); ensureStory(room);
         room.adultMode = !!snap.adultMode;
-        room.phase = snap.phase === 'playing' ? 'playing' : 'lobby';
-        room.combat = null; room.pendingTest = null; room.narration = null;
+        room.phase = ['playing', 'combat'].includes(snap.phase) ? snap.phase : 'lobby';
+        room.openingStarted = room.phase !== 'lobby'; // save em jogo não reabre a história
+        room.sceneIdx = room.story.stage;
+        // Retoma exatamente de onde parou: turno, combate, teste pendente,
+        // última narração e registro voltam junto com cena/descobertas/NPCs.
+        room.combat = sanitizeCombat(snap.combat, room.characters);
+        if (room.phase === 'combat' && !room.combat) room.phase = 'playing';
+room.pendingTest = sanitizePendingTest(snap.pendingTest, room.characters);
         clearNarrationQueue(room);
-        room.turnOrder = Object.values(room.players).filter((p) => p.connected).map((p) => p.charId)
+        room.narration = snap.narrationText
+          ? { id: 'n' + uid(6), text: snap.narrationText, kind: 'scene', paused: false,
+              startedAt: Date.now(), durationMs: 60000 } : null;
+        if (Array.isArray(snap.log) && snap.log.length) room.log = sanitizeLog(snap.log);
+        const connectedIds = Object.values(room.players).filter((p) => p.connected).map((p) => p.charId)
           .filter((id, i, a) => room.characters[id] && a.indexOf(id) === i);
-        room.turnIdx = 0;
+        const savedOrder = (snap.turnOrder || []).filter((id) => room.characters[id]);
+        room.turnOrder = [...savedOrder.filter((id) => connectedIds.includes(id)),
+          ...connectedIds.filter((id) => !savedOrder.includes(id))];
+        const turnAt = room.turnOrder.indexOf(snap.turnCharId);
+        room.turnIdx = turnAt >= 0 ? turnAt : clamp(snap.turnIdx || 0, 0, Math.max(0, room.turnOrder.length - 1));
+        for (const p of Object.values(room.players)) p.ready = room.phase !== 'lobby';
         writeLibrary();
-        done(`💾 O anfitrião restaurou o save "${snap.name}": fichas e campanha voltaram àquele ponto.`);
+        done(`▶️ Continuando a campanha "${campaignOf(room).title}" de onde parou: cena "${stageOf(room).title}", objetivo "${stageOf(room).goal}"${snap.turnCharName ? `, turno de ${snap.turnCharName}` : ''}.`);
         break;
       }
       if (action === 'snapshot_delete') {
@@ -3269,7 +4542,7 @@ async function handle(client, raw) {
       return err('Ação de save desconhecida.');
     }
     case 'export_characters': {
-      if (!isHost) return err('Só o anfitrião exporta o backup das fichas.');
+      if (!isTableAdmin) return err('Só o anfitrião da mesa principal exporta o backup de todas as fichas.');
       syncLibraryFromRoom(room); writeLibrary();
       client.sendObj({ type: 'characters_export',
         filename: `fichas-mesa-rpg-${new Date().toISOString().slice(0, 10)}.json`,
@@ -3280,7 +4553,7 @@ async function handle(client, raw) {
       break;
     }
     case 'import_characters': {
-      if (!isHost) return err('Só o anfitrião importa o backup das fichas.');
+      if (!isTableAdmin) return err('Só o anfitrião da mesa principal importa o backup de todas as fichas.');
       const rawList = Array.isArray(m.data?.characters) ? m.data.characters
         : Array.isArray(m.data) ? m.data : null;
       if (!rawList?.length) return err('Arquivo de backup inválido: nenhuma ficha encontrada.');
@@ -3519,11 +4792,11 @@ function extractPdfText(buffer) {
     let content = m[1];
     // Tenta as combinações reais: ASCII85+Flate, só Flate, só ASCII85, cru.
     const tries = [];
-    try { tries.push(zlib.inflateSync(ascii85Decode(content)).toString('latin1')); } catch {}
-    try { tries.push(zlib.inflateSync(Buffer.from(content, 'latin1')).toString('latin1')); } catch {}
+    try { tries.push(zlib.inflateSync(ascii85Decode(content), { maxOutputLength: 2 * 1024 * 1024 }).toString('latin1')); } catch {}
+    try { tries.push(zlib.inflateSync(Buffer.from(content, 'latin1'), { maxOutputLength: 2 * 1024 * 1024 }).toString('latin1')); } catch {}
     try { tries.push(ascii85Decode(content).toString('latin1')); } catch {}
     tries.push(content);
-    content = tries.find((x) => /\b(Tj|TJ|BT)\b/.test(x)) || content;
+    content = (tries.find((x) => /\b(Tj|TJ|BT)\b/.test(x)) || content).slice(0, 2 * 1024 * 1024);
     // Operadores em ordem: Td/T* viram quebra de linha no lugar certo, para
     // o parser enxergar campos/linhas como na ficha impressa.
     const tokenRe = /\((?:\\.|[^()\\]){1,800}\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]{2,1600})>\s*(?:Tj|'|")|\[((?:\((?:\\.|[^()\\])*\)|<[0-9A-Fa-f\s]*>|[^\]]){1,4000})\]\s*TJ|(-?[\d.]+)\s+(-?[\d.]+)\s+(?:Td|TD)\b|\bT\*/g;
@@ -3682,7 +4955,8 @@ const server = http.createServer(async (req, res) => {
     if (!buf) { res.writeHead(404); return res.end('sem áudio'); }
     res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'private, max-age=3600' }); return res.end(buf);
   }
-  const file = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+  let file; try { file = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1)); }
+  catch { res.writeHead(400); return res.end('endereço inválido'); }
   // Artes podem estar soltas em public/ (upload do Gabriel) ou em public/img/:
   // tenta o caminho pedido e o equivalente, para os dois layouts funcionarem.
   const candidates = [file];
