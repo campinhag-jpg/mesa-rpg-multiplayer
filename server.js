@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -23,6 +24,7 @@ const AZURE_VOICE = /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env
 // GROQ_BASE_URL existe para os testes apontarem para um servidor simulado local.
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct';
 const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
 // Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o roteirizado
 // assume na hora com narração válida. (Testes encurtam via ambiente.)
@@ -58,15 +60,15 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // ---------- Personagens iniciais (fichas reais do grupo) ----------
 function seedCharacters() {
   return {
-    daichi: { id: 'daichi', name: 'Daichi no Ikari', cls: 'Monge', level: 1, hp: 9, maxHp: 9, ac: 14, init: 2,
+    daichi: { id: 'daichi', name: 'Daichi no Ikari', species: 'Humano', cls: 'Monge', level: 1, hp: 9, maxHp: 9, ac: 14, init: 2,
       attrs: { FOR: 13, DES: 15, CON: 12, INT: 10, SAB: 15, CAR: 10 },
       attack: { name: 'Golpe desarmado', bonus: 4, dice: 6, dmgBonus: 2 }, photo: '/daichi.jpg', ownerId: null,
       objective: 'Poder elemental da terra (Guerreiro dos Elementos)' },
-    destruidor: { id: 'destruidor', name: 'O Destruidor de Éons', cls: 'Druida', level: 1, hp: 10, maxHp: 10, ac: 10, init: 0,
+    destruidor: { id: 'destruidor', name: 'O Destruidor de Éons', species: 'Dragonborn verde', cls: 'Druida', level: 1, hp: 10, maxHp: 10, ac: 10, init: 0,
       attrs: { FOR: 15, DES: 11, CON: 14, INT: 15, SAB: 11, CAR: 9 },
       attack: { name: 'Raio de fogo', bonus: 2, dice: 10, dmgBonus: 0 }, photo: '/destruidor.jpg', ownerId: null,
       objective: 'Equilíbrio entre caos e ordem' },
-    vayl: { id: 'vayl', name: 'Vayl, o levantador de mortos', cls: 'Bruxo', level: 1, hp: 10, maxHp: 10, ac: 12, init: 2,
+    vayl: { id: 'vayl', name: 'Vayl, o levantador de mortos', species: 'Elfo drow', cls: 'Bruxo', level: 1, hp: 10, maxHp: 10, ac: 12, init: 2,
       attrs: { FOR: 8, DES: 14, CON: 14, INT: 10, SAB: 12, CAR: 16 },
       attack: { name: 'Foice', bonus: 1, dice: 4, dmgBonus: 0 }, photo: '/vayl.jpg', ownerId: null,
       objective: 'Servir a Myrkul' },
@@ -228,6 +230,7 @@ function xpInfo(c) {
 function ensureCharacter(c) {
   const seed = SEED_SHEETS[c.id] || {};
   c.xp ??= 0; c.speed ??= seed.speed ?? 9; c.subclass ??= seed.subclass ?? '';
+  c.species ??= ({ daichi: 'Humano', destruidor: 'Dragonborn verde', vayl: 'Elfo drow' })[c.id] || '';
   c.skillsProficient ??= [...(seed.skillsProficient || [])];
   c.equipment ??= [...(seed.equipment || [])];
   c.spells ??= [...(seed.spells || [])];
@@ -240,7 +243,8 @@ function derivedCharacter(c) {
   ensureCharacter(c);
   const prof = profBonusFor(c.level), info = xpInfo(c);
   const nextLevel = c.level < 10 ? c.level + 1 : null;
-  return { ...c, profBonus: prof, xpInfo: info, canLevelUp: info.canLevelUp,
+  const { passwordHash, accountName, ...safe } = c; // hash de senha nunca vai para a tela
+  return { ...safe, profBonus: prof, xpInfo: info, canLevelUp: info.canLevelUp,
     skills: Object.entries(ALL_SKILLS).map(([name, attr]) => ({
       name, attr, proficient: c.skillsProficient.includes(name),
       bonus: attrMod(c.attrs[attr]) + (c.skillsProficient.includes(name) ? prof : 0) })),
@@ -1342,11 +1346,75 @@ for (const r of Object.values(rooms)) for (const c of Object.values(r.characters
     characterLibrary[c.id] = libraryCopy(c, r);
 }
 for (const c of Object.values(characterLibrary)) { ensureCharacter(c); c.ownerId = null; }
+// ---------- Contas e senha por ficha (só hash, nunca senha pura) ----------
+// Cada ficha exige senha de 8 dígitos para ser escolhida/usada. Guardamos
+// apenas SHA-256 com sal "mesa-rpg:<id>:" — a senha em texto puro não existe
+// no código, no log nem na interface. Fichas importadas/criadas ganham conta
+// (nome de jogador + senha) salva junto em accounts.json, também só com hash.
+const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
+const sheetHash = (id, pin) => crypto.createHash('sha256').update(`mesa-rpg:${id}:${pin}`).digest('hex');
+// Hashes iniciais das fichas do grupo (definidos pelo anfitrião). As variáveis
+// de ambiente permitem trocar os hashes sem tocar no código (e os testes
+// usam hashes próprios, sem nenhuma senha real).
+const SEED_SHEET_HASHES = {
+  daichi: process.env.SHEET_PASSWORD_HASH_DAICHI || '6afae43fbe3291091274672d1f17cd36eee3bb7320b3cfb9bdb8350048271a74',
+  destruidor: process.env.SHEET_PASSWORD_HASH_DESTRUIDOR || 'e998566af417d27e339f51c893f566cf99d1fae7217f944614c83b413c9f85d9',
+  vayl: process.env.SHEET_PASSWORD_HASH_VAYL || '80cd4bf85c3cf80742e621ebbd73a736c17c8d0937ec946d002af07fe7ea40a2',
+};
+let sheetAccounts = {}; // characterId -> { playerName, passwordHash, saltId, createdAt }
+try { sheetAccounts = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))?.accounts || {}; } catch { sheetAccounts = {}; }
+if (!sheetAccounts || typeof sheetAccounts !== 'object' || Array.isArray(sheetAccounts)) sheetAccounts = {};
+function writeAccounts() {
+  try { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1, accounts: sheetAccounts }, null, 2)); }
+  catch (e) { console.error('save contas falhou', e.message); }
+}
+const normalizePlayerName = (name) => String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+function passwordRecordFor(charId) {
+  const acc = sheetAccounts[charId];
+  if (acc?.passwordHash) return acc;
+  if (SEED_SHEET_HASHES[charId]) return { playerName: null, passwordHash: SEED_SHEET_HASHES[charId], saltId: charId };
+  return null;
+}
+function accountByPlayerName(playerName) {
+  const norm = normalizePlayerName(playerName);
+  return Object.entries(sheetAccounts).find(([, a]) => a.playerName && normalizePlayerName(a.playerName) === norm) || null;
+}
+function setSheetPassword(charId, pin, playerName) {
+  const prev = sheetAccounts[charId] || {};
+  sheetAccounts[charId] = { playerName: playerName ?? prev.playerName ?? null,
+    passwordHash: sheetHash(charId, pin), saltId: charId,
+    createdAt: prev.createdAt || Date.now(), updatedAt: Date.now() };
+  writeAccounts();
+  return sheetAccounts[charId];
+}
+// Limite de tentativas: 5 senhas erradas por ficha+origem bloqueiam por 10 min.
+const passwordAttempts = new Map();
+function verifySheetPassword(charId, pin, origin) {
+  const record = passwordRecordFor(charId);
+  if (!record) return { ok: true }; // ficha sem conta (ex.: cópia antiga) não bloqueia
+  const key = `${origin || 'local'}:${charId}`;
+  const now = Date.now();
+  const att = passwordAttempts.get(key);
+  if (att && att.until > now)
+    return { ok: false, error: `Muitas tentativas de senha. Aguarde ${Math.ceil((att.until - now) / 60000)} minuto(s) e tente de novo.` };
+  const given = String(pin || '');
+  const okPin = /^\d{8}$/.test(given)
+    && crypto.timingSafeEqual(Buffer.from(sheetHash(record.saltId || charId, given)), Buffer.from(record.passwordHash));
+  if (okPin) { passwordAttempts.delete(key); return { ok: true, record }; }
+  const fails = (att && now - att.first < 600000 ? att.fails : 0) + 1;
+  passwordAttempts.set(key, { fails, first: att && now - att.first < 600000 ? att.first : now,
+    until: fails >= 5 ? now + 600000 : 0 });
+  return { ok: false, error: fails >= 5
+    ? 'Senha incorreta. Muitas tentativas: esta ficha ficou bloqueada por 10 minutos.'
+    : 'Senha da ficha incorreta. Confira os 8 dígitos e tente de novo.' };
+}
+
 function libraryCopy(c, room) {
   const copy = clone(c);
   copy.ownerName = (c.ownerId && room?.players[c.ownerId]?.name) || c.ownerName || null;
   copy.ownerId = null;
   delete copy.present; delete copy.absent;
+  delete copy.passwordHash; delete copy.accountName; // backup nunca leva senha/hash
   return copy;
 }
 function syncLibraryFromRoom(room) {
@@ -1408,6 +1476,8 @@ function hostSavesPayload(room) {
         hp: inRoom?.hp ?? c.hp, maxHp: inRoom?.maxHp ?? c.maxHp,
         ownerName: (inRoom?.ownerId && room.players[inRoom.ownerId]?.name) || c.ownerName || null,
         present: inRoom ? isPresent(room, c.id) : false,
+        accountName: sheetAccounts[c.id]?.playerName || null,
+        hasPassword: !!passwordRecordFor(c.id),
         core: CORE_CHARACTER_IDS.includes(c.id), savedAt: c.savedAt || 0 };
     }).sort((a, b) => (b.core - a.core) || a.name.localeCompare(b.name)),
     snapshots: tableSnapshots.map((x) => ({ id: x.id, name: x.name, createdAt: x.createdAt,
@@ -1465,6 +1535,7 @@ function sanitizeCharacter(raw) {
   const c = {
     id, name: text(raw.name, seed?.name || 'Aventureiro', 60),
     cls: text(raw.cls, seed?.cls || 'Aventureiro', 40),
+    species: typeof raw.species === 'string' ? raw.species.trim().slice(0, 60) : (seed?.species || ''),
     subclass: typeof raw.subclass === 'string' ? raw.subclass.trim().slice(0, 60) : '',
     level: num(raw.level, seed?.level || 1, 1, 10),
     maxHp: num(raw.maxHp, seed?.maxHp || 10, 1, 300),
@@ -2198,34 +2269,57 @@ async function handle(client, raw) {
   const isHost = room && room.hostId === client.playerId;
 
   if (m.type === 'create_room' || m.type === 'join_room') {
-    const r = m.type === 'create_room' ? newRoom() : rooms[String(m.code || '').toUpperCase()];
-    if (!r) return err('Sala não encontrada. Confira o código do convite.');
     const playerName = String(m.playerName || '').trim().slice(0, 40);
     if (!playerName) return err('Diga seu nome de jogador para entrar.');
+    const origin = client.ip || 'local';
     let charId = m.characterId;
+    let imported = null; // ficha nova (manual ou importada e confirmada na prévia)
     if (m.newCharacter) {
       const n = m.newCharacter;
       if (!String(n.name || '').trim()) return err('O personagem novo precisa de um nome.');
-      charId = 'c' + uid(4);
-      const num = (v, def, a, b) => clamp(Number.isFinite(+v) ? +v : def, a, b);
-      r.characters[charId] = { id: charId, name: String(n.name).slice(0, 60), cls: String(n.cls || 'Aventureiro').slice(0, 40),
-        level: num(n.level, 1, 1, 10), hp: num(n.hp, 10, 1, 200), maxHp: num(n.hp, 10, 1, 200), ac: num(n.ac, 12, 5, 30),
-        init: num(n.init, 0, -5, 10),
-        attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) => [k, num(n.attrs?.[k], 10, 3, 20)])),
-        attack: { name: String(n.attackName || 'Ataque').slice(0, 40), bonus: num(n.attackBonus, 3, -5, 15), dice: [4,6,8,10,12].includes(+n.attackDice) ? +n.attackDice : 8, dmgBonus: num(n.dmgBonus, 0, -5, 15) },
-        photo: validPhoto(n.photo),
-        ownerId: null, objective: String(n.objective || '').slice(0, 120) };
+      const pin = String(m.accountPassword || '');
+      if (!/^\d{8}$/.test(pin))
+        return err('Crie uma senha de 8 dígitos (só números) para a sua conta: ela protege a ficha e você usa nome + senha para voltar.');
+      if (accountByPlayerName(playerName))
+        return err(`Já existe uma conta com o nome de jogador "${playerName}". Entre com sua ficha salva e sua senha, ou escolha outro nome.`);
+      imported = sanitizeCharacter(normalizeNewCharacterInput(n));
+      if (!imported) return err('Não consegui montar essa ficha. Confira a prévia e tente de novo.');
+      imported.ownerName = playerName;
+      charId = imported.id;
+    } else {
+      if (!characterLibrary[charId] && !Object.values(rooms).some((r) => r.characters[charId]))
+        return err('Escolha um personagem ou importe uma ficha nova.');
+      const check = verifySheetPassword(charId, m.sheetPassword ?? m.password, origin);
+      if (!check.ok) return err(check.error);
+      const accName = check.record?.playerName;
+      if (accName && normalizePlayerName(accName) !== normalizePlayerName(playerName))
+        return err('Essa ficha pertence a outra conta. Entre com o nome de jogador e a senha da conta dela.');
+    }
+    const r = m.type === 'create_room' ? newRoom() : rooms[String(m.code || '').toUpperCase()];
+    if (!r) return err('Sala não encontrada. Confira o código do convite.');
+    if (imported) {
+      r.characters[charId] = { ...clone(imported), ownerId: null };
+      ensureCharacter(r.characters[charId]);
+      characterLibrary[charId] = libraryCopy(r.characters[charId], r);
+      characterLibrary[charId].savedAt = Date.now();
+      r.characters[charId].savedAt = characterLibrary[charId].savedAt;
+      setSheetPassword(charId, String(m.accountPassword), playerName); // conta + ficha salvas juntas (só hash)
+      writeLibrary();
     }
     // Retomada: se a biblioteca tem versão mais nova da ficha (outra sala,
     // sessão anterior), ela vale — ninguém perde nível/XP/foto/edições.
-    if (!m.newCharacter && characterLibrary[charId]
+    if (!imported && characterLibrary[charId]
       && (characterLibrary[charId].savedAt || 0) > (r.characters[charId]?.savedAt || 0)) {
       const keepOwner = r.characters[charId]?.ownerId || null;
       r.characters[charId] = { ...clone(characterLibrary[charId]), ownerId: keepOwner };
       ensureCharacter(r.characters[charId]);
     }
+    if (!imported && !r.characters[charId] && characterLibrary[charId]) {
+      r.characters[charId] = { ...clone(characterLibrary[charId]), ownerId: null };
+      ensureCharacter(r.characters[charId]);
+    }
     const ch = r.characters[charId];
-    if (!ch) return err('Escolha um personagem ou adicione um novo com a ficha.');
+    if (!ch) return err('Escolha um personagem ou importe uma ficha nova.');
     if (ch.ownerId && r.players[ch.ownerId]?.connected) return err(`${ch.name} já está sendo jogado por outra pessoa nesta sala.`);
     if (m.photo) {
       const own = validPhoto(m.photo);
@@ -2615,6 +2709,7 @@ async function handle(client, raw) {
       ensureCharacter(ch);
       ch.name = text(f.name, ch.name, 60);
       ch.cls = text(f.cls, ch.cls, 40);
+      ch.species = typeof f.species === 'string' ? f.species.trim().slice(0, 60) : ch.species;
       ch.subclass = typeof f.subclass === 'string' ? f.subclass.trim().slice(0, 60) : ch.subclass;
       ch.maxHp = num(f.maxHp, ch.maxHp, 1, 300);
       ch.hp = clamp(num(f.hp, ch.hp, 0, 300), 0, ch.maxHp);
@@ -2720,6 +2815,9 @@ async function handle(client, raw) {
         copy.name = `${target.name} (cópia)`.slice(0, 60);
         copy.ownerId = null; copy.ownerName = null;
         const c = putCharacterEverywhere(room, copy);
+        const srcRecord = passwordRecordFor(charId);
+        if (srcRecord) { sheetAccounts[c.id] = { playerName: null, passwordHash: srcRecord.passwordHash,
+          saltId: srcRecord.saltId || charId, createdAt: Date.now(), updatedAt: Date.now() }; writeAccounts(); }
         done(`📄 O anfitrião duplicou a ficha de ${target.name} como ${c.name}.`);
         break;
       }
@@ -2731,6 +2829,7 @@ async function handle(client, raw) {
         if (!CORE_CHARACTER_IDS.includes(charId) && !m.confirm)
           return err(`Confirme para apagar a ficha de ${target.name}.`);
         const name = target.name;
+        delete sheetAccounts[charId]; writeAccounts();
         delete characterLibrary[charId];
         delete room.characters[charId];
         room.turnOrder = room.turnOrder.filter((id) => id !== charId);
@@ -2796,6 +2895,15 @@ async function handle(client, raw) {
         done(`🗑️ O anfitrião apagou o save nomeado "${gone.name}".`);
         break;
       }
+      if (action === 'reset_password') {
+        if (needTarget()) break;
+        if (!m.confirm) return err(`Confirme para gerar uma senha temporária nova para a ficha de ${target.name}.`);
+        const tempPin = String(crypto.randomInt(10000000, 100000000));
+        setSheetPassword(charId, tempPin, sheetAccounts[charId]?.playerName ?? null);
+        client.sendObj({ type: 'host_password_reset', characterId: charId, name: target.name, tempPassword: tempPin });
+        done(`🔐 O anfitrião gerou uma senha temporária nova para a ficha de ${target.name} (mostrada uma única vez, só para o anfitrião).`);
+        break;
+      }
       return err('Ação de save desconhecida.');
     }
     case 'export_characters': {
@@ -2836,17 +2944,228 @@ async function handle(client, raw) {
   }
 }
 
+// ---------- Importar ficha nova (tela inicial, antes de entrar) ----------
+// PDF, imagem ou texto colado (ex.: D&D Beyond). A IA do jogo (Groq) faz a
+// leitura completa e devolve a ficha no mesmo padrão das outras; o jogador
+// confere/corrige na prévia editável antes de salvar com conta+senha.
+// Sem Groq: parser de texto básico + preenchimento manual guiado na prévia.
+const IMPORT_MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB por arquivo
+const importAttempts = new Map();
+function importRateLimited(origin) {
+  const now = Date.now();
+  const att = importAttempts.get(origin);
+  if (att && now - att.first < 600000 && att.count >= 12) return true;
+  importAttempts.set(origin, { first: att && now - att.first < 600000 ? att.first : now,
+    count: att && now - att.first < 600000 ? att.count + 1 : 1 });
+  return false;
+}
+// Entrada do formulário/prévia -> objeto no formato de sanitizeCharacter.
+function normalizeNewCharacterInput(n) {
+  const lines = (v) => Array.isArray(v) ? v
+    : typeof v === 'string' ? v.split(/[\n;]+/).map((x) => x.trim()).filter(Boolean) : [];
+  return {
+    id: 'c' + uid(4),
+    name: n.name, cls: n.cls, species: n.species, subclass: n.subclass,
+    level: n.level, hp: n.hp, maxHp: n.maxHp ?? n.hp, ac: n.ac, init: n.init,
+    speed: n.speed, xp: n.xp, attrs: n.attrs,
+    attack: n.attack && typeof n.attack === 'object' ? n.attack
+      : { name: n.attackName, bonus: n.attackBonus, dice: n.attackDice, dmgBonus: n.dmgBonus },
+    photo: n.photo, objective: n.objective, background: n.background,
+    skillsProficient: lines(n.skillsProficient),
+    equipment: lines(n.equipment), spells: lines(n.spells),
+    extraFeatures: Array.isArray(n.extraFeatures) ? n.extraFeatures
+      : lines(n.features).map((name) => ({ level: 1, name, desc: '' })),
+  };
+}
+const CLASS_PT = { monk: 'Monge', druid: 'Druida', warlock: 'Bruxo', fighter: 'Guerreiro', maga: 'Mago', clériga: 'Clérigo', cleriga: 'Clérigo', ladina: 'Ladino', patrulheira: 'Patrulheiro', paladina: 'Paladino', bárbara: 'Bárbaro', barbara: 'Bárbaro', feiticeira: 'Feiticeiro', bruxa: 'Bruxo', guerreira: 'Guerreiro',
+  wizard: 'Mago', cleric: 'Clérigo', rogue: 'Ladino', ranger: 'Patrulheiro', paladin: 'Paladino',
+  barbarian: 'Bárbaro', bard: 'Bardo', sorcerer: 'Feiticeiro', artificer: 'Artífice' };
+const SKILL_EN = { 'Acrobatics': 'Acrobacia', 'Animal Handling': 'Lidar com Animais', 'Arcana': 'Arcanismo',
+  'Athletics': 'Atletismo', 'Deception': 'Enganação', 'History': 'História', 'Insight': 'Intuição',
+  'Intimidation': 'Intimidação', 'Investigation': 'Investigação', 'Medicine': 'Medicina',
+  'Nature': 'Natureza', 'Perception': 'Percepção', 'Performance': 'Atuação', 'Persuasion': 'Persuasão',
+  'Religion': 'Religião', 'Sleight of Hand': 'Prestidigitação', 'Stealth': 'Furtividade', 'Survival': 'Sobrevivência' };
+// Parser básico (sem IA): lê os campos mais comuns de ficha em texto PT/EN.
+function parseSheetText(rawText) {
+  const text = String(rawText || '').replace(/\r/g, '').slice(0, 60000);
+  const grab = (re) => { const m = text.match(re); return m ? m[1].trim() : ''; };
+  const num = (re) => { const v = parseInt(grab(re), 10); return Number.isFinite(v) ? v : undefined; };
+  const section = (labels) => {
+    const re = new RegExp(`(?:${labels})\\s*[:\\-]\\s*([\\s\\S]*?)(?=\\n\\s*(?:nome|name|classe|class|espécie|especie|species|raça|race|nível|nivel|level|pv|hp|ca|ac|equipamento|equipment|magias|spells|habilidades|features|background|história|historia|objetivo|objective|perícias|pericias|skills)\\s*[:\\-]|$)`, 'i');
+    return grab(re).replace(/\n+/g, ' ').trim();
+  };
+  const list = (value) => value.split(/[,;\n•·|]+/).map((x) => x.trim()).filter(Boolean).slice(0, 40);
+  let name = grab(/(?:nome|name|personagem|character)\s*[:\-]\s*([^\n,;]+)/i)
+    .replace(/\s+(?:classe|class|espécie|especie|species|raça|race|nível|nivel|level|pv|hp|ca|ac)\b.*$/i, '').trim();
+  if (!name) name = (text.split('\n').map((x) => x.trim()).filter(Boolean)[0] || '').slice(0, 60);
+  let cls = grab(/(?:classe|class)\s*[:\-]\s*([A-Za-zÀ-ÿ]+)/i);
+  let level = num(/(?:nível|nivel|level)\s*[:\-]?\s*(\d{1,2})/i);
+  const classLevel = text.match(/\b(Monge|Druida|Bruxo|Guerreiro|Mago|Clérigo|Clerigo|Ladino|Patrulheiro|Paladino|Bárbaro|Barbaro|Bardo|Feiticeiro|Monk|Druid|Warlock|Fighter|Wizard|Cleric|Rogue|Ranger|Paladin|Barbarian|Bard|Sorcerer|Artificer)\b[^\n]{0,20}?\b(?:nível|nivel|level)?\s*(\d{1,2})?\b/i);
+  if (!cls && classLevel) cls = classLevel[1];
+  if (!level && classLevel?.[2]) level = parseInt(classLevel[2], 10);
+  cls = CLASS_PT[String(cls || '').toLowerCase()] || cls || 'Aventureiro';
+  cls = cls.charAt(0).toUpperCase() + cls.slice(1);
+  const species = grab(/(?:espécie|especie|species|raça|raca|race|ancestralidade|ancestry)\s*[:\-]\s*([^\n,;]+)/i)
+    || grab(/\b(Humano|Human|Elfo|Elf|Drow|Anão|Anao|Dwarf|Halfling|Dragonborn|Draconato|Tiefling|Gnomo|Gnome|Meio-orc|Half-Orc|Orc|Golias|Goliath|Aasimar)\b/i);
+  const subclass = grab(/(?:subclasse|subclass|tradição|tradicao|círculo|circulo|patrono|arquétipo|arquetipo)\s*[:\-]\s*([^\n,;]+)/i);
+  const maxHp = num(/(?:PV|HP|hit points|pontos de vida)\s*(?:máx|max|maximum|total)?\s*[:\-]?\s*(\d{1,3})/i);
+  const ac = num(/(?:CA|AC|armor class|classe de armadura)\s*[:\-]?\s*(\d{1,2})/i);
+  const init = num(/(?:iniciativa|initiative)\s*[:\-]?\s*([+-]?\d{1,2})/i);
+  let speed = num(/(?:deslocamento|speed|velocidade)\s*[:\-]?\s*(\d{1,3})\s*(?:m\b|metros)/i);
+  if (!speed) { const ft = num(/(?:deslocamento|speed|velocidade)\s*[:\-]?\s*(\d{1,3})\s*(?:ft|pés|pes)/i);
+    if (ft) speed = Math.round(ft * 0.3); }
+  const attrPatterns = { FOR: ['FOR', 'STR', 'Força', 'Strength'], DES: ['DES', 'DEX', 'Destreza', 'Dexterity'],
+    CON: ['CON', 'Constituição', 'Constituicao', 'Constitution'], INT: ['INT', 'Inteligência', 'Inteligencia', 'Intelligence'],
+    SAB: ['SAB', 'WIS', 'Sabedoria', 'Wisdom'], CAR: ['CAR', 'CHA', 'Carisma', 'Charisma'] };
+  const attrs = {};
+  for (const [key, labels] of Object.entries(attrPatterns)) {
+    for (const label of labels) {
+      const v = num(new RegExp(`\\b${label}\\b\\s*[:\\-]?\\s*(\\d{1,2})\\b`, 'i'));
+      if (v && v >= 3 && v <= 24) { attrs[key] = v; break; }
+    }
+    attrs[key] ??= 10;
+  }
+  const skillsProficient = [];
+  for (const skill of Object.keys(ALL_SKILLS)) if (new RegExp(skill, 'i').test(text)) skillsProficient.push(skill);
+  for (const [en, pt] of Object.entries(SKILL_EN))
+    if (new RegExp(en, 'i').test(text) && !skillsProficient.includes(pt)) skillsProficient.push(pt);
+  const attackMatch = text.match(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,30}?)\s*\+(\d{1,2})\b[^\n]{0,30}?\bd(4|6|8|10|12)\b\s*(?:\+\s*(\d{1,2}))?/i);
+  const spells = list(section('magias|spells|truques|cantrips'));
+  const equipment = list(section('equipamento|equipment|itens|items|inventário|inventario'));
+  const features = list(section('habilidades|features|características|caracteristicas|talentos|feats'));
+  const background = section('background|história|historia|backstory|personalidade');
+  const objective = section('objetivo|objective|meta|ideal');
+  return sanitizeCharacter({
+    id: 'c' + uid(4), name: name || 'Aventureiro importado', cls, species, subclass,
+    level: level || 1, hp: maxHp || 10, maxHp: maxHp || 10, ac: ac || 12,
+    init: init ?? Math.floor((attrs.DES - 10) / 2), speed: speed || 9, attrs,
+    attack: attackMatch
+      ? { name: attackMatch[1].trim().slice(0, 40), bonus: +attackMatch[2], dice: +attackMatch[3], dmgBonus: +(attackMatch[4] || 0) }
+      : { name: 'Ataque', bonus: 3, dice: 8, dmgBonus: 0 },
+    skillsProficient, spells, equipment, background: background.slice(0, 1200),
+    objective: objective.slice(0, 160),
+    extraFeatures: features.map((f) => ({ level: 1, name: f.slice(0, 80), desc: '' })),
+  });
+}
+// PDF sem dependências: infla os streams (FlateDecode) e colhe o texto dos
+// operadores Tj/TJ. PDF escaneado (só imagem) devolve vazio -> pedir imagem/texto.
+function extractPdfText(buffer) {
+  const raw = buffer.toString('latin1');
+  const chunks = [];
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let m;
+  while ((m = streamRe.exec(raw))) {
+    let content = m[1];
+    try { content = zlib.inflateSync(Buffer.from(content, 'latin1')).toString('latin1'); } catch { /* stream sem compressão */ }
+    for (const t of content.matchAll(/\((?:\\.|[^()\\]){1,500}\)\s*(?:Tj|'|")/g))
+      chunks.push(t[0].slice(1, t[0].lastIndexOf(')')));
+    for (const t of content.matchAll(/\[((?:\((?:\\.|[^()\\])*\)|[^\]]){1,2000})\]\s*TJ/g))
+      for (const part of t[1].matchAll(/\((?:\\.|[^()\\])*\)/g)) chunks.push(part[0].slice(1, -1));
+    if (/\bT\*|\bTd\b|\bTD\b/.test(content)) chunks.push('\n');
+  }
+  return chunks.join(' ')
+    .replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n').replace(/\\r/g, ' ')
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 60000);
+}
+const IMPORT_SCHEMA = '{"name":"","species":"","cls":"","subclass":"","level":1,"maxHp":10,"hp":10,"ac":12,"init":0,"speed":9,"attrs":{"FOR":10,"DES":10,"CON":10,"INT":10,"SAB":10,"CAR":10},"skillsProficient":["Percepção"],"attack":{"name":"Espada longa","bonus":5,"dice":8,"dmgBonus":3},"spells":[],"equipment":[],"extraFeatures":[{"level":1,"name":"Habilidade","desc":"o que faz"}],"background":"","objective":""}';
+// Leitura completa pela IA do jogo. Imagem vai para o modelo de visão da Groq.
+async function groqImportSheet({ text, imageDataUrl }) {
+  if (!GROQ_KEY) return { ok: false, reason: 'GROQ_API_KEY não configurada' };
+  const system = [
+    'IMPORTAR_FICHA_JSON: você lê uma ficha de personagem de D&D 2024 (ex.: D&D Beyond) e extrai TODAS as informações presentes, sem inventar o que não estiver na ficha.',
+    'Responda SOMENTE com JSON válido neste formato: ' + IMPORT_SCHEMA,
+    'Regras: nomes de classe/perícia em português (Monk=Monge, Druid=Druida, Warlock=Bruxo, Fighter=Guerreiro, Wizard=Mago, Cleric=Clérigo, Rogue=Ladino, Ranger=Patrulheiro, Paladin=Paladino, Barbarian=Bárbaro, Bard=Bardo, Sorcerer=Feiticeiro); atributos FOR/DES/CON/INT/SAB/CAR; deslocamento em metros (30 ft = 9 m); perícias proficientes só com os nomes: ' + Object.keys(ALL_SKILLS).join(', ') + '.',
+    'attack é o ataque principal da ficha (nome, bônus total, dado de dano, bônus de dano). extraFeatures: habilidades/características/talentos com nível e descrição curta do que fazem. background: resumo fiel da história/persona. objective: objetivo do personagem se constar, senão uma frase coerente com a ficha.',
+  ].join('\n');
+  const userContent = imageDataUrl
+    ? [{ type: 'text', text: 'Leia esta imagem de ficha de personagem e extraia tudo no JSON pedido.' },
+       { type: 'image_url', image_url: { url: imageDataUrl } }]
+    : `Leia esta ficha de personagem e extraia tudo no JSON pedido:\n\n${String(text || '').slice(0, 30000)}`;
+  try {
+    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: imageDataUrl ? GROQ_VISION_MODEL : GROQ_MODEL,
+        temperature: 0.2, max_tokens: 2200,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }] }),
+      signal: AbortSignal.timeout(Math.max(GROQ_TIMEOUT_MS, 25000)),
+    });
+    if (!res.ok) return { ok: false, reason: `Groq respondeu ${res.status}` };
+    const j = await res.json();
+    const content = String(j.choices?.[0]?.message?.content || '');
+    const parsed = JSON.parse(content.slice(content.indexOf('{'), content.lastIndexOf('}') + 1));
+    const character = sanitizeCharacter({ ...parsed, id: 'c' + uid(4) });
+    if (!character) return { ok: false, reason: 'a IA não conseguiu montar a ficha' };
+    setAiStatus('groq', 'IA leu e implementou uma ficha importada');
+    return { ok: true, character };
+  } catch (e) {
+    return { ok: false, reason: e.name === 'TimeoutError' || e.name === 'AbortError' ? 'a IA demorou demais para ler a ficha' : 'falha ao ler a ficha com a IA' };
+  }
+}
+async function readJsonBody(req, limitBytes) {
+  const chunks = []; let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limitBytes) throw new Error('arquivo grande demais');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+}
+
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon' };
 const lastVoiceTest = new Map();
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const json = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
+  if (url.pathname === '/api/import-sheet' && req.method === 'POST') {
+    const origin = req.socket.remoteAddress || 'local';
+    if (importRateLimited(origin))
+      return json(429, { ok: false, error: 'Muitas importações seguidas. Aguarde alguns minutos e tente de novo.' });
+    let body;
+    try { body = await readJsonBody(req, 9 * 1024 * 1024); }
+    catch { return json(413, { ok: false, error: `Arquivo grande demais ou inválido. Limite de ${IMPORT_MAX_FILE_BYTES / 1024 / 1024} MB por ficha.` }); }
+    let text = typeof body.text === 'string' ? body.text.slice(0, 60000) : '';
+    let imageDataUrl = '';
+    if (body.fileDataUrl) {
+      const m = String(body.fileDataUrl).match(/^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i);
+      if (!m) return json(400, { ok: false, error: 'Arquivo inválido. Envie PDF, imagem (JPG/PNG/WebP) ou texto da ficha.' });
+      const mime = m[1].toLowerCase();
+      const buffer = Buffer.from(m[2], 'base64');
+      if (buffer.length > IMPORT_MAX_FILE_BYTES)
+        return json(413, { ok: false, error: `Arquivo grande demais (${(buffer.length / 1024 / 1024).toFixed(1)} MB). Limite de ${IMPORT_MAX_FILE_BYTES / 1024 / 1024} MB.` });
+      if (mime === 'application/pdf') {
+        text = extractPdfText(buffer);
+        if (text.replace(/\s/g, '').length < 40)
+          return json(400, { ok: false, error: 'Não achei texto nesse PDF (parece escaneado). Envie uma foto/print da ficha ou cole o texto dela.' });
+      } else if (/^image\/(jpeg|png|webp)$/.test(mime)) {
+        imageDataUrl = body.fileDataUrl;
+      } else if (mime.startsWith('text/')) {
+        text = buffer.toString('utf8').slice(0, 60000);
+      } else {
+        return json(400, { ok: false, error: 'Formato não aceito. Envie PDF, imagem (JPG/PNG/WebP) ou cole o texto da ficha.' });
+      }
+    }
+    if (!text.trim() && !imageDataUrl)
+      return json(400, { ok: false, error: 'Envie o PDF/imagem da ficha ou cole o texto dela para a IA ler.' });
+    if (imageDataUrl && !GROQ_KEY)
+      return json(400, { ok: false, error: 'Leitura de imagem precisa da IA ligada (Groq). Cole o texto da ficha ou preencha manualmente na prévia.' });
+    const ai = await groqImportSheet({ text, imageDataUrl });
+    if (ai.ok) return json(200, { ok: true, source: 'groq', character: ai.character,
+      note: 'A IA leu a ficha inteira. Confira a prévia, corrija o que quiser e crie sua conta com senha de 8 dígitos.' });
+    if (imageDataUrl)
+      return json(502, { ok: false, error: `Não consegui ler a imagem agora (${ai.reason}). Tente de novo, envie o PDF ou cole o texto da ficha.` });
+    const parsed = parseSheetText(text);
+    return json(200, { ok: true, source: 'parser', character: parsed,
+      note: `Leitura automática básica (${ai.reason}). Confira e complete a prévia antes de salvar.` });
+  }
   if (url.pathname === '/api/characters') {
     for (const r of Object.values(rooms)) syncLibraryFromRoom(r);
     return json(200, { ok: true, characters: Object.values(characterLibrary).map((c) => ({
-      id: c.id, name: c.name, cls: c.cls, level: c.level, hp: c.hp, maxHp: c.maxHp,
-      ac: c.ac, xp: c.xp || 0, photo: c.photo || '', ownerName: c.ownerName || null })) });
+      id: c.id, name: c.name, cls: c.cls, species: c.species || '', level: c.level, hp: c.hp, maxHp: c.maxHp,
+      ac: c.ac, xp: c.xp || 0, photo: c.photo || '', ownerName: c.ownerName || null,
+      accountName: sheetAccounts[c.id]?.playerName || null,
+      requiresPassword: !!passwordRecordFor(c.id) })) });
   }
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
     characters: Object.keys(characterLibrary).length,
@@ -2895,6 +3214,7 @@ server.on('upgrade', (req, socket) => {
   socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade',
     `Sec-WebSocket-Accept: ${wsAccept(req.headers['sec-websocket-key'])}`, '', ''].join('\r\n'));
   const client = new WSClient(socket);
+  client.ip = req.socket.remoteAddress || 'local';
   const onClose = () => {
     if (client.room) {
       client.room.clients.delete(client);
