@@ -115,6 +115,18 @@ const SEED_SHEETS = {
 const feat = (name, desc) => ({ name, desc });
 // Habilidades por classe e nível, em linguagem prática (o que faz na mesa).
 const CLASS_FEATURES = {
+  Bardo: {
+    1: [feat('Inspiração Bardica', 'Ação bônus: inspire um aliado a até 18 m que possa ver ou ouvir você; ele ganha um dado de Inspiração (d6 no nível 1) para somar a um teste que falhou, dentro de 1 hora. Usos = seu modificador de Carisma, recuperam em descanso longo.'), feat('Conjuração de Bardo', 'Magias com Carisma; instrumento musical como foco. Espaços de magia recuperam em descanso longo.')],
+    2: [feat('Pau pra Toda Obra', 'Some metade da proficiência a testes de atributo sem proficiência.'), feat('Especialização', 'Dobre a proficiência em duas perícias.')],
+    3: [feat('Subclasse de Bardo', 'Você escolhe seu colégio (ex.: Conhecimento, Bravura, Dança, Glamour).')],
+    4: [feat('Aumento de Atributo ou Talento', 'Escolha melhorar atributos ou pegar um talento.')],
+    5: [feat('Fonte de Inspiração', 'Inspiração Bardica recupera também em descanso curto e o dado vira d8.')],
+    6: [feat('Característica de Subclasse', 'Poder novo do seu colégio.'), feat('Contra-Encanto', 'Reação musical contra medo/encanto em você e aliados.')],
+    7: [feat('Magias de 4º círculo', 'Seus espaços e magias crescem.')],
+    8: [feat('Aumento de Atributo ou Talento', 'Nova escolha de atributos ou talento.')],
+    9: [feat('Especialização', 'Dobre a proficiência em mais duas perícias.')],
+    10: [feat('Segredos Mágicos', 'Aprenda magias de qualquer lista.')],
+  },
   Monge: {
     1: [feat('Artes Marciais', 'Golpe desarmado com dado de dano próprio e um golpe extra como ação bônus.'), feat('Defesa sem Armadura', 'CA = 10 + DES + SAB sem usar armadura nem escudo.')],
     2: [feat('Foco do Monge', 'Pontos de Foco (= seu nível) para Rajada de Golpes, Defesa Paciente e Passo do Vento.'), feat('Movimento sem Armadura', '+3 m de deslocamento.'), feat('Metabolismo Incomum', 'Ao rolar iniciativa, recupera todos os Pontos de Foco e PV uma vez por descanso longo.')],
@@ -159,6 +171,15 @@ function resourcesFor(c, level = c.level) {
   if (c.cls === 'Druida') {
     out.push({ name: 'Forma Selvagem', value: level >= 2 ? '2 usos' : '0 (libera no nível 2)', desc: 'Virar fera conhecida. Recupera em descanso curto/longo.' });
     out.push({ name: 'Espaços de magia', value: (DRUID_SLOTS[level] || []).map((n, i) => `${n} de ${i + 1}º`).join(', '), desc: `CD de magia ${8 + profBonusFor(level) + attrMod(c.attrs.SAB)}, ataque de magia +${profBonusFor(level) + attrMod(c.attrs.SAB)} (Sabedoria).` });
+  }
+  if (c.cls === 'Bardo') {
+    const die = level >= 10 ? 'd10' : level >= 5 ? 'd8' : 'd6';
+    out.push({ name: 'Inspiração Bardica', value: `${Math.max(1, attrMod(c.attrs.CAR))} usos (${die})`, desc: `Ação bônus, aliado a até 18 m soma o ${die} a um teste que falhou. Recupera em descanso ${level >= 5 ? 'curto ou longo' : 'longo'}.` });
+    out.push({ name: 'Espaços de magia', value: (DRUID_SLOTS[level] || []).map((n, i) => `${n} de ${i + 1}º`).join(', '), desc: `CD de magia ${8 + profBonusFor(level) + attrMod(c.attrs.CAR)}, ataque de magia +${profBonusFor(level) + attrMod(c.attrs.CAR)} (Carisma).` });
+  }
+  if (['Mago', 'Clérigo', 'Feiticeiro', 'Paladino', 'Patrulheiro'].includes(c.cls)) {
+    const attr = c.cls === 'Clérigo' || c.cls === 'Patrulheiro' ? 'SAB' : c.cls === 'Mago' ? 'INT' : 'CAR';
+    out.push({ name: 'Espaços de magia', value: (DRUID_SLOTS[level] || []).map((n, i) => `${n} de ${i + 1}º`).join(', '), desc: `CD de magia ${8 + profBonusFor(level) + attrMod(c.attrs[attr])}, ataque de magia +${profBonusFor(level) + attrMod(c.attrs[attr])}.` });
   }
   if (c.cls === 'Bruxo') {
     const slots = level >= 2 ? 2 : 1, circle = Math.min(5, Math.ceil(level / 2));
@@ -584,6 +605,7 @@ function attackRollModifier(attacker, target, attackName = '', actionText = '') 
     notes.push(ranged ? `${target.name} caído é alvo difícil à distância (−2)` : `${target.name} caído fica exposto de perto (+2)`);
   }
   if (target && hasCondition(target, 'Desequilibrado')) { mod += 2; notes.push(`${target.name} desequilibrado fica exposto (+2)`); consume.push([target, 'Desequilibrado']); }
+  if (target && hasCondition(target, 'Defendendo')) { mod -= 2; notes.push(`${target.name} está defendendo (−2 no ataque)`); consume.push([target, 'Defendendo']); }
   return { mod, notes, consume };
 }
 function consumeAttackModifiers(plan) {
@@ -874,6 +896,9 @@ const presentCount = (room) => presentCharacters(room).length;
 const soloRoom = (room) => presentCount(room) === 1;
 // Sessão solo: nenhuma narração no plural nem "grupo" fingindo companhia.
 function soloText(room, text) {
+  text = String(text).replace(/\bem a /g, 'na ').replace(/\bem o /g, 'no ')
+    .replace(/\bde a /g, 'da ').replace(/\bde o /g, 'do ')
+    .replace(/\bpara a a /g, 'para a ').replace(/\bVocê já sabem\b/g, 'Você já sabe');
   if (!soloRoom(room) || !text) return text;
   return String(text)
     .replace(/Vocês deixam/g, 'Você deixa').replace(/Vocês entram/g, 'Você entra')
@@ -1036,7 +1061,7 @@ const TRAVEL = [
 // Anúncio para a sala inteira (gritar/perguntar a todos) NÃO é conversa com
 // um NPC específico: o alvo é a multidão, e é ela que reage.
 function isCrowdAnnouncement(t) {
-  const loud = /(grit|berr|anunci|falar (bem )?alto|voz alta|em voz alta|subir (na|em cima da) (mesa|cadeira|banco))/.test(t);
+  const loud = /(grit|berr|anunci|falar (bem )?alto|voz alta|em voz alta|(subir|subo) (na|numa|em cima da|em cima de uma) (mesa|cadeira|banco))/.test(t);
   const audience = /(quem sabe|alguém sabe|alguem sabe|todos|taverna inteira|salão inteiro|salao inteiro|geral|bem alto|para a taverna|pra taverna|para o salão|pra todo mundo|para todo mundo)/.test(t);
   const specificTarget = /(gritar com|grito com|na cara d|para a marta|pra marta|para o tomás|para a bruna|para o élio|com a marta|com o tomás|com a bruna|com o élio)/.test(t);
   return loud && audience && !specificTarget;
@@ -1054,8 +1079,11 @@ function interpretAction(room, char, rawText) {
   const talksToNpc = NPCS.some((n) => n.match.test(t))
     || /(morador|guarda|goblin|rak|pipo|grupo|todos)/.test(t) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
 
-  // 1) Pergunta/explicação: nunca rolagem, nunca consome turno.
-  if (isQuestion(t) && !/(intimid|ameaç|ameac|agarr|pescoço|pescoco)/.test(t))
+  // 1) Pergunta/explicação PURA: nunca rolagem, nunca consome turno. Mas
+  // ação social escrita como pergunta ("flerto com a Marta e pergunto...")
+  // é ação no jogo, não dúvida ao Mestre.
+  const socialAction = /(flert|seduz|charme|galante|convers|intimid|ameaç|ameac|agarr|grit|berr|anunci|subo numa cadeira|subir na mesa|oferecer|suborn|pagar uma rodada)/.test(t);
+  if (isQuestion(t) && !socialAction)
     return { kind: 'answer', text: answerQuestion(room, char, t) };
 
   // 1b) Fala ambígua sem alvo: o Mestre pergunta, nunca inventa.
@@ -1096,6 +1124,10 @@ function interpretAction(room, char, rawText) {
     return { kind: 'test', test: makeTest('scare-wolves', calm ? 'Lidar com Animais' : 'Intimidação', 12,
       `${char.name} enche o peito e solta um grito super alto na cara dos lobos, entre as árvores da floresta. Os lobos recuam um passo, orelhas baixas, medindo se aquilo é presa ou predador maior.`, char) };
   }
+  if (scareVerb && /(assust|espant|intimid|grit|berr|rosn)[^.!?]{0,30}(lobo|lobos)/.test(t) && story.encounter !== 'wolves' && story.stage !== 2)
+    return { kind: 'answer', text: `Espera, ${char.name}: não há lobos aqui em ${s.place} para assustar. Os lobos rondam a floresta, seguindo a trilha depois da vila. Quer ir para a floresta atrás dos rastros, ou fazer outra coisa aqui?` };
+  if (scareVerb && /(assust|espant|intimid|grit|berr)[^.!?]{0,30}(goblin|goblins|rak)/.test(t) && story.stage < 3 && !NPCS.some((n) => n.match.test(t)))
+    return { kind: 'answer', text: `Espera, ${char.name}: nenhum goblin está aqui em ${s.place} para ouvir o grito. Eles se escondem fora da vila. Quer investigar aqui, seguir os rastros na floresta, ou me dizer outro alvo?` };
   if (scareVerb && /(goblin|goblins|rak)/.test(t) && story.stage >= 3)
     return { kind: 'test', test: makeTest('scare-goblins', 'Intimidação', 13,
       `${char.name} grita para os goblins em ${s.place}, voz ecoando nas pedras. Eles se encolhem, cimitarras tremendo, sem saber se fogem ou atacam.`, char, { npcId: 'goblin' }) };
@@ -1134,8 +1166,11 @@ function interpretAction(room, char, rawText) {
   // Viajar para outro local vem antes de conversar (ex.: "vamos para a vila
   // falar com o prefeito" é viagem; a conversa acontece ao chegar).
   const travelVerbEarly = /(ir|vamos|vou|segu|cheg|entr|avanç|avanc|caminh|and|volt|retorn|part|sair|atravess)/.test(t);
-  const travelDestEarly = travelVerbEarly && !/(escond|furtiv|mansinho|silêncio|silencio)/.test(t)
-    ? TRAVEL.find((x) => x.match.test(t) && x.stage !== story.stage) : null;
+  const explicitDest = /(?:para|pra|até|ate|à|ao|na|no|em direção|em direcao)\s+(?:a\s+|o\s+)?(taverna|vila|praça|praca|floresta|trilha|mata|dungeon|encosta)/.test(t)
+    || /^(vamos|ir|seguir|entrar|sair|voltar|chegar)\b/.test(t);
+  const travelDestEarly = travelVerbEarly && explicitDest && (!talksToNpc || /^(vamos|ir|seguir|entrar|sair|voltar|chegar)\b/.test(t)) && !socialAction
+    && !/(escond|furtiv|mansinho|silêncio|silencio|rastro|pegada)/.test(t)
+    ? [...TRAVEL].reverse().find((x) => x.match.test(t) && x.stage !== story.stage) : null;
   if (travelDestEarly && !(travelDestEarly.stage >= 4 && story.stage < 3 && !story.flags.knowsDungeon)) {
     const from = s;
     setStage(room, travelDestEarly.stage);
@@ -1159,7 +1194,23 @@ function interpretAction(room, char, rawText) {
     return { kind: 'test', test: makeTest('deceive', 'Enganação', socialDc(room, npc.id, 13),
       pickVariant(leads, att.attempts), char, { npcId: npc.id, npcName: npc.name }) };
   }
-  if (talksToNpc || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar|seduz|charme|carisma)/.test(t)) {
+  // Mentira/golpe/disfarce: Enganação, não Persuasão.
+  if (/(mentir|mentira|enganar|golpe|mapa falso|fingir que|disfarç|disfarc|blefar|blefe|inventar uma história|inventar uma historia)/.test(t))
+    return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
+      `${char.name} capricha na atuação — ${rawText.charAt(0).toLowerCase() + rawText.slice(1)} — e observa se ${npc.short} morde a isca.`, char, { npcId: npc.id }) };
+
+  // Mão leve/furtividade explícita: teste da perícia, não conversa.
+  if (/(surrupiar|furtar|roubar|bolso|fechadura|destrancar|prestidigitação|prestidigitacao|mão leve|mao leve|esconder|furtiv)/.test(t)
+      && !/(convers|pergunt|flert|seduz)/.test(t))
+    return { kind: 'test', test: makeTest('sleight', /(esconder|furtiv)/.test(t) ? 'Furtividade' : 'Prestidigitação', 13,
+      `${char.name} disfarça a intenção — ${rawText.charAt(0).toLowerCase() + rawText.slice(1)} — dedos rápidos e cara de quem não fez nada.`, char, { npcId: npc.id }) };
+
+  if (talksToNpc || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar|seduz|charme|carisma|flert)/.test(t)) {
+    const npcHere = !npc.place || npc.place === s.id || (npc.id === 'elio' && story.stage <= 2);
+    if (talksToNpc && !npcHere) {
+      const where = npc.place === 'taverna' ? 'na Taverna do Javali Dourado' : npc.place === 'vila' ? 'na praça da vila' : 'em outro lugar da aventura';
+      return { kind: 'answer', text: `Espera, ${char.name}: ${npc.short} não está aqui em ${s.place} — ${npc.pronoun} fica ${where}. Quer ir até lá falar com ${npc.pronoun === 'ela' ? 'ela' : 'ele'}, ou fazer outra coisa aqui?` };
+    }
     const att = attitudeOf(room, npc.id);
     const seducing = /(seduz|charme|carisma|galante|flert)/.test(t);
     const bribe = /(suborn|pagar|ouro|moeda)/.test(t);
@@ -1255,8 +1306,15 @@ function interpretAction(room, char, rawText) {
     [/(acalm.*animal|domar|montar|cavalo|lobo)/, 'animal', 'Lidar com Animais', 12, 'se aproxima devagar, respeitando o animal'],
   ];
   for (const [match, intent, skill, dc, verb] of skillRules) {
-    if (match.test(t))
+    if (match.test(t)) {
+      if (intent === 'track' && story.stage < 2) {
+        setStage(room, 2);
+        const now = stageOf(room);
+        return { kind: 'test', test: makeTest(intent, skill, dc,
+          `${char.name} sai de ${s.place} e entra na floresta seguindo os rastros: pegadas na lama, galhos quebrados e cheiro de fumaça velha em ${now.place}.`, char) };
+      }
       return { kind: 'test', test: makeTest(intent, skill, dc, `${char.name} ${verb} em ${s.place}.`, char) };
+    }
   }
 
   // 9) Descansar/comer/comprar/preparar: consequência narrada, sem rolagem.
@@ -1625,9 +1683,11 @@ function hostSavesPayload(room) {
       roomCode: x.roomCode, characters: Object.keys(x.characters || {}).length,
       stage: x.story?.stage ?? 0 })) };
 }
-function sendHostSaves(room) {
+function sendHostSaves(room, force = false) {
   if (!room?.hostId) return;
   const payload = JSON.stringify(hostSavesPayload(room));
+  if (!force && room._lastHostSaves === payload) return; // sem spam a cada estado
+  room._lastHostSaves = payload;
   for (const c of room.clients) if (c.playerId === room.hostId) c.send(payload);
 }
 function putCharacterEverywhere(room, c) {
@@ -1786,7 +1846,7 @@ function log(room, text) { room.log.push({ at: Date.now(), text }); if (room.log
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1250, scene: 700, answer: 550, outcome: 950, test: 650, combat: 850, levelup: 800, xp: 650, dmanswer: 1600 };
+const NARRATION_CAPS = { opening: 1200, scene: 650, answer: 550, outcome: 800, test: 600, combat: 750, levelup: 700, xp: 550, dmanswer: 1400 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -1887,8 +1947,11 @@ function clearNarrationQueue(room) {
 }
 function skipNarration(room) {
   const q = queueFor(room);
+  q.nextStartAt = 0; // próxima fala começa já, sem esperar o áudio pulado
+  for (const item of q.items) if (item.pendingResolve) { item.pendingResolve(item.narration); item.pendingResolve = null; }
+  if (q.active?.pendingResolve) { q.active.pendingResolve(q.active.narration); q.active.pendingResolve = null; }
   if (q.active) { q.active.skip = true; return true; }
-  return false;
+  return true; // sempre libera a fila/agendamento, mesmo entre falas
 }
 async function waitNarration(room, item, totalMs) {
   let remaining = totalMs;
@@ -1923,7 +1986,10 @@ async function processNarrationQueue(room) {
         }
       }
       if (item.skip) { item.resolve(null); continue; }
-      const startedAt = Date.now() + NARRATION_START_MS; // todos os aparelhos começam juntos
+      // Texto/log/estado vão NA HORA; o áudio é agendado depois do anterior
+      // (startedAt futuro) e a fila do aparelho toca em sequência, sem corte.
+      const startedAt = Math.max(Date.now() + NARRATION_START_MS, q.nextStartAt || 0);
+      q.nextStartAt = startedAt + durationMs + 350;
       room.narration = { id, text, kind, paused: false, startedAt, durationMs,
         endsAt: startedAt + durationMs, audioUrl, provider, voiceError,
         queued: q.items.length };
@@ -1932,13 +1998,19 @@ async function processNarrationQueue(room) {
       log(room, `🎙️ Mestre: ${text}`);
       broadcast(room, { type: 'narration', narration: room.narration });
       broadcastState(room);
-      await waitNarration(room, item, NARRATION_START_MS + durationMs + 350);
-      item.resolve(room.narration);
+      // Combate espera o áudio acabar para o próximo turno (ritmo descrito),
+      // mas a fila continua transmitindo textos na hora — nada fica escondido
+      // atrás da voz. O resto resolve já.
+      if (kind === 'combat') {
+        item.pendingResolve = item.resolve;
+        const waitMs = Math.max(0, startedAt + durationMs + 350 - Date.now());
+        setTimeout(() => { if (item.pendingResolve) { item.pendingResolve(item.narration); item.pendingResolve = null; } if (q.active === item) q.active = null; }, waitMs);
+      } else item.resolve(room.narration);
     } catch (e) {
       console.error('Fila de narração falhou:', e.message);
       item.resolve(null);
     } finally {
-      if (q.active === item) q.active = null;
+      if (q.active === item && !item.pendingResolve) q.active = null;
     }
   }
   q.running = false;
@@ -2226,7 +2298,13 @@ function scriptedRulesAnswer(room, c, raw) {
   if (/(subclasse|guerreiro dos elementos|elementos)/.test(t) && c.cls === 'Monge')
     return `Guerreiro dos Elementos é a subclasse do monge no nível 3, ${c.name}: Sintonização Elemental dá alcance maior aos golpes e dano elemental — na nossa mesa, narrado como terra, pedra e tremor, que é o seu objetivo. No nível 6 vem a Explosão Elemental. A aba Level Up apresenta a escolha e aplica na ficha.`;
   const featHit = dch.features.find((f) => t.includes(f.name.toLowerCase().split('(')[0].trim()));
-  if (featHit) return `${featHit.name} (nível ${featHit.level}): ${featHit.desc} Na sua ficha, ${c.name}, isso já está ativo${dch.resources.length ? `; seus recursos agora: ${dch.resources.map((r) => `${r.name} ${r.value}`).join(', ')}` : ''}.`;
+  if (featHit) {
+    const known = {
+      'Inspiração Bardica': `Como ação bônus, você inspira um aliado a até 18 m que possa ver ou ouvir você: ele ganha seu dado de Inspiração (${c.level >= 10 ? 'd10' : c.level >= 5 ? 'd8' : 'd6'}) e, dentro de 1 hora, ao falhar num teste, pode rolar esse dado e somar ao total, virando a falha em sucesso. Você tem ${Math.max(1, attrMod(c.attrs.CAR))} usos (seu modificador de Carisma) e eles voltam em descanso ${c.level >= 5 ? 'curto ou longo' : 'longo'}. Na prática: guarde para o aliado que falhar por pouco num teste importante.`,
+      'Bardic Inspiration': `É a sua Inspiração Bardica: ação bônus, aliado a até 18 m ganha o dado d6 para somar a um teste que falhou, ${Math.max(1, attrMod(c.attrs.CAR))} usos por descanso longo.`,
+    }[featHit.name];
+    return `${featHit.name} (nível ${featHit.level}): ${known || featHit.desc || 'habilidade da sua ficha, ativa e pronta para usar em cena — descreva o uso na caixa de ação que o Mestre narra e pede o teste certo.'} Na sua ficha, ${c.name}, isso já está ativo${dch.resources.length ? `; seus recursos agora: ${dch.resources.map((r) => `${r.name} ${r.value}`).join(', ')}` : ''}.`;
+  }
   const nextFeat = dch.nextLevelPreview?.features.find((f) => t.includes(f.name.toLowerCase().split('(')[0].trim()));
   if (nextFeat) return `${nextFeat.name} você ganha no nível ${dch.nextLevelPreview.level}: ${nextFeat.desc} ${info.canLevelUp ? 'E você JÁ PODE subir de nível na aba Level Up!' : `Faltam ${info.missing} XP para lá.`}`;
   if (/(ponto|foco|rajada|defesa paciente|passo do vento)/.test(t) && c.cls === 'Monge')
@@ -2320,7 +2398,15 @@ async function monsterTurns(room) {
     const mon = room.combat.monsters.find((m) => m.id === entry.monsterId);
     if (!mon || mon.hp <= 0) { advanceTurn(room); continue; }
     const targets = presentCharacters(room).filter((c) => c.hp > 0);
-    if (!targets.length) { await narrate(room, 'O grupo caiu... mas a história não termina aqui. O Mestre encerra o combate para vocês se recuperarem.', 'combat'); room.combat = null; break; }
+    if (!targets.length) {
+      const solo = presentCharacters(room).length === 1;
+      for (const c of presentCharacters(room)) { c.hp = Math.max(c.hp, 1); c.conditions = []; c.deathSaves = { s: 0, f: 0 }; }
+      room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
+      await narrate(room, solo
+        ? 'Você caiu... mas a história não termina aqui. Acorda horas depois, machucado e com 1 PV, arrastado para um canto seguro. O combate acabou — descanse, cure-se e pense no próximo passo.'
+        : 'O grupo caiu... mas a história não termina aqui. Vocês acordam horas depois, machucados e com 1 PV cada, arrastados para um canto seguro. O combate acabou — descansem e se curem.', 'scene');
+      broadcastState(room); break;
+    }
     const target = targets[crypto.randomInt(targets.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
     await narrate(room, `Turno de ${mon.name}. Ele avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois dele, é a vez de ${next.label}.`, 'combat');
@@ -2381,10 +2467,10 @@ async function monsterTurns(room) {
 }
 
 const MONSTER_KINDS = {
-  wolves: { name: 'Lobo faminto', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', count: (n) => Math.max(2, n) },
-  goblins: { name: 'Goblin', art: '/goblin.svg', hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', count: (n) => Math.max(2, n) },
+  wolves: { name: 'Lobo faminto', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', count: (n) => Math.max(1, n) },
+  goblins: { name: 'Goblin', art: '/goblin.svg', hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', count: (n) => Math.max(1, n) },
   boss: { name: 'Rak, chefe goblin', art: '/goblin.svg', hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', count: () => 1 },
-  guards: { name: 'Guarda da vila', art: '/aventureiro.svg', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(2, n) },
+  guards: { name: 'Guarda da vila', art: '/aventureiro.svg', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(1, n) },
 };
 function startCombat(room, kind = 'goblins') {
   const players = presentCharacters(room);
@@ -2395,7 +2481,7 @@ function startCombat(room, kind = 'goblins') {
     dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2 }));
   if (kind === 'boss') {
     const lac = MONSTER_KINDS.goblins;
-    monsters = monsters.concat([1, 2].map((i) => ({ id: `boss-lacaio${i}`, name: `Goblin lacaio ${i}`,
+    monsters = monsters.concat((players.length > 1 ? [1, 2] : [1]).map((i) => ({ id: `boss-lacaio${i}`, name: `Goblin lacaio ${i}`,
       art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
       dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2 })));
   }
@@ -2588,6 +2674,60 @@ async function handle(client, raw) {
         log(room, `✍️ ${ch.name}: ${text}`);
         const mon = room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
+        if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente. Role o teste de morte na aba Combate.`);
+        // Magia escrita em combate: usa CD/dano da magia, não o ataque com arma.
+        const SPELL_COMBAT = [
+          [/(zombaria cruel|vicious mockery)/, { name: 'Zombaria Cruel', save: 'SAB', dice: 6, note: 'dano psíquico e desvantagem no próximo ataque do alvo' }],
+          [/(sussurros dissonantes|dissonant whispers)/, { name: 'Sussurros Dissonantes', save: 'SAB', dice: 6, count: 3, note: 'dano psíquico e o alvo foge com a reação' }],
+          [/(leque cromático|color spray)/, { name: 'Leque Cromático', save: 'CON', dice: 10, count: 6, note: 'dano radiante em cone de cores' }],
+          [/(raio de fogo|fire bolt)/, { name: 'Raio de Fogo', attack: true, dice: 10, note: 'dano de fogo' }],
+          [/(explosão mística|explosao mistica|eldritch blast)/, { name: 'Explosão Mística', attack: true, dice: 10, note: 'dano de força' }],
+          [/(onda trovejante|thunderwave)/, { name: 'Onda Trovejante', save: 'CON', dice: 8, count: 2, note: 'dano trovejante e empurrão' }],
+          [/(palavra curativa|healing word|curar ferimentos|cure wounds)/, { name: 'Magia de cura', heal: true, dice: 4, note: 'cura' }],
+        ];
+        const spellHit = SPELL_COMBAT.find(([re]) => re.test(text.toLowerCase()));
+        if (spellHit) {
+          const spell = spellHit[1];
+          const castAttr = ['Bardo', 'Bruxo', 'Feiticeiro', 'Paladino'].includes(ch.cls) ? 'CAR'
+            : ['Druida', 'Clérigo', 'Patrulheiro'].includes(ch.cls) ? 'SAB' : 'INT';
+          const spellDc = 8 + profBonusFor(ch.level) + attrMod(ch.attrs[castAttr]);
+          const spellAtk = profBonusFor(ch.level) + attrMod(ch.attrs[castAttr]);
+          const nextEntryS = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
+          const endingS = combatQuestion(room, nextEntryS);
+          let narrationS;
+          if (spell.heal) {
+            const healed = d(spell.dice) + attrMod(ch.attrs[castAttr]);
+            const before = ch.hp; ch.hp = Math.min(ch.maxHp, ch.hp + healed);
+            narrationS = `${ch.name} conjura ${spell.name}: recupera ${healed} PV (${before} → ${ch.hp} PV) e volta à luta com um acorde triunfante.`;
+          } else if (spell.attack) {
+            const roll = d(20), total = roll + spellAtk;
+            broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${spell.name}`, at: Date.now() } });
+            if (roll === 20 || (roll !== 1 && total >= mon.ac)) {
+              const dmg = d(spell.dice) + (roll === 20 ? d(spell.dice) : 0), before = mon.hp;
+              mon.hp = Math.max(0, mon.hp - dmg);
+              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).`;
+            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ERROU, a magia passa raspando.`;
+          } else {
+            const saveRoll = d(20), saveBonus = 1, saveTotal = saveRoll + saveBonus;
+            broadcast(room, { type: 'dice', dice: { sides: 20, result: saveRoll, label: `${mon.name} resiste a ${spell.name}`, at: Date.now() } });
+            let dmg = 0; for (let i = 0; i < (spell.count || 1); i++) dmg += d(spell.dice);
+            if (saveTotal >= spellDc) {
+              if (spell.name === 'Sussurros Dissonantes' || spell.name === 'Leque Cromático') dmg = Math.floor(dmg / 2);
+              else dmg = 0;
+              const before = mon.hp; mon.hp = Math.max(0, mon.hp - dmg);
+              narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e RESISTIU${dmg ? `, sofrendo só ${dmg} de dano (${before} → ${mon.hp} PV)` : ', sem sofrer dano'}.`;
+            } else {
+              const before = mon.hp; mon.hp = Math.max(0, mon.hp - dmg);
+              if (spell.name === 'Zombaria Cruel') addCondition(mon, 'Desequilibrado');
+              narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e FALHOU! ${dmg} de dano — ${spell.note} (${before} → ${mon.hp} PV).`;
+            }
+          }
+          advanceTurn(room);
+          await narrate(room, narrationS, 'combat', endingS);
+          broadcastState(room);
+          monsterTurns(room);
+          break;
+        }
         const plan = attackRollModifier(ch, mon, ch.attack.name, text);
         const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
         consumeAttackModifiers(plan);
@@ -2726,11 +2866,13 @@ async function handle(client, raw) {
       monsterTurns(room);
       break;
     }
-    case 'attack': case 'defend': case 'pass': {
+    case 'attack': case 'defend': case 'pass': case 'flee': case 'death_save': {
       if (!room.combat) return err('Não há combate agora.');
       const entry = room.combat.order[room.combat.idx];
       if (entry.kind !== 'player' || entry.charId !== me.charId) return err(`Aguarde: agora é o turno de ${entry.label}.`);
       const ch = room.characters[me.charId];
+      if (ch.hp <= 0 && m.type !== 'death_save')
+        return err(`${ch.name} está a 0 PV, inconsciente. Role o teste de morte (d20: 10+ sucesso; 3 sucessos estabiliza, 3 falhas morre; 20 natural levanta com 1 PV).`);
       const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
       const combatEnding = combatQuestion(room, nextEntry);
       if (m.type === 'attack') {
@@ -2753,7 +2895,36 @@ async function handle(client, raw) {
           advanceTurn(room);
           await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`, 'combat', combatEnding);
         }
-      } else if (m.type === 'defend') { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, `${ch.name} se levanta se estiver caído e se defende, atento ao próximo golpe.`, 'combat', combatEnding); }
+      } else if (m.type === 'death_save') {
+        ch.deathSaves = ch.deathSaves || { s: 0, f: 0 };
+        const roll = d(20);
+        broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — teste de morte`, at: Date.now() } });
+        let text;
+        if (roll === 20) { ch.hp = 1; ch.deathSaves = { s: 0, f: 0 }; removeCondition(ch, 'Inconsciente');
+          text = `${ch.name} rolou 20 natural no teste de morte: abre os olhos com 1 PV e volta à luta!`; }
+        else if (roll === 1) { ch.deathSaves.f += 2;
+          text = `${ch.name} rolou 1 natural no teste de morte: duas falhas de uma vez (${ch.deathSaves.s} sucessos, ${ch.deathSaves.f} falhas). A respiração falha...`; }
+        else if (roll >= 10) { ch.deathSaves.s += 1;
+          text = `${ch.name} rolou ${roll} no teste de morte: sucesso (${ch.deathSaves.s} de 3 para estabilizar, ${ch.deathSaves.f} falhas).`; }
+        else { ch.deathSaves.f += 1;
+          text = `${ch.name} rolou ${roll} no teste de morte: falha (${ch.deathSaves.s} sucessos, ${ch.deathSaves.f} de 3 falhas).`; }
+        if (ch.deathSaves.s >= 3) { ch.hp = 1; ch.deathSaves = { s: 0, f: 0 }; removeCondition(ch, 'Inconsciente');
+          text += ` ${ch.name} estabiliza e acorda com 1 PV.`; }
+        if (ch.deathSaves.f >= 3) { text += ` ${ch.name} não resistiu... mas o Mestre não encerra histórias assim: o personagem fica fora de combate e acorda depois, com uma cicatriz e uma dívida com quem o salvou.`;
+          ch.hp = 1; ch.deathSaves = { s: 0, f: 0 }; room.combat = null; room.phase = 'playing'; }
+        advanceTurn(room);
+        await narrate(room, text, 'combat', room.combat ? combatEnding : undefined);
+      } else if (m.type === 'flee') {
+        const roll = d(20), bonus = attrMod(ch.attrs.DES), total = roll + bonus;
+        broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} tenta fugir`, at: Date.now() } });
+        if (roll === 20 || total >= 12) {
+          room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
+          await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`, 'scene');
+        } else {
+          advanceTurn(room);
+          await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar! O inimigo corta a saída e o turno passa.`, 'combat', combatEnding);
+        }
+      } else if (m.type === 'defend') { removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); advanceTurn(room); await narrate(room, `${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`, 'combat', combatEnding); }
       else { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, `${ch.name} se recompõe e passa o turno, observando o campo de batalha.`, 'combat', combatEnding); }
       broadcastState(room);
       monsterTurns(room);
@@ -2797,6 +2968,7 @@ async function handle(client, raw) {
     case 'level_up': {
       const ch = room.characters[m.characterId || me.charId];
       if (!ch || ch.level >= 10) return err('Personagem inválido ou já está no nível 10.');
+      if (ch.hp <= 0) return err(`${ch.name} está a 0 PV. Estabilize, cure-se ou descanse antes de subir de nível.`);
       ensureCharacter(ch);
       const info = xpInfo(ch);
       const isOwner = ch.ownerId === client.playerId;
@@ -3175,9 +3347,71 @@ const SKILL_EN = { 'Acrobatics': 'Acrobacia', 'Animal Handling': 'Lidar com Anim
   'Intimidation': 'Intimidação', 'Investigation': 'Investigação', 'Medicine': 'Medicina',
   'Nature': 'Natureza', 'Perception': 'Percepção', 'Performance': 'Atuação', 'Persuasion': 'Persuasão',
   'Religion': 'Religião', 'Sleight of Hand': 'Prestidigitação', 'Stealth': 'Furtividade', 'Survival': 'Sobrevivência' };
+// Ficha exportada do D&D Beyond: o texto sai fora de ordem (rótulos numa
+// página, valores em outra). Parser dedicado pelo layout conhecido, para a
+// prévia nascer certa mesmo se a IA falhar.
+function parseDndBeyondSheet(text) {
+  const clean = text.replace(/\u0000/g, ' ');
+  const head = clean.match(/\b(Monk|Druid|Warlock|Fighter|Wizard|Cleric|Rogue|Ranger|Paladin|Barbarian|Bard|Sorcerer|Artificer|Monge|Druida|Bruxo|Guerreiro|Mago|Clérigo|Ladino|Patrulheiro|Paladino|Bárbaro|Bardo|Feiticeiro)\s+(\d{1,2})\s*\n\s*[^\n]{1,40}\n\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' -]{1,30}?)\s*\n\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' -]{1,30}?)\s*\n\s*\(Milestone\)/);
+  const nameMatch = clean.match(/(?:^|\n)([A-ZÀ-Þ][^\n]{2,60}?)\s*\nFEATURES & TRAITS/)
+    || clean.match(/\n([A-ZÀ-Þ][^\n]{2,60}?)\s*\n\s*CHARACTER NAME/)
+    || clean.match(/^([A-ZÀ-Þ][^\n]{2,60}?)\s*\n\s*CHARACTER NAME/m);
+  const attrs = {};
+  let rest = '';
+  if (head) {
+    const after = clean.slice(head.index + head[0].length);
+    const nums = [...after.matchAll(/(?:^|\n)\s*(\d{1,2})\s*\n\s*[+-]\d+\s*(?=\n|$)/g)].slice(0, 6).map((x) => +x[1]);
+    ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'].forEach((k, i) => { attrs[k] = nums[i] || 10; });
+    rest = after;
+  }
+  const tail = rest.match(/\n\s*12\s*\n\s*12\s*\n\s*13\s*\n\s*\+(\d+)\s*\n\s*(\d+)\s*\n\s*\+\d+\s*\n\s*(\d+)\s*ft\.[^\n]*\n\s*(\d+)\s*\n/)
+    || rest.match(/\n\s*(\d+)\s*\n\s*(\d+)\s*\n\s*(\d+)\s*\n\s*\+(\d+)\s*\n\s*(\d+)\s*\n\s*\+\d+\s*\n\s*(\d+)\s*ft\.[^\n]*\n\s*(\d+)\s*\n/);
+  const tailFull = tail && tail[7] !== undefined;
+  const init = tail ? +(tailFull ? tail[4] : tail[1]) : undefined;
+  const ac = tail ? +(tailFull ? tail[5] : tail[2]) : undefined;
+  const speedFt = tail ? +(tailFull ? tail[6] : tail[3]) : 30;
+  const maxHp = tail ? +(tailFull ? tail[7] : tail[4]) : undefined;
+  // Perícias na ordem fixa da ficha, com P marcando proficiência.
+  const skillOrder = ['Acrobatics', 'Animal Handling', 'Arcana', 'Athletics', 'Deception', 'History',
+    'Insight', 'Intimidation', 'Investigation', 'Medicine', 'Nature', 'Perception', 'Performance',
+    'Persuasion', 'Religion', 'Sleight of Hand', 'Stealth', 'Survival'];
+  const skillsProficient = [];
+  const skillStart = rest.search(/[+-]\d+\s*\n\s*DEX\s*\n/);
+  if (skillStart >= 0) {
+    const entries = [...rest.slice(skillStart).matchAll(/(P\s*\n\s*)?([+-]\d+)(?:\s*\n\s*(?:STR|DEX|CON|INT|WIS|CHA))?\s*(?=\n|$)/g)].slice(0, 18);
+    entries.forEach((e, i) => { if (e[1] && skillOrder[i]) skillsProficient.push(SKILL_EN[skillOrder[i]]); });
+  }
+  const attackMatch = clean.match(/\n([A-Z][A-Za-z' ]{2,30}?)\s*\n\s*\+(\d+)\s*\n\s*(\d)d(4|6|8|10|12)(?:\+(\d+))?\s+(?:Piercing|Slashing|Bludgeoning|Fire|Cold|Lightning|Thunder|Acid|Poison|Necrotic|Radiant|Force|Psychic)/);
+  const spells = [...clean.matchAll(/\nO\s*\n([A-Z][A-Za-z' ]{2,40}?)\s*\n\s*(?:Bard|Wizard|Cleric|Druid|Warlock|Sorcerer|Paladin|Ranger|Artificer)\s*\n/g)]
+    .map((x) => x[1].trim());
+  const equipment = [...clean.matchAll(/\n([A-Z][A-Za-z' ]{2,35}?)\s*\n\s*(\d+)\s*\n\s*(?:\d+(?:\.\d+)? lb\.|--)/g)]
+    .map((x) => x[1].trim()).filter((x) => !/^(CP|SP|EP|GP|PP)$/.test(x));
+  const extraFeatures = [...clean.matchAll(/\*\s*([A-Z][A-Za-z' ]{2,45}?)\s*[•\u0080]\s*PHB-2024/g)]
+    .map((x) => ({ level: head ? +head[2] : 1, name: x[1].trim(), desc: '' }))
+    .filter((f, i, a) => a.findIndex((y) => y.name === f.name) === i);
+  const speciesPt = { Human: 'Humano', Elf: 'Elfo', Dwarf: 'Anão', Halfling: 'Halfling', Gnome: 'Gnomo', Orc: 'Orc', Tiefling: 'Tiefling', Dragonborn: 'Dragonborn', Goliath: 'Golias', Aasimar: 'Aasimar' };
+  return sanitizeCharacter({
+    id: 'c' + uid(4),
+    name: (nameMatch?.[1] || 'Aventureiro importado').trim(),
+    cls: head ? (CLASS_PT[head[1].toLowerCase()] || head[1]) : 'Aventureiro',
+    species: head ? (speciesPt[head[3].trim()] || head[3].trim()) : '',
+    level: head ? +head[2] : 1,
+    hp: maxHp || 10, maxHp: maxHp || 10, ac: ac || 12,
+    init: init ?? Math.floor(((attrs.DES || 10) - 10) / 2),
+    speed: Math.round(speedFt * 0.3) || 9, attrs,
+    attack: attackMatch
+      ? { name: attackMatch[1].trim(), bonus: +attackMatch[2], dice: +attackMatch[4], dmgBonus: +(attackMatch[5] || 0) }
+      : { name: 'Ataque', bonus: 3, dice: 8, dmgBonus: 0 },
+    skillsProficient, spells: [...new Set(spells)], equipment: [...new Set(equipment)],
+    background: head ? `Antecedente: ${head[4].trim()}.` : '',
+    objective: '', extraFeatures,
+  });
+}
 // Parser básico (sem IA): lê os campos mais comuns de ficha em texto PT/EN.
 function parseSheetText(rawText) {
   const text = String(rawText || '').replace(/\r/g, '').slice(0, 60000);
+  if (/CHARACTER NAME/.test(text) && /CLASS & LEVEL/.test(text) && /D&D Beyond|PHB-2024/.test(text))
+    return parseDndBeyondSheet(text);
   const grab = (re) => { const m = text.match(re); return m ? m[1].trim() : ''; };
   const num = (re) => { const v = parseInt(grab(re), 10); return Number.isFinite(v) ? v : undefined; };
   const section = (labels) => {
@@ -3185,8 +3419,10 @@ function parseSheetText(rawText) {
     return grab(re).replace(/\n+/g, ' ').trim();
   };
   const list = (value) => value.split(/[,;\n•·|]+/).map((x) => x.trim()).filter(Boolean).slice(0, 40);
-  let name = grab(/(?:nome|name|personagem|character)\s*[:\-]\s*([^\n,;]+)/i)
+  let name = grab(/(?:nome do personagem|character name)\s*[:\-]\s*([^\n;]+)/i)
+    || grab(/(?:^|\n)\s*(?:nome|name)\s*[:\-]\s*([^\n,;]+)/i)
     .replace(/\s+(?:classe|class|espécie|especie|species|raça|race|nível|nivel|level|pv|hp|ca|ac)\b.*$/i, '').trim();
+  const speciesClean = (v) => String(v || '').replace(/\s+(?:classe|class|antecedente|background|nível|nivel|level)\b.*$/i, '').trim();
   if (!name) name = (text.split('\n').map((x) => x.trim()).filter(Boolean)[0] || '').slice(0, 60);
   let cls = grab(/(?:classe|class)\s*[:\-]\s*([A-Za-zÀ-ÿ]+)/i);
   let level = num(/(?:nível|nivel|level)\s*[:\-]?\s*(\d{1,2})/i);
@@ -3195,8 +3431,8 @@ function parseSheetText(rawText) {
   if (!level && classLevel?.[2]) level = parseInt(classLevel[2], 10);
   cls = CLASS_PT[String(cls || '').toLowerCase()] || cls || 'Aventureiro';
   cls = cls.charAt(0).toUpperCase() + cls.slice(1);
-  const species = grab(/(?:espécie|especie|species|raça|raca|race|ancestralidade|ancestry)\s*[:\-]\s*([^\n,;]+)/i)
-    || grab(/\b(Humano|Human|Elfo|Elf|Drow|Anão|Anao|Dwarf|Halfling|Dragonborn|Draconato|Tiefling|Gnomo|Gnome|Meio-orc|Half-Orc|Orc|Golias|Goliath|Aasimar)\b/i);
+  const species = speciesClean(grab(/(?:espécie|especie|species|raça|raca|race|ancestralidade|ancestry)\s*[:\-]\s*([^\n,;]+)/i)
+    || grab(/\b(Humano|Human|Elfo|Elf|Drow|Anão|Anao|Dwarf|Halfling|Dragonborn|Draconato|Tiefling|Gnomo|Gnome|Meio-orc|Half-Orc|Orc|Golias|Goliath|Aasimar)\b/i));
   const subclass = grab(/(?:subclasse|subclass|tradição|tradicao|círculo|circulo|patrono|arquétipo|arquetipo)\s*[:\-]\s*([^\n,;]+)/i);
   const maxHp = num(/(?:PV|HP|hit points|pontos de vida)\s*(?:máx|max|maximum|total)?\s*[:\-]?\s*(\d{1,3})/i);
   const ac = num(/(?:CA|AC|armor class|classe de armadura)\s*[:\-]?\s*(\d{1,2})/i);
@@ -3216,10 +3452,14 @@ function parseSheetText(rawText) {
     attrs[key] ??= 10;
   }
   const skillsProficient = [];
-  for (const skill of Object.keys(ALL_SKILLS)) if (new RegExp(skill, 'i').test(text)) skillsProficient.push(skill);
+  const skillSection = section('perícias proficientes|pericias proficientes|perícias|pericias|skills proficientes|skills');
+  const skillSource = skillSection || text;
+  const noAccent = (x) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  for (const skill of Object.keys(ALL_SKILLS)) if (new RegExp(noAccent(skill), 'i').test(noAccent(skillSource))) skillsProficient.push(skill);
   for (const [en, pt] of Object.entries(SKILL_EN))
-    if (new RegExp(en, 'i').test(text) && !skillsProficient.includes(pt)) skillsProficient.push(pt);
-  const attackMatch = text.match(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,30}?)\s*\+(\d{1,2})\b[^\n]{0,30}?\bd(4|6|8|10|12)\b\s*(?:\+\s*(\d{1,2}))?/i);
+    if (new RegExp(en, 'i').test(skillSource) && !skillsProficient.includes(pt)) skillsProficient.push(pt);
+  const attackMatch = text.match(/(?:ataque principal|ataque|attack)\s*[:\-]?\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,30}?)\s*\+(\d{1,2})\b[^\n]{0,30}?\d?d(4|6|8|10|12)\b\s*(?:\+\s*(\d{1,2}))?/i)
+    || text.match(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,30}?)\s*\+(\d{1,2})\b[^\n]{0,30}?\d?d(4|6|8|10|12)\b\s*(?:\+\s*(\d{1,2}))?/i);
   const spells = list(section('magias|spells|truques|cantrips'));
   const equipment = list(section('equipamento|equipment|itens|items|inventário|inventario'));
   const features = list(section('habilidades|features|características|caracteristicas|talentos|feats'));
@@ -3237,24 +3477,79 @@ function parseSheetText(rawText) {
     extraFeatures: features.map((f) => ({ level: 1, name: f.slice(0, 80), desc: '' })),
   });
 }
-// PDF sem dependências: infla os streams (FlateDecode) e colhe o texto dos
-// operadores Tj/TJ. PDF escaneado (só imagem) devolve vazio -> pedir imagem/texto.
+// PDF sem dependências: decodifica ASCII85Decode/FlateDecode (ReportLab e
+// vários geradores usam os dois juntos) e colhe o texto dos operadores
+// Tj/TJ, incluindo strings hexadecimais <...>. PDF escaneado (só imagem)
+// devolve vazio -> pedir imagem/texto.
+function ascii85Decode(str) {
+  const clean = String(str).replace(/\s+/g, '').replace(/^<~/, '').replace(/~>$/, '');
+  const out = [];
+  let group = [];
+  for (const ch of clean) {
+    if (ch === 'z' && !group.length) { out.push(0, 0, 0, 0); continue; }
+    const v = ch.charCodeAt(0) - 33;
+    if (v < 0 || v > 84) continue;
+    group.push(v);
+    if (group.length === 5) {
+      let n = 0; for (const g of group) n = n * 85 + g;
+      out.push((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
+      group = [];
+    }
+  }
+  if (group.length > 1) {
+    const keep = group.length - 1;
+    while (group.length < 5) group.push(84);
+    let n = 0; for (const g of group) n = n * 85 + g;
+    const bytes = [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    out.push(...bytes.slice(0, keep));
+  }
+  return Buffer.from(out);
+}
+function pdfStringDecode(s) {
+  return s.replace(/\\([0-7]{1,3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)))
+    .replace(/\\n/g, '\n').replace(/\\r/g, ' ').replace(/\\t/g, ' ')
+    .replace(/\\([()\\])/g, '$1');
+}
 function extractPdfText(buffer) {
   const raw = buffer.toString('latin1');
   const chunks = [];
-  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  const streamRe = /stream\r?\n([\s\S]*?)(?:\r?\n)?endstream/g;
   let m;
   while ((m = streamRe.exec(raw))) {
     let content = m[1];
-    try { content = zlib.inflateSync(Buffer.from(content, 'latin1')).toString('latin1'); } catch { /* stream sem compressão */ }
-    for (const t of content.matchAll(/\((?:\\.|[^()\\]){1,500}\)\s*(?:Tj|'|")/g))
-      chunks.push(t[0].slice(1, t[0].lastIndexOf(')')));
-    for (const t of content.matchAll(/\[((?:\((?:\\.|[^()\\])*\)|[^\]]){1,2000})\]\s*TJ/g))
-      for (const part of t[1].matchAll(/\((?:\\.|[^()\\])*\)/g)) chunks.push(part[0].slice(1, -1));
-    if (/\bT\*|\bTd\b|\bTD\b/.test(content)) chunks.push('\n');
+    // Tenta as combinações reais: ASCII85+Flate, só Flate, só ASCII85, cru.
+    const tries = [];
+    try { tries.push(zlib.inflateSync(ascii85Decode(content)).toString('latin1')); } catch {}
+    try { tries.push(zlib.inflateSync(Buffer.from(content, 'latin1')).toString('latin1')); } catch {}
+    try { tries.push(ascii85Decode(content).toString('latin1')); } catch {}
+    tries.push(content);
+    content = tries.find((x) => /\b(Tj|TJ|BT)\b/.test(x)) || content;
+    // Operadores em ordem: Td/T* viram quebra de linha no lugar certo, para
+    // o parser enxergar campos/linhas como na ficha impressa.
+    const tokenRe = /\((?:\\.|[^()\\]){1,800}\)\s*(?:Tj|'|")|<([0-9A-Fa-f\s]{2,1600})>\s*(?:Tj|'|")|\[((?:\((?:\\.|[^()\\])*\)|<[0-9A-Fa-f\s]*>|[^\]]){1,4000})\]\s*TJ|(-?[\d.]+)\s+(-?[\d.]+)\s+(?:Td|TD)\b|\bT\*/g;
+    for (const t of content.matchAll(tokenRe)) {
+      if (t[0].startsWith('(')) chunks.push(pdfStringDecode(t[0].slice(1, t[0].lastIndexOf(')'))));
+      else if (t[1]) {
+        const hex = t[1].replace(/\s+/g, '');
+        let s = '';
+        for (let i = 0; i + 1 < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+        if (s.trim()) chunks.push(s);
+      } else if (t[2]) {
+        let line = '';
+        for (const part of t[2].matchAll(/\((?:\\.|[^()\\])*\)|<([0-9A-Fa-f\s]{2,})>|(-?\d+(?:\.\d+)?)/g)) {
+          if (part[0].startsWith('(')) line += pdfStringDecode(part[0].slice(1, -1));
+          else if (part[1]) {
+            const hex = part[1].replace(/\s+/g, '');
+            for (let i = 0; i + 1 < hex.length; i += 2) line += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+          } else if (part[2] && Number(part[2]) < -120) line += ' ';
+        }
+        if (line.trim()) chunks.push(line);
+      } else if (t[4] !== undefined && Number(t[4]) !== 0) chunks.push('\n');
+      else if (t[0] === 'T*') chunks.push('\n');
+    }
+    chunks.push('\n');
   }
-  return chunks.join(' ')
-    .replace(/\\([()\\])/g, '$1').replace(/\\n/g, '\n').replace(/\\r/g, ' ')
+  return chunks.reduce((acc, c) => acc + (c === '\n' ? '\n' : (acc && !acc.endsWith('\n') ? ' ' : '') + c), '')
     .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 60000);
 }
 const IMPORT_SCHEMA = '{"name":"","species":"","cls":"","subclass":"","level":1,"maxHp":10,"hp":10,"ac":12,"init":0,"speed":9,"attrs":{"FOR":10,"DES":10,"CON":10,"INT":10,"SAB":10,"CAR":10},"skillsProficient":["Percepção"],"attack":{"name":"Espada longa","bonus":5,"dice":8,"dmgBonus":3},"spells":[],"equipment":[],"extraFeatures":[{"level":1,"name":"Habilidade","desc":"o que faz"}],"background":"","objective":""}';
@@ -3272,14 +3567,20 @@ async function groqImportSheet({ text, imageDataUrl }) {
        { type: 'image_url', image_url: { url: imageDataUrl } }]
     : `Leia esta ficha de personagem e extraia tudo no JSON pedido:\n\n${String(text || '').slice(0, 30000)}`;
   try {
-    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: imageDataUrl ? GROQ_VISION_MODEL : GROQ_MODEL,
-        temperature: 0.2, max_tokens: 2200,
-        messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }] }),
-      signal: AbortSignal.timeout(Math.max(GROQ_TIMEOUT_MS, 25000)),
-    });
+    let res;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      res = await fetch(`${GROQ_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: imageDataUrl ? GROQ_VISION_MODEL : GROQ_MODEL,
+          temperature: 0.2, max_tokens: 3000, reasoning_effort: 'low',
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }] }),
+        signal: AbortSignal.timeout(Math.max(GROQ_TIMEOUT_MS, 25000)),
+      });
+      if (res.ok || res.status === 429) break;
+      await sleep(600);
+    }
     if (!res.ok) return { ok: false, reason: `Groq respondeu ${res.status}` };
     const j = await res.json();
     const content = String(j.choices?.[0]?.message?.content || '');
