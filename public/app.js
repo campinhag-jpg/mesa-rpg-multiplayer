@@ -564,8 +564,10 @@ function hostConfigHtml() {
     <p class="muted">Passo a passo: no portal, <strong>Criar um recurso → Speech</strong>, nível de preços <strong>Free F0</strong> (se Brazil South só mostrar Standard, use <strong>East US 2</strong>). Depois, em <strong>Chaves e ponto de extremidade</strong>, copie a <strong>Chave 1</strong> e a região. Cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>AZURE_SPEECH_KEY</code> = Chave 1, <code>AZURE_SPEECH_REGION</code> = <code>eastus2</code>, <code>AZURE_SPEECH_VOICE</code> = <code>pt-BR-AntonioNeural</code> (ou <code>pt-BR-FranciscaNeural</code>). Nunca cole a chave nesta página, no código ou no chat. Salve, reinicie o serviço e teste abaixo.</p>
     <p><button id="testServerVoiceBtn" class="btn gold" type="button">Testar a voz do servidor</button></p>
     <p><strong>Mestre IA — Groq (grátis, sem cartão):</strong> ${ai.groq
-      ? `✅ ligado no servidor — modelo <code>${esc(ai.model || 'openai/gpt-oss-120b')}</code>${ai.coolingDown ? ' · ⏳ no limite agora, Mestre roteirizado assumindo temporariamente' : ''}`
-      : '⚪ desligado (Mestre roteirizado narrando)'}</p>
+      ? (ai.active || ai.source === 'groq'
+        ? `✅ <strong>IA ATIVA e autônoma</strong> — modelo <code>${esc(ai.model || 'openai/gpt-oss-120b')}</code> decidindo testes, falas de NPC e consequências livremente`
+        : `⚠️ <strong>EM FALLBACK (roteirizado)</strong> — modelo <code>${esc(ai.model || 'openai/gpt-oss-120b')}</code>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
+      : '⚪ desligado (Mestre roteirizado narrando — configure GROQ_API_KEY para a IA autônoma)'}</p>
     <p><a id="groqConsoleLink" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis na Groq ↗</a></p>
     <p class="muted">Para ligar a IA de verdade: crie a conta grátis em <strong>console.groq.com</strong> (sem cartão), abra <strong>API Keys → Create API Key</strong>, copie a chave e cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole a chave nesta página, no código ou no chat. Salve e reinicie o serviço. Se a cota grátis bater o limite, o Mestre roteirizado assume sozinho, sem travar a mesa.</p>
   </div>`;
