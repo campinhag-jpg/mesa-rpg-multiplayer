@@ -3,6 +3,8 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ws = null, me = null, state = null, mode = 'create', selectedChar = 'daichi', myPhoto = '';
 let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
+let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
+let charFilter = ''; // busca por nome do personagem ou do jogador
 let audioEl = null, speaking = false, currentNarrationId = null;
 
 // Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
@@ -214,7 +216,7 @@ function onMessage(m) {
     toast('💾 Backup das fichas baixado! Guarde esse arquivo JSON.');
   }
   if (m.type === 'characters_imported') toast(`💾 ${m.count} ficha(s) restaurada(s) do backup!`);
-  if (m.type === 'host_saves') { hostSaves = m; if (state) renderLibraryBox(); }
+  if (m.type === 'host_saves') { hostSaves = m; if (state) render(); }
   if (m.type === 'host_password_reset')
     alert(`🔐 Senha temporária da ficha de ${m.name}:\n\n${m.tempPassword}\n\nPasse para o dono da ficha. Ela aparece só agora, uma única vez.`);
   if (m.type === 'narration') playNarration(m.narration);
@@ -481,11 +483,9 @@ function render() {
   $('#log').scrollTop = 1e9;
 
   renderLibraryBox();
-  // Ficha completa de todos (anfitrião vê todas); só o dono edita a própria.
-  if (!editingSheetId) {
-    $('#charCards').innerHTML = Object.values(state.characters).map((c) => sheetHtml(c, myPlayer)).join('');
-    bindSheetButtons(myPlayer);
-  }
+  // Personagens: anfitrião vê a lista compacta de todas as fichas (setinha ▼
+  // expande); jogador comum vê APENAS a própria ficha, completa e editável.
+  if (!editingSheetId) renderCharList(myPlayer);
   renderCombat(myPlayer);
   renderLevelCards(myPlayer);
 }
@@ -493,6 +493,10 @@ function render() {
 function renderLibraryBox() {
   const box = $('#libraryBox');
   if (!box) return;
+  // Biblioteca/painel de saves é só do anfitrião: para o jogador comum a aba
+  // Personagens mostra apenas a ficha dele, sem lista nem painel.
+  if (!isHost()) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
   const chars = Object.values(state.characters);
   const absent = chars.filter((c) => c.absent);
   box.innerHTML = `<h3>💾 Biblioteca de personagens da mesa</h3>
@@ -517,26 +521,8 @@ function renderLibraryBox() {
         <button class="btn dark" id="resetAllCharsBtn" type="button">↺ Resetar todas as fichas</button>
         <label class="check"><input type="checkbox" id="resetClearPhoto"> limpar fotos ao resetar</label>
       </div>
-      ${(hostSaves?.characters || chars).map((c) => `
-      <div class="save-row">
-        <div class="save-info"><strong>${esc(c.name)}</strong>${c.core ? ' <span class="muted small">(principal)</span>' : ''}
-          <br><span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.xp || 0} XP · ${c.hp}/${c.maxHp} PV ·
-          ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(c.accountName || c.ownerName || 'livre')}${c.hasPassword ? ' · 🔐 com senha' : ''} ·
-          atualizado: ${c.savedAt ? new Date(c.savedAt).toLocaleString('pt-BR') : '—'}</span></div>
-        <div class="row wrap save-actions">
-          <button class="btn dark small" data-host="reset_xp" data-id="${c.id}" type="button">⭐ Zerar XP</button>
-          <label class="mini">XP <input type="number" min="0" value="${c.xp || 0}" id="xp-${c.id}"></label>
-          <button class="btn dark small" data-host="set_xp" data-id="${c.id}" type="button">Ajustar XP</button>
-          <label class="mini">Nível <input type="number" min="1" max="10" value="${c.level}" id="level-${c.id}"></label>
-          <button class="btn dark small" data-host="set_level" data-id="${c.id}" type="button">Ajustar nível</button>
-          <button class="btn dark small" data-host="restore_resources" data-id="${c.id}" type="button">💚 Restaurar PV/recursos</button>
-          <button class="btn dark small" data-host="rename_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">📝 Renomear</button>
-          <button class="btn dark small" data-host="duplicate_character" data-id="${c.id}" type="button">📄 Duplicar</button>
-          <button class="btn dark small" data-host="reset_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">↺ Resetar ficha</button>
-          <button class="btn dark small" data-host="reset_password" data-id="${c.id}" data-name="${esc(c.name)}" type="button">🔐 Resetar senha</button>
-          <button class="btn dark small danger" data-host="delete_character" data-id="${c.id}" data-name="${esc(c.name)}" data-core="${c.core ? '1' : ''}" data-present="${c.present ? '1' : ''}" type="button">🗑️ Apagar</button>
-        </div>
-      </div>`).join('')}
+      <p class="muted small">👇 As ações de cada ficha (zerar/ajustar XP, nível, resetar, renomear, duplicar, apagar, senha)
+      ficam na <strong>setinha ▼</strong> de cada personagem na lista abaixo — assim a aba continua organizada mesmo com muita gente.</p>
       <h4>💾 Saves nomeados da mesa</h4>
       <div class="row wrap">
         <input id="snapshotName" placeholder="Nome do save (ex.: antes da dungeon)" maxlength="60">
@@ -549,7 +535,7 @@ function renderLibraryBox() {
           <button class="btn gold small" data-snap-restore="${x.id}" data-name="${esc(x.name)}" type="button">↩️ Restaurar save</button>
           <button class="btn dark small danger" data-snap-delete="${x.id}" data-name="${esc(x.name)}" type="button">🗑️ Apagar save</button>
         </div></div>`).join('') : '<p class="muted small">Nenhum save nomeado ainda. Crie um antes de uma dungeon ou de um teste arriscado.</p>'}
-    </div>` : '<p class="muted small">Só o anfitrião exporta/importa o backup, reseta fichas/XP e organiza os saves.</p>'}`;
+    </div>` : ''}`;
   const exp = $('#exportCharsBtn'); if (exp) exp.onclick = () => send({ type: 'export_characters' });
   const imp = $('#importCharsBtn'), file = $('#importCharsInput');
   if (imp && file) {
@@ -631,9 +617,111 @@ function featuresHtml(features, title) {
   return `<h4>${title}</h4>` + features.map((f) =>
     `<details class="feature"><summary><strong>${esc(f.name)}</strong> <span class="muted small">nível ${f.level}</span></summary><p>${esc(f.desc)}</p></details>`).join('');
 }
-function sheetHtml(c, myPlayer) {
+
+// ---------- Lista compacta de fichas (organizada p/ muita gente) ----------
+// Cada linha mostra só foto pequena, nome, classe/nível e jogador. A setinha
+// ▼ expande a ficha completa (XP, PV, habilidades, edição e as ações do
+// painel) e recolhe de novo. Essa lista é só do anfitrião; o jogador comum
+// vê apenas a própria ficha completa, sem lista nem busca.
+function charOwnerName(c) {
+  return state.players[c.ownerId]?.name || c.accountName || c.ownerName || 'livre';
+}
+function hostCharActionsHtml(c) {
+  if (!isHost()) return '';
+  const info = (hostSaves?.characters || []).find((x) => x.id === c.id) || c;
+  return `<div class="host-char-actions">
+    <h4>👑 Ações do anfitrião nesta ficha</h4>
+    <p class="muted small">${info.core ? 'Personagem principal · ' : ''}${c.xp || 0} XP · ${c.hp}/${c.maxHp} PV ·
+      ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(charOwnerName(c))}${info.hasPassword ? ' · 🔐 com senha' : ''} ·
+      atualizado: ${info.savedAt ? new Date(info.savedAt).toLocaleString('pt-BR') : '—'}</p>
+    <div class="row wrap save-actions">
+      <button class="btn dark small" data-host="reset_xp" data-id="${c.id}" type="button">⭐ Zerar XP</button>
+      <label class="mini">XP <input type="number" min="0" value="${c.xp || 0}" id="xp-${c.id}"></label>
+      <button class="btn dark small" data-host="set_xp" data-id="${c.id}" type="button">Ajustar XP</button>
+      <label class="mini">Nível <input type="number" min="1" max="10" value="${c.level}" id="level-${c.id}"></label>
+      <button class="btn dark small" data-host="set_level" data-id="${c.id}" type="button">Ajustar nível</button>
+      <button class="btn dark small" data-host="restore_resources" data-id="${c.id}" type="button">💚 Restaurar PV/recursos</button>
+      <button class="btn dark small" data-host="rename_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">📝 Renomear</button>
+      <button class="btn dark small" data-host="duplicate_character" data-id="${c.id}" type="button">📄 Duplicar</button>
+      <button class="btn dark small" data-host="reset_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">↺ Resetar ficha</button>
+      <button class="btn dark small" data-host="reset_password" data-id="${c.id}" data-name="${esc(c.name)}" type="button">🔐 Resetar senha</button>
+      <button class="btn dark small danger" data-host="delete_character" data-id="${c.id}" data-name="${esc(c.name)}" data-core="${info.core ? '1' : ''}" data-present="${c.present ? '1' : ''}" type="button">🗑️ Apagar</button>
+    </div>
+  </div>`;
+}
+function renderCharList(myPlayer) {
+  const box = $('#charCards');
+  if (!box) return;
+  if (!isHost()) {
+    // Jogador comum: APENAS a própria ficha, completa e editável — sem lista
+    // das outras fichas, sem busca e sem painel do anfitrião. O servidor já
+    // manda só o resumo público dos outros personagens.
+    const mine = state.characters[myPlayer?.charId];
+    box.innerHTML = mine
+      ? `<p class="muted small">👤 Apenas a sua ficha aparece aqui. Só você e o anfitrião veem os detalhes dela.</p>`
+        + sheetHtml(mine, myPlayer)
+      : '<p class="muted">Sua ficha ainda não foi carregada.</p>';
+    bindSheetButtons(myPlayer);
+    return;
+  }
+  if (expandedChars === null) {
+    // Anfitrião: tudo recolhido e organizado na lista compacta.
+    expandedChars = new Set();
+  }
+  const chars = Object.values(state.characters).sort((a, b) =>
+    (b.present - a.present) || a.name.localeCompare(b.name, 'pt-BR'));
+  const q = charFilter.trim().toLowerCase();
+  box.innerHTML = `
+    <div class="char-search-row">
+      <input id="charSearch" type="search" placeholder="🔎 Buscar ficha por nome ou jogador…"
+        value="${esc(charFilter)}" aria-label="Buscar ficha por nome ou jogador">
+      <span class="muted small">${chars.length} ficha(s) · toque na setinha ▼ para abrir</span>
+    </div>
+    ${chars.map((c) => {
+      const open = expandedChars.has(c.id);
+      const owner = charOwnerName(c);
+      const hay = `${c.name} ${c.cls} ${owner}`.toLowerCase();
+      return `<div class="char-row ${open ? 'open' : ''}" data-search="${esc(hay)}" ${q && !hay.includes(q) ? 'hidden' : ''}>
+        <button class="char-row-head" type="button" data-toggle-char="${c.id}" aria-expanded="${open}"
+          aria-label="${open ? 'Recolher' : 'Expandir'} ficha de ${esc(c.name)}">
+          ${avatar(c, 'char-row-thumb')}
+          <span class="char-row-main"><strong>${esc(c.name)}</strong>
+            <span class="muted small">${esc(c.cls)} · nível ${c.level} · jogador: ${esc(owner)}</span></span>
+          <span class="char-row-status ${c.present ? 'on' : 'off'}">${c.present ? '🟢 nesta sessão' : '⚪ ausente'}</span>
+          <span class="char-chevron" aria-hidden="true">▼</span>
+        </button>
+        <div class="char-row-detail" ${open ? '' : 'hidden'}>
+          ${open ? sheetHtml(c, myPlayer, { compact: true }) + hostCharActionsHtml(c) : ''}
+        </div>
+      </div>`;
+    }).join('')}
+    <p id="charNoResults" class="muted" ${chars.some((c) => !q || `${c.name} ${c.cls} ${charOwnerName(c)}`.toLowerCase().includes(q)) ? 'hidden' : ''}>
+      Nenhuma ficha encontrada para “${esc(charFilter)}”.</p>`;
+  document.querySelectorAll('[data-toggle-char]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.toggleChar;
+    if (editingSheetId === id) return; // não recolhe no meio da edição
+    if (expandedChars.has(id)) expandedChars.delete(id); else expandedChars.add(id);
+    renderCharList(myPlayer);
+  });
+  const search = $('#charSearch');
+  if (search) search.oninput = () => {
+    charFilter = search.value;
+    const needle = charFilter.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll('.char-row').forEach((row) => {
+      const show = !needle || row.dataset.search.includes(needle);
+      row.hidden = !show;
+      if (show) visible++;
+    });
+    const none = $('#charNoResults');
+    if (none) { none.hidden = visible > 0; none.textContent = `Nenhuma ficha encontrada para “${charFilter}”.`; }
+  };
+  bindSheetButtons(myPlayer);
+  bindHostSaves();
+}
+function sheetHtml(c, myPlayer, opts = {}) {
   const mine = c.ownerId === me.playerId;
-  return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>
+  return `<div class="${opts.compact ? 'char-sheet' : 'card char-card'}">${opts.compact ? '' : `${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>`}
     <p>${esc(c.species ? c.species + ' · ' : '')}${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
     <p>${c.present
       ? '<span class="badge-present">🟢 nesta sessão</span>'
@@ -730,16 +818,19 @@ function openSheetEditor(c) {
 function renderLevelCards(myPlayer) {
   $('#xpGrantBox').innerHTML = isHost() ? `<div class="card">
     <h3>⭐ Conceder XP (anfitrião)</h3>
-    <p class="muted small">O Mestre já concede XP igual para todos após combates, pistas e capítulos. Aqui você concede manualmente por um marco.</p>
+    <p class="muted small">O Mestre já concede XP igual só para quem está presente após combates, pistas e capítulos. Aqui você concede manualmente por um marco.</p>
     <div class="row wrap">
       <input id="xpAmount" type="number" min="1" value="100" style="max-width:130px" aria-label="Quantidade de XP">
       <input id="xpReason" placeholder="Motivo (ex.: salvaram a aldeia)" style="flex:1;min-width:180px">
-      <button class="btn gold" id="xpGrantBtn" type="button">Conceder XP para todos</button>
+      <button class="btn gold" id="xpGrantBtn" type="button">Conceder XP para os presentes</button>
     </div></div>` : '';
   const grantBtn = $('#xpGrantBtn');
   if (grantBtn) grantBtn.onclick = () => send({ type: 'grant_xp', amount: +$('#xpAmount').value, reason: $('#xpReason').value || 'marco da campanha' });
 
-  $('#levelCards').innerHTML = Object.values(state.characters).map((c) => {
+  const levelChars = isHost()
+    ? Object.values(state.characters)
+    : [state.characters[myPlayer?.charId]].filter(Boolean);
+  $('#levelCards').innerHTML = levelChars.map((c) => {
     const p = c.nextLevelPreview, mine = c.ownerId === me.playerId;
     if (!p) return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível 10</h3>
       ${xpBarHtml(c)}<p>🏆 Nível máximo da campanha!</p>${featuresHtml(c.features, 'Habilidades')}</div>`;

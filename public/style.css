@@ -129,3 +129,27 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .import-box{border:1px solid var(--gold);border-radius:14px;padding:12px 14px;margin:12px 0;background:rgba(217,169,44,.06)}
 .import-box h3{margin:.1rem 0 .5rem}
 #importStatus{min-height:1.2em}
+
+/* Lista compacta de fichas (aba Personagens): linha enxuta + setinha ▼ */
+.char-list{display:flex;flex-direction:column;gap:.55rem;margin-top:1rem}
+.char-search-row{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+.char-search-row input{flex:1;min-width:220px}
+.char-row{border:1px solid #33486e;border-radius:14px;background:rgba(255,255,255,.03);overflow:hidden}
+.char-row.open{border-color:var(--gold)}
+.char-row-head{display:flex;align-items:center;gap:.8rem;width:100%;text-align:left;background:none;border:0;
+  color:inherit;font:inherit;padding:.55rem .8rem;cursor:pointer}
+.char-row-head:hover{background:rgba(255,255,255,.05)}
+.char-row-thumb{width:46px;height:46px;border-radius:50%;object-fit:cover;object-position:center 25%;
+  border:2px solid #33486e;flex:none;background:#31456b}
+.char-row-main{display:flex;flex-direction:column;gap:.1rem;flex:1;min-width:0}
+.char-row-main strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.char-row-status{font-size:.78rem;font-weight:700;white-space:nowrap}
+.char-row-status.on{color:#b9f4c6}
+.char-row-status.off{color:var(--muted);font-weight:500}
+.char-chevron{color:var(--gold2);font-size:1rem;transition:transform .18s ease;flex:none}
+.char-row.open .char-chevron{transform:rotate(180deg)}
+.char-row-detail{border-top:1px solid #33486e;padding:.4rem 1rem 1rem}
+.char-sheet h4{margin:1rem 0 .4rem;color:var(--gold2)}
+.char-sheet .photo-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+.host-char-actions{margin-top:1rem;border-top:1px dashed #44557a;padding-top:.4rem}
+@media (max-width:560px){.char-row-status{display:none}.char-row-thumb{width:40px;height:40px}}
