@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesa de RPG — Multiplayer</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<!-- TELA DE ENTRADA / LOGIN -->
+<section id="loginScreen" class="login-wrap">
+  <div class="login-card">
+    <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
+    <h1 class="serif">Mesa de RPG</h1>
+    <p class="muted">Entre com seu nome de jogador e seu personagem. Depois disso, você acessa a mesa e joga só o turno do seu personagem.</p>
+    <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
+    <div class="row">
+      <button id="modeCreate" class="tab active" type="button">Criar sala (anfitrião)</button>
+      <button id="modeJoin" class="tab" type="button">Entrar com código</button>
+    </div>
+    <label id="codeWrap" hidden>Código da sala <input id="roomCode" placeholder="Ex.: K7QX2P" style="text-transform:uppercase"></label>
+    <fieldset>
+      <legend>Seu personagem</legend>
+      <div id="charChoices" class="char-choices"></div>
+      <label class="check"><input type="checkbox" id="newCharToggle"> Adicionar personagem novo com ficha</label>
+      <div id="newCharForm" hidden>
+        <div class="grid2">
+          <label>Nome <input id="ncName"></label>
+          <label>Classe <input id="ncCls" placeholder="Guerreiro, Mago..."></label>
+          <label>Nível <input id="ncLevel" type="number" min="1" max="10" value="1"></label>
+          <label>PV <input id="ncHp" type="number" min="1" value="10"></label>
+          <label>CA <input id="ncAc" type="number" min="5" max="30" value="12"></label>
+          <label>Iniciativa <input id="ncInit" type="number" value="0"></label>
+          <label>Ataque <input id="ncAttackName" placeholder="Espada longa"></label>
+          <label>Bônus de ataque <input id="ncAttackBonus" type="number" value="4"></label>
+          <label>Dado de dano
+            <select id="ncAttackDice"><option>4</option><option>6</option><option selected>8</option><option>10</option><option>12</option></select></label>
+          <label>Bônus de dano <input id="ncDmgBonus" type="number" value="2"></label>
+        </div>
+        <div class="grid3" id="ncAttrs"></div>
+        <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar até o nível 10?"></label>
+        <label>Foto do personagem (opcional) <input id="ncPhoto" type="file" accept="image/*"></label>
+        <label>Importar ficha por texto (opcional — cole e toque em preencher)
+          <textarea id="ncImport" rows="3" placeholder="Ex.: Nome: Luna Classe: Maga PV: 8 CA: 12"></textarea></label>
+        <button id="ncImportBtn" class="btn dark" type="button">Preencher a partir do texto</button>
+      </div>
+    </fieldset>
+    <button id="enterBtn" class="btn gold big">▶ Entrar na mesa</button>
+    <p id="loginError" class="error" role="alert"></p>
+  </div>
+</section>
+
+<!-- MESA -->
+<main id="tableScreen" hidden>
+  <nav class="tabs" id="tabs">
+    <button data-tab="campanha" class="tab active">📖 Campanha</button>
+    <button data-tab="personagens" class="tab">👥 Personagens</button>
+    <button data-tab="combate" class="tab">⚔️ Combate</button>
+    <button data-tab="dados" class="tab">🎲 Dados</button>
+    <button data-tab="levelup" class="tab">📈 Level Up</button>
+  </nav>
+  <div class="statusbar">
+    <p><strong class="gold-text">Objetivo:</strong> <span id="objective">—</span></p>
+    <div id="partyPills" class="pills"></div>
+  </div>
+  <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
+    <button id="copyInvite" class="btn dark small">Copiar convite</button></p>
+
+  <section data-panel="campanha">
+    <header class="hero">
+      <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
+      <h1 class="serif" id="sceneTitle">O Sino que Não Devia Tocar</h1>
+      <p>Três aventureiros, um sino que tocou sozinho à meia-noite e uma floresta onde os mortos não descansam. Mistério sombrio, aventura clássica, humor e perigo — um pouco de tudo.</p>
+      <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
+      <div class="row wrap">
+        <button id="readyBtn" class="btn gold">✅ Estou pronto</button>
+        <button id="startBtn" class="btn gold" hidden>▶ Começar narração para todos</button>
+        <button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button>
+      </div>
+      <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
+      <div class="row wrap controls">
+        <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
+        <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
+        <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
+        <button id="nextSceneBtn" class="btn dark" hidden>Próxima cena ▸</button>
+      </div>
+    </header>
+
+    <h2 class="serif section-title">A MESA <span class="muted small">O Mestre narra, vocês escrevem a ação, a mesa rola os dados com os bônus da ficha.</span></h2>
+    <div id="lobbyBox" class="card"></div>
+    <div id="turnBanner" class="turn-banner"></div>
+    <div class="card">
+      <h3>🎙️ Narração do Mestre</h3>
+      <p id="narrationText" class="narration">Aguardando todos ficarem prontos…</p>
+      <div id="pendingTestBox"></div>
+    </div>
+    <div class="card">
+      <h3>✍️ Sua ação (liberdade total)</h3>
+      <textarea id="actionText" rows="3" placeholder="Escreva o que SEU personagem faz. O Mestre contextualiza, pede o teste explicado e você rola o dado."></textarea>
+      <div class="row wrap">
+        <button id="sendActionBtn" class="btn gold">Enviar ação</button>
+        <button id="startCombatBtn" class="btn dark">⚔️ Entrar em combate</button>
+      </div>
+      <p class="muted small">Sugestões do Mestre são só sugestões — quem decide é você.</p>
+    </div>
+    <div class="card"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
+  </section>
+
+  <section data-panel="personagens" hidden><div id="charCards" class="cards"></div></section>
+
+  <section data-panel="combate" hidden>
+    <div id="combatBox" class="card"></div>
+    <div class="card"><h3>📜 Registro do combate</h3><div id="combatLog" class="log"></div></div>
+  </section>
+
+  <section data-panel="dados" hidden>
+    <div class="card">
+      <h3>🎲 Dados livres (resultado sincronizado para todos)</h3>
+      <div id="diceButtons" class="row wrap"></div>
+      <p class="muted">Toque num dado e veja ele rolar na tela de todo mundo.</p>
+    </div>
+  </section>
+
+  <section data-panel="levelup" hidden><div id="levelCards" class="cards"></div></section>
+</main>
+
+<div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
+<div id="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

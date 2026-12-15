@@ -1,0 +1,12 @@
+{
+  "name": "mesa-rpg-multiplayer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mesa de RPG multiplayer com Mestre IA narrando por voz, sincronizada em tempo real.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/e2e.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

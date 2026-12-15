@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: mesa-rpg-multiplayer
+    runtime: node
+    plan: free
+    buildCommand: echo "sem dependencias para instalar"
+    startCommand: node server.js
+    envVars:
+      - key: AZURE_SPEECH_KEY
+        sync: false
+      - key: AZURE_SPEECH_REGION
+        value: eastus2
+      - key: AZURE_SPEECH_VOICE
+        value: pt-BR-AntonioNeural
+      - key: LLM_API_KEY
+        sync: false
