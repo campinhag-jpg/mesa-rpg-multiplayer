@@ -38,7 +38,9 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .narration{font-size:1.12rem;line-height:1.55}
 .log{max-height:320px;overflow:auto;display:grid;gap:.45rem}.log p{margin:0;color:#d7e0ee}
 .monster{display:flex;justify-content:space-between;gap:1rem;align-items:center;border:1px solid #33486e;border-radius:14px;padding:.8rem;margin:.5rem 0}
-#diceOverlay{position:fixed;inset:0;background:rgba(4,8,16,.72);display:grid;place-items:center;z-index:50;text-align:center}
+[hidden]{display:none!important}
+#diceOverlay{position:fixed;inset:0;background:rgba(4,8,16,.72);display:grid;place-items:center;z-index:50;text-align:center;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .18s ease,visibility .18s ease}
+#diceOverlay:not([hidden]){opacity:1;visibility:visible}
 #diceShape{width:170px;height:170px;display:grid;place-items:center;font-size:4.5rem;font-weight:900;color:#1a1405;background:linear-gradient(145deg,var(--gold2),var(--gold));clip-path:polygon(50% 0,93% 25%,93% 75%,50% 100%,7% 75%,7% 25%);animation:tumble .9s ease}
 #diceShape.crit{filter:drop-shadow(0 0 34px var(--gold2))}
 @keyframes tumble{0%{transform:rotate(0) scale(.6)}40%{transform:rotate(200deg) scale(1.15)}100%{transform:rotate(360deg) scale(1)}}
