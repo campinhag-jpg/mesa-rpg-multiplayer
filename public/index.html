@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/daichi.jpg" type="image/jpeg">
-<link rel="preload" href="/hero-floresta.jpg" as="image" type="image/jpeg">
+<link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -80,8 +80,8 @@
   <section data-panel="campanha">
     <header class="hero">
       <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
-      <h1 class="serif" id="sceneTitle">O Sino que Não Devia Tocar</h1>
-      <p>Três aventureiros, um sino que tocou sozinho à meia-noite e uma floresta onde os mortos não descansam. Mistério sombrio, aventura clássica, humor e perigo — um pouco de tudo.</p>
+      <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
+      <p id="sceneIntro">Aventura clássica de D&D: começa na taverna, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
       <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
       <div class="row wrap">
         <button id="readyBtn" class="btn gold">✅ Estou pronto</button>
@@ -94,10 +94,20 @@
         <button id="skipNarrationBtn" class="btn dark">⏭ Pular narração</button>
         <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
         <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
-        <button id="nextSceneBtn" class="btn dark" hidden>Próxima cena ▸</button>
       </div>
     </header>
 
+    <div class="card scene-board">
+      <h3>🖼️ Quadro de cena <span class="muted small">imagem gerada pela IA do jogo conforme a história avança</span></h3>
+      <figure class="scene-figure">
+        <img id="sceneImage" src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
+        <figcaption><strong id="scenePlace">A Taverna do Javali Dourado</strong><span id="sceneDesc"></span></figcaption>
+      </figure>
+      <p class="muted small">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
+      <div id="sceneSuggestions" class="row wrap"></div>
+      <h4>🗺️ Mapa da região</h4>
+      <div id="sceneMap" class="scene-map"></div>
+    </div>
     <h2 class="serif section-title">A MESA <span class="muted small">O Mestre narra, vocês escrevem a ação, a mesa rola os dados com os bônus da ficha.</span></h2>
     <div id="lobbyBox" class="card"></div>
     <div id="turnBanner" class="turn-banner"></div>
@@ -108,7 +118,7 @@
     </div>
     <div class="card">
       <h3>✍️ Sua ação (liberdade total)</h3>
-      <textarea id="actionText" rows="3" placeholder="Escreva o que SEU personagem faz. O Mestre contextualiza, pede o teste explicado e você rola o dado."></textarea>
+      <textarea id="actionText" rows="3" placeholder="Escreva o que SEU personagem faz — qualquer coisa: conversar, intimidar, lutar, chutar um goblin... O Mestre reage e pede o teste certo."></textarea>
       <div class="row wrap">
         <button id="sendActionBtn" class="btn gold">Enviar ação</button>
         <button id="startCombatBtn" class="btn dark">⚔️ Entrar em combate</button>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" role="img" aria-label="Aventureiro">
+<defs><radialGradient id="bg" cx=".5" cy=".32" r=".85"><stop offset="0" stop-color="#31506e"/><stop offset="1" stop-color="#0a1422"/></radialGradient></defs>
+<rect width="600" height="600" fill="url(#bg)"/><circle cx="300" cy="265" r="205" fill="#f0c94f" opacity=".14"/>
+<path d="M125 600 Q160 440 300 425 Q440 440 475 600Z" fill="#274b63"/>
+<path d="M215 445 L300 565 L385 445 L340 430 L300 500 L260 430Z" fill="#101f31"/>
+<circle cx="300" cy="290" r="105" fill="#c9a37e"/>
+<path d="M198 285 Q215 165 300 160 Q385 165 402 285 Q365 205 300 205 Q235 205 198 285Z" fill="#3a2a1c"/>
+<g fill="#241a12"><ellipse cx="258" cy="302" rx="13" ry="8"/><ellipse cx="342" cy="302" rx="13" ry="8"/></g>
+<path d="M268 385 Q300 400 332 385" stroke="#7c5a3a" stroke-width="8" fill="none" stroke-linecap="round"/>
+<path d="M300 470 l18 38 42 6-30 29 7 42-37-20-37 20 7-42-30-29 42-6Z" fill="#d9a92c"/>
+</svg>

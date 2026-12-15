@@ -234,11 +234,10 @@ $('#startBtn').onclick = () => send({ type:'start' });
 $('#pauseBtn').onclick = () => send({ type: state?.narration?.paused ? 'resume' : 'pause' });
 $('#restartNarrationBtn').onclick = () => send({ type:'restart_narration' });
 $('#restartTableBtn').onclick = () => { if (confirm('Reiniciar a mesa para todos? A campanha volta ao começo.')) send({ type:'restart_table' }); };
-$('#nextSceneBtn').onclick = () => send({ type:'next_scene' });
 $('#skipNarrationBtn').onclick = () => send({ type:'skip_narration' });
 $('#askBtn').onclick = () => { const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
 $('#sendActionBtn').onclick = () => { send({ type:'action', text: $('#actionText').value }); $('#actionText').value = ''; };
-$('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? O Mestre descreveu o perigo — vocês podem lutar, ou antes tentar conversar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
+$('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? Vocês também podem tentar conversar, intimidar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
 $('#copyInvite').onclick = async () => {
   const link = `${location.origin}${location.pathname}?sala=${me.code}`;
   try { await navigator.clipboard.writeText(`Entra na nossa mesa de RPG! Link: ${link} · Código da sala: ${me.code}`); toast('Convite copiado!'); }
@@ -296,6 +295,30 @@ function render() {
   const myChar = state.characters[myPlayer?.charId];
   $('#meLabel').textContent = `${myPlayer?.name} (${myChar?.name})${isHost() ? ' · anfitrião' : ''}`;
   $('#objective').textContent = state.scene?.objective || '—';
+  // Quadro de cena: imagem gerada pela IA do jogo (cache no servidor),
+  // com fallback local se o serviço de imagem falhar/demorar.
+  const sceneImg = $('#sceneImage');
+  if (sceneImg && state.scene?.image && sceneImg.dataset.key !== state.scene.imageKey) {
+    sceneImg.dataset.key = state.scene.imageKey || '';
+    sceneImg.classList.add('scene-loading');
+    sceneImg.onerror = () => { sceneImg.onerror = null; sceneImg.src = state.scene.fallbackImage || '/cena-taverna.jpg'; sceneImg.classList.remove('scene-loading'); };
+    sceneImg.onload = () => sceneImg.classList.remove('scene-loading');
+    sceneImg.src = state.scene.image;
+  }
+  if ($('#scenePlace')) $('#scenePlace').textContent = state.scene?.title || 'Cena atual';
+  if ($('#sceneDesc')) $('#sceneDesc').textContent = state.scene?.description || state.scene?.text || '';
+  if ($('#sceneSuggestions')) {
+    $('#sceneSuggestions').innerHTML = (state.scene?.suggestions || []).map((s) =>
+      `<button class="btn dark small" data-suggestion="${esc(s)}" type="button">💡 ${esc(s)}</button>`).join('');
+    document.querySelectorAll('[data-suggestion]').forEach((b) => b.onclick = () => {
+      $('#actionText').value = b.dataset.suggestion; $('#actionText').focus();
+    });
+  }
+  if ($('#sceneMap') && state.scene?.map) {
+    const locs = state.scene.map.locations || [];
+    $('#sceneMap').innerHTML = `<img src="${esc(state.scene.map.image)}" alt="Mapa da região: taverna, vila, floresta e dungeon" class="map-img">
+      <div class="map-legend">${locs.map((l) => `<span class="map-pin ${l.current ? 'current' : ''} ${l.discovered ? '' : 'undiscovered'}">${l.current ? '📍' : l.discovered ? '✓' : '?'} ${esc(l.discovered || l.current ? l.name : 'Local não descoberto')}</span>`).join('')}</div>`;
+  }
   $('#sceneTitle').textContent = state.scene?.title || 'Mesa de RPG';
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
@@ -305,7 +328,6 @@ function render() {
     : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.';
   $('#readyBtn').textContent = myPlayer?.ready ? '⏳ Não estou pronto' : '✅ Estou pronto';
   $('#startBtn').hidden = !isHost();
-  $('#nextSceneBtn').hidden = !isHost();
   $('#pauseBtn').textContent = state.narration?.paused ? '▶ Continuar narração' : '⏸ Pausar narração';
   for (const id of ['pauseBtn','restartNarrationBtn','restartTableBtn']) $('#'+id).disabled = !isHost();
   if (state.narration && state.narration.id !== currentNarrationId) $('#narrationText').textContent = state.narration.text;
@@ -325,7 +347,7 @@ function render() {
     ? '⏳ Sala de espera: marquem "Estou pronto". Quando todos estiverem prontos, o anfitrião começa e a narração toca para todos ao mesmo tempo.'
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
     : `⏳ Aguardando o turno de ${cur?.name || state.combat?.order[state.combat.idx]?.label || '…'}.`;
-  $('#sendActionBtn').disabled = !myTurn || !!state.combat || !!state.pendingTest;
+  $('#sendActionBtn').disabled = !myTurn || !!state.pendingTest;
 
   $('#pendingTestBox').innerHTML = state.pendingTest ? `
     <p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc})</p>

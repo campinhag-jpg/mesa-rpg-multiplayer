@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" role="img" aria-label="Daichi, monge humano ligado à terra">
+<defs><radialGradient id="bg" cx=".5" cy=".35" r=".8"><stop offset="0" stop-color="#7b5a2d"/><stop offset=".55" stop-color="#3c2d1d"/><stop offset="1" stop-color="#17110b"/></radialGradient><linearGradient id="robe" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b46a28"/><stop offset="1" stop-color="#5d3416"/></linearGradient></defs>
+<rect width="600" height="600" fill="url(#bg)"/><circle cx="300" cy="255" r="205" fill="#e9c46a" opacity=".18"/>
+<path d="M0 600 L110 430 L220 520 L330 410 L455 525 L600 425 L600 600Z" fill="#241a10"/>
+<path d="M135 600 Q170 430 300 415 Q430 430 465 600Z" fill="url(#robe)"/>
+<path d="M225 435 L300 560 L375 435 L335 420 L300 485 L265 420Z" fill="#2f2114"/>
+<path d="M185 600 Q230 500 300 492 Q370 500 415 600Z" fill="#d9a92c" opacity=".85"/>
+<circle cx="300" cy="285" r="105" fill="#c98d5f"/>
+<path d="M198 275 Q205 150 300 145 Q395 150 402 275 Q375 190 300 188 Q225 190 198 275Z" fill="#211712"/>
+<path d="M205 250 Q300 205 395 250 L388 292 Q300 250 212 292Z" fill="#8a4b1f"/>
+<circle cx="300" cy="252" r="17" fill="#f0c94f"/>
+<g fill="#24160f"><ellipse cx="258" cy="300" rx="13" ry="8"/><ellipse cx="342" cy="300" rx="13" ry="8"/></g>
+<path d="M232 278 Q258 264 284 278 M316 278 Q342 264 368 278" stroke="#24160f" stroke-width="9" fill="none" stroke-linecap="round"/>
+<path d="M300 305 L288 345 Q300 355 314 345 M265 382 Q300 398 335 382" stroke="#7c4a2d" stroke-width="8" fill="none" stroke-linecap="round"/>
+<path d="M120 600 Q150 470 225 445 L255 515 Q205 545 190 600Z M480 600 Q450 470 375 445 L345 515 Q395 545 410 600Z" fill="#8a4b1f"/>
+<g fill="#f4d58a"><circle cx="105" cy="180" r="7"/><circle cx="500" cy="155" r="6"/><circle cx="455" cy="330" r="5"/><circle cx="140" cy="345" r="5"/></g>
+<path d="M70 520 L150 455 L205 520 L150 565Z M400 520 L470 450 L535 520 L470 570Z" fill="#4b3823"/>
+</svg>

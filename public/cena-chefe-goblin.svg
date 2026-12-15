@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#241a2e"/><stop offset=".6" stop-color="#141021"/><stop offset="1" stop-color="#08060f"/></linearGradient>
+<radialGradient id="glow" cx=".5" cy=".42" r=".55"><stop offset="0" stop-color="#ffb340" stop-opacity=".5"/><stop offset="1" stop-color="#ffb340" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1200" height="675" fill="url(#bg)"/><rect width="1200" height="675" fill="url(#glow)"/>
+<g fill="#1d2740" stroke="#0a0f1c" stroke-width="4"><path d="M0 675V300l260-130v505Z"/><path d="M1200 675V300L940 170v505Z"/><rect x="260" y="70" width="680" height="430"/></g>
+<path d="M260 500h680l260 175H0Z" fill="#111827"/>
+<!-- trono de sucata -->
+<g><path d="M455 500l35-230h220l35 230Z" fill="#4a2f18" stroke="#241505" stroke-width="7"/><path d="M490 270l110-95 110 95Z" fill="#6b4423" stroke="#241505" stroke-width="7"/><rect x="430" y="455" width="340" height="55" rx="12" fill="#5b3a1e" stroke="#241505" stroke-width="6"/>
+<circle cx="600" cy="205" r="34" fill="#e8e0c8"/><circle cx="588" cy="198" r="7" fill="#111"/><circle cx="613" cy="198" r="7" fill="#111"/><path d="M582 228h36M592 228v14M608 228v14" stroke="#111" stroke-width="5"/></g>
+<!-- Rak, chefe goblin -->
+<g>
+<path d="M505 510c8-95 42-145 95-145s87 50 95 145Z" fill="#3d2b4f"/>
+<path d="M535 430h130l-14 82H549Z" fill="#6e2f2f"/>
+<circle cx="600" cy="325" r="72" fill="#6f9a3d"/>
+<path d="M532 315L405 250l92 118Z" fill="#5d8533"/><path d="M668 315l127-65-92 118Z" fill="#5d8533"/>
+<path d="M545 260l18-52 24 38 20-58 20 58 24-38 16 52c-38-16-84-16-122 0Z" fill="#d9a92c" stroke="#8a6414" stroke-width="5"/>
+<circle cx="572" cy="322" r="10" fill="#ffd94d"/><circle cx="628" cy="322" r="10" fill="#ffd94d"/><circle cx="572" cy="322" r="4" fill="#111"/><circle cx="628" cy="322" r="4" fill="#111"/>
+<path d="M600 330l-13 34h27Z" fill="#557a2e"/>
+<path d="M552 388c28 24 68 24 96 0l-12 30c-22 12-50 12-72 0Z" fill="#2b160f"/>
+<path d="M575 402l8 22 10-20M612 404l9 20 9-24" fill="#f4ecd2"/>
+<!-- medalhão de Myrkul roubado -->
+<path d="M565 438c22 28 48 28 70 0" fill="none" stroke="#d9a92c" stroke-width="6"/><circle cx="600" cy="478" r="24" fill="#e8e0c8" stroke="#8a6414" stroke-width="5"/><circle cx="591" cy="474" r="5" fill="#111"/><circle cx="609" cy="474" r="5" fill="#111"/>
+<!-- cimitarra -->
+<path d="M690 430c90-18 150-78 168-160-58 62-116 94-184 104Z" fill="#c7d2e4" stroke="#71809a" stroke-width="5"/><rect x="655" y="405" width="58" height="18" rx="8" transform="rotate(28 684 414)" fill="#3d2612"/>
+<path d="M510 435c-58 8-96 38-112 82l52 20c18-34 42-55 76-64Z" fill="#6f9a3d"/>
+</g>
+<!-- goblins lacaios -->
+<g opacity=".92"><circle cx="300" cy="455" r="42" fill="#6f9a3d"/><path d="M262 445l-72-38 52 68Z" fill="#5d8533"/><path d="M338 445l72-38-52 68Z" fill="#5d8533"/><circle cx="285" cy="452" r="6" fill="#ffd94d"/><circle cx="316" cy="452" r="6" fill="#ffd94d"/><path d="M255 560c6-62 84-62 90 0Z" fill="#4a3620"/></g>
+<g opacity=".92"><circle cx="905" cy="455" r="42" fill="#6f9a3d"/><path d="M867 445l-72-38 52 68Z" fill="#5d8533"/><path d="M943 445l72-38-52 68Z" fill="#5d8533"/><circle cx="890" cy="452" r="6" fill="#ffd94d"/><circle cx="921" cy="452" r="6" fill="#ffd94d"/><path d="M860 560c6-62 84-62 90 0Z" fill="#4a3620"/></g>
+<!-- fogueiras -->
+<circle cx="150" cy="590" r="85" fill="url(#glow)"/><circle cx="1050" cy="590" r="85" fill="url(#glow)"/>
+<path d="M150 540c28 36 24 64 0 86-24-22-28-50 0-86Z" fill="#ffb340"/><path d="M1050 540c28 36 24 64 0 86-24-22-28-50 0-86Z" fill="#ffb340"/>
+<ellipse cx="600" cy="645" rx="460" ry="30" fill="#000" opacity=".4"/>
+</svg>

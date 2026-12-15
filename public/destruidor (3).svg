@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" role="img" aria-label="O Destruidor de Éons, druida dragonborn verde">
+<defs><radialGradient id="bg" cx=".5" cy=".32" r=".85"><stop offset="0" stop-color="#275c3a"/><stop offset=".58" stop-color="#123322"/><stop offset="1" stop-color="#07150e"/></radialGradient><linearGradient id="scale" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#58a05c"/><stop offset="1" stop-color="#1d5c35"/></linearGradient></defs>
+<rect width="600" height="600" fill="url(#bg)"/><circle cx="300" cy="270" r="215" fill="#a7e8a1" opacity=".14"/>
+<g fill="#0d2b1b"><path d="M0 600 L85 330 L170 600Z"/><path d="M430 600 L520 310 L600 600Z"/><path d="M90 600 L170 430 L250 600Z"/><path d="M355 600 L440 420 L525 600Z"/></g>
+<path d="M120 600 Q160 445 300 430 Q440 445 480 600Z" fill="#315b32"/>
+<path d="M205 455 L300 575 L395 455 L350 438 L300 510 L250 438Z" fill="#173d27"/>
+<path d="M190 240 Q150 110 75 70 Q175 75 235 175Z M410 240 Q450 110 525 70 Q425 75 365 175Z" fill="#d8c58a"/>
+<path d="M205 190 Q300 105 395 190 L420 360 Q390 470 300 485 Q210 470 180 360Z" fill="url(#scale)"/>
+<path d="M235 390 Q300 430 365 390 L350 470 Q300 492 250 470Z" fill="#8fbf72"/>
+<g fill="#123d24" opacity=".55"><path d="M225 250 q35-25 70 0 q-35 25-70 0Z"/><path d="M305 250 q35-25 70 0 q-35 25-70 0Z"/><path d="M260 330 q40-28 80 0 q-40 28-80 0Z"/></g>
+<g><ellipse cx="250" cy="285" rx="24" ry="15" fill="#f4d35e"/><ellipse cx="350" cy="285" rx="24" ry="15" fill="#f4d35e"/><ellipse cx="250" cy="285" rx="6" ry="14" fill="#102016"/><ellipse cx="350" cy="285" rx="6" ry="14" fill="#102016"/></g>
+<path d="M215 255 Q250 238 285 255 M315 255 Q350 238 385 255" stroke="#0d2b1b" stroke-width="11" fill="none" stroke-linecap="round"/>
+<circle cx="278" cy="370" r="8" fill="#0d2b1b"/><circle cx="322" cy="370" r="8" fill="#0d2b1b"/>
+<path d="M245 420 Q300 448 355 420" stroke="#0d2b1b" stroke-width="9" fill="none" stroke-linecap="round"/>
+<path d="M270 432 L282 462 L296 436 M310 436 L324 462 L336 430" fill="#f2ead2"/>
+<g fill="#7ed37e"><circle cx="105" cy="210" r="7"/><circle cx="500" cy="225" r="6"/><circle cx="455" cy="390" r="5"/><circle cx="145" cy="405" r="5"/></g>
+<path d="M300 500 m-52 0 a52 52 0 1 0 104 0 a52 52 0 1 0-104 0" fill="none" stroke="#d9a92c" stroke-width="9"/><path d="M300 448 L300 552 M248 500 L352 500" stroke="#d9a92c" stroke-width="7"/>
+</svg>

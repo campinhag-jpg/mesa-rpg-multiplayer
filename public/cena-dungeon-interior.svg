@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2436"/><stop offset=".55" stop-color="#101827"/><stop offset="1" stop-color="#070b14"/></linearGradient>
+<radialGradient id="torch" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffd97a" stop-opacity=".95"/><stop offset=".45" stop-color="#e07b2a" stop-opacity=".55"/><stop offset="1" stop-color="#e07b2a" stop-opacity="0"/></radialGradient>
+<linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a3448"/><stop offset="1" stop-color="#0b101c"/></linearGradient>
+</defs>
+<rect width="1200" height="675" fill="url(#bg)"/>
+<g fill="#232f47" stroke="#0a0f1c" stroke-width="4">
+<path d="M0 470 L330 250 L330 675 L0 675Z"/><path d="M1200 470 L870 250 L870 675 L1200 675Z"/>
+<rect x="330" y="90" width="540" height="380"/>
+</g>
+<g stroke="#141e31" stroke-width="5" opacity=".8">
+<path d="M330 180H870M330 270H870M330 360H870M450 90V470M600 90V470M750 90V470"/>
+<path d="M0 540L330 380M0 620L330 470M1200 540L870 380M1200 620L870 470"/>
+</g>
+<path d="M330 470H870L1200 675H0Z" fill="url(#floor)"/>
+<g stroke="#05080f" stroke-width="4" opacity=".65"><path d="M470 470L330 675M600 470V675M730 470L880 675M190 560H1010"/></g>
+<!-- arco e porta ao fundo -->
+<path d="M505 470V300a95 95 0 0 1 190 0V470Z" fill="#05080f" stroke="#3b4c6e" stroke-width="10"/>
+<path d="M540 470V320a60 60 0 0 1 120 0V470Z" fill="#0d1524"/>
+<g fill="#d9a92c"><circle cx="640" cy="405" r="7"/></g>
+<!-- tochas -->
+<circle cx="390" cy="285" r="130" fill="url(#torch)"/><circle cx="810" cy="285" r="130" fill="url(#torch)"/>
+<g><rect x="384" y="300" width="12" height="70" rx="5" fill="#5b3a1e"/><path d="M390 245c28 34 24 58 0 78-24-20-28-44 0-78Z" fill="#ffb340"/><path d="M390 272c14 17 12 31 0 43-12-12-14-26 0-43Z" fill="#ffe9a8"/></g>
+<g><rect x="804" y="300" width="12" height="70" rx="5" fill="#5b3a1e"/><path d="M810 245c28 34 24 58 0 78-24-20-28-44 0-78Z" fill="#ffb340"/><path d="M810 272c14 17 12 31 0 43-12-12-14-26 0-43Z" fill="#ffe9a8"/></g>
+<!-- barris, caixas e tesouro roubado -->
+<g><ellipse cx="205" cy="560" rx="72" ry="22" fill="#05080f" opacity=".55"/><rect x="145" y="455" width="120" height="112" rx="18" fill="#6b4423" stroke="#3d2612" stroke-width="6"/><path d="M145 490h120M145 532h120" stroke="#3d2612" stroke-width="7"/></g>
+<g><rect x="905" y="500" width="150" height="88" rx="10" fill="#5b3a1e" stroke="#2e1c0d" stroke-width="6"/><path d="M905 535h150M980 500v88" stroke="#2e1c0d" stroke-width="6"/><circle cx="980" cy="545" r="10" fill="#d9a92c"/></g>
+<!-- jaula do prisioneiro -->
+<g stroke="#8fa0ba" stroke-width="7"><path d="M95 300h150M95 455h150M110 300v155M145 300v155M180 300v155M215 300v155"/></g>
+<circle cx="170" cy="375" r="24" fill="#c9a37e"/><path d="M140 455c4-42 56-42 60 0Z" fill="#546a8a"/>
+<!-- estandarte goblin -->
+<path d="M600 92v92" stroke="#3d2612" stroke-width="8"/><path d="M600 100h118l-24 34 24 34H600Z" fill="#5d7a2e"/><circle cx="650" cy="134" r="17" fill="#d9d2b8"/><circle cx="644" cy="130" r="4" fill="#111"/><circle cx="657" cy="130" r="4" fill="#111"/><path d="M640 148h20" stroke="#111" stroke-width="4"/>
+<ellipse cx="600" cy="640" rx="430" ry="34" fill="#000" opacity=".35"/>
+</svg>
