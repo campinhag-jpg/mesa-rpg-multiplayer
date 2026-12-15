@@ -252,7 +252,7 @@ function derivedCharacter(c) {
       xpNeeded: XP_THRESHOLDS[nextLevel - 1], canLevelUp: info.canLevelUp, missing: info.missing,
     } : null };
 }
-const ownedCharacters = (room) => Object.values(room.characters).filter((c) => c.ownerId);
+const ownedCharacters = (room) => presentCharacters(room); // XP/combate: só quem está na sessão
 // Mestre concede XP igual para TODOS os jogadores e diz quem pode subir.
 function awardXp(room, amount, reason) {
   const chars = ownedCharacters(room);
@@ -786,11 +786,22 @@ function sceneOf(room) {
             caption: 'Vista de cima: salão com lareira e mesas, balcão em L com bancos, cozinha e despensa ao fundo, escadas para os quartos. Cada quadrado da grade vale 1,5 m.' }
         : null } };
 }
-function presentCharacters(room) {
-  const ids = room.turnOrder.filter((id) => room.characters[id]?.ownerId
-    && Object.values(room.players).some((p) => p.charId === id && p.connected));
-  return (ids.length ? ids : room.turnOrder).map((id) => room.characters[id]).filter(Boolean);
+// Presente = jogador conectado comandando o personagem NESTA sessão.
+// Ausente (ficha salva na biblioteca, sem jogador agora) não ocupa turno,
+// não entra em combate e não bloqueia o jogo.
+function isPresent(room, charId) {
+  return Object.values(room.players).some((p) => p.charId === charId && p.connected);
 }
+function presentCharacters(room) {
+  const seen = new Set();
+  const out = [];
+  for (const id of [...room.turnOrder, ...Object.keys(room.characters)]) {
+    if (seen.has(id) || !room.characters[id] || !isPresent(room, id)) continue;
+    seen.add(id); out.push(room.characters[id]);
+  }
+  return out;
+}
+const absentCharacters = (room) => Object.values(room.characters).filter((c) => !isPresent(room, c.id));
 function openingText(room) {
   const chars = presentCharacters(room);
   const intros = chars.map((c) => BACKGROUNDS[c.id]
@@ -1305,32 +1316,212 @@ function resolveTest(room, char, pt, roll, total, ok) {
 }
 
 
-// ---------- Salas + persistência simples em JSON ----------
+// ---------- Salas + biblioteca persistente de personagens (JSON) ----------
+// TODAS as fichas (Daichi, Destruidor, Vayl e novos criados) vivem na
+// biblioteca do servidor (characters.json): nível, XP, PV, foto e edições
+// ficam salvos mesmo se o jogador sair, não entrar na sessão ou a sala
+// reiniciar. Ao voltar — nesta sala ou numa sala nova — ele retoma a mesma
+// ficha de onde parou. Limite honesto: na hospedagem gratuita o disco pode
+// ser apagado num reinício/redeploy; por isso o anfitrião pode exportar as
+// fichas em JSON (backup) e importar de volta na aba Personagens.
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'rooms.json');
+const LIBRARY_FILE = path.join(DATA_DIR, 'characters.json');
+const clone = (o) => JSON.parse(JSON.stringify(o));
 let rooms = {};
 try { rooms = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { rooms = {}; }
+let characterLibrary = {};
+try { characterLibrary = JSON.parse(fs.readFileSync(LIBRARY_FILE, 'utf8'))?.characters || {}; } catch { characterLibrary = {}; }
+for (const c of Object.values(seedCharacters())) characterLibrary[c.id] ??= { ...c, ownerId: null, ownerName: null, savedAt: 0 };
 for (const r of Object.values(rooms)) { r.adultMode = !!r.adultMode; ensureStory(r); normalizePhotos(r); for (const c of Object.values(r.characters || {})) ensureCharacter(c); r.clients = new Set(); for (const p of Object.values(r.players)) p.connected = false; }
+// Salas antigas (antes da biblioteca) doam suas fichas com progresso para ela.
+for (const r of Object.values(rooms)) for (const c of Object.values(r.characters || {})) {
+  const lib = characterLibrary[c.id];
+  if (!lib || (c.savedAt || 0) > (lib.savedAt || 0)
+    || c.level > lib.level || (c.level === lib.level && (c.xp || 0) > (lib.xp || 0)))
+    characterLibrary[c.id] = libraryCopy(c, r);
+}
+for (const c of Object.values(characterLibrary)) { ensureCharacter(c); c.ownerId = null; }
+function libraryCopy(c, room) {
+  const copy = clone(c);
+  copy.ownerName = (c.ownerId && room?.players[c.ownerId]?.name) || c.ownerName || null;
+  copy.ownerId = null;
+  delete copy.present; delete copy.absent;
+  return copy;
+}
+function syncLibraryFromRoom(room) {
+  let changed = false;
+  for (const c of Object.values(room.characters || {})) {
+    ensureCharacter(c);
+    const copy = libraryCopy(c, room);
+    const prev = characterLibrary[c.id];
+    const strip = (o) => { const x = { ...o }; delete x.savedAt; delete x.ownerName; return JSON.stringify(x); };
+    if (!prev || strip(prev) !== strip(copy) || (copy.ownerName && copy.ownerName !== prev.ownerName)) {
+      copy.savedAt = Date.now();
+      c.savedAt = copy.savedAt;
+      characterLibrary[c.id] = copy;
+      changed = true;
+    } else if (!c.savedAt) c.savedAt = prev.savedAt || 0;
+  }
+  return changed;
+}
+function writeLibrary() {
+  try {
+    fs.writeFileSync(LIBRARY_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1,
+      exportedAt: new Date().toISOString(), characters: characterLibrary }, null, 2));
+  } catch (e) { console.error('save biblioteca falhou', e.message); }
+}
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     const out = {};
-    for (const [code, r] of Object.entries(rooms)) { const { clients, ...rest } = r; out[code] = rest; }
+    let libraryChanged = false;
+    for (const [code, r] of Object.entries(rooms)) {
+      if (syncLibraryFromRoom(r)) libraryChanged = true;
+      const { clients, ...rest } = r; out[code] = rest;
+    }
     try { fs.writeFileSync(DB_FILE, JSON.stringify(out)); } catch (e) { console.error('save falhou', e.message); }
+    if (libraryChanged || !fs.existsSync(LIBRARY_FILE)) writeLibrary();
   }, 300);
+}
+
+// ---------- Painel do anfitrião: resetar e organizar saves ----------
+// Só o anfitrião usa (servidor valida em cada ação): resetar ficha/XP,
+// renomear, duplicar, apagar, restaurar PV/recursos, ajustar XP/nível e
+// snapshots nomeados da mesa (fichas + estado da campanha).
+const CORE_CHARACTER_IDS = ['daichi', 'destruidor', 'vayl'];
+const SNAPSHOTS_FILE = path.join(DATA_DIR, 'snapshots.json');
+let tableSnapshots = [];
+try { tableSnapshots = JSON.parse(fs.readFileSync(SNAPSHOTS_FILE, 'utf8'))?.snapshots || []; } catch { tableSnapshots = []; }
+if (!Array.isArray(tableSnapshots)) tableSnapshots = [];
+function writeSnapshots() {
+  try { fs.writeFileSync(SNAPSHOTS_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1, snapshots: tableSnapshots }, null, 2)); }
+  catch (e) { console.error('save snapshots falhou', e.message); }
+}
+function hostSavesPayload(room) {
+  syncLibraryFromRoom(room);
+  return { type: 'host_saves',
+    characters: Object.values(characterLibrary).map((c) => {
+      const inRoom = room.characters[c.id];
+      return { id: c.id, name: c.name, cls: c.cls, level: c.level, xp: c.xp || 0,
+        hp: inRoom?.hp ?? c.hp, maxHp: inRoom?.maxHp ?? c.maxHp,
+        ownerName: (inRoom?.ownerId && room.players[inRoom.ownerId]?.name) || c.ownerName || null,
+        present: inRoom ? isPresent(room, c.id) : false,
+        core: CORE_CHARACTER_IDS.includes(c.id), savedAt: c.savedAt || 0 };
+    }).sort((a, b) => (b.core - a.core) || a.name.localeCompare(b.name)),
+    snapshots: tableSnapshots.map((x) => ({ id: x.id, name: x.name, createdAt: x.createdAt,
+      roomCode: x.roomCode, characters: Object.keys(x.characters || {}).length,
+      stage: x.story?.stage ?? 0 })) };
+}
+function sendHostSaves(room) {
+  if (!room?.hostId) return;
+  const payload = JSON.stringify(hostSavesPayload(room));
+  for (const c of room.clients) if (c.playerId === room.hostId) c.send(payload);
+}
+function putCharacterEverywhere(room, c) {
+  ensureCharacter(c);
+  const current = room.characters[c.id];
+  room.characters[c.id] = { ...clone(c), ownerId: current?.ownerId || null,
+    ownerName: (current?.ownerId && room.players[current.ownerId]?.name) || c.ownerName || null };
+  ensureCharacter(room.characters[c.id]);
+  characterLibrary[c.id] = libraryCopy(room.characters[c.id], room);
+  characterLibrary[c.id].savedAt = Date.now();
+  room.characters[c.id].savedAt = characterLibrary[c.id].savedAt;
+  if (!room.turnOrder.includes(c.id)) room.turnOrder.push(c.id);
+  writeLibrary();
+  return room.characters[c.id];
+}
+function resetCharacterSheet(room, id, clearPhoto) {
+  const current = room.characters[id] || characterLibrary[id];
+  if (!current) return null;
+  const seed = seedCharacters()[id];
+  let fresh;
+  if (seed) {
+    fresh = { ...clone(seed), ownerId: null, ownerName: current.ownerName || null };
+  } else {
+    fresh = { ...clone(current), ownerId: null, level: 1, xp: 0, subclass: '',
+      extraFeatures: [], choicesTaken: [], conditions: [], nextTestBonus: 0 };
+    fresh.hp = fresh.maxHp;
+  }
+  fresh.name = current.name; // reset mantém o nome atual da ficha
+  fresh.photo = clearPhoto ? (DEFAULT_PHOTOS[id] || '') : (current.photo || DEFAULT_PHOTOS[id] || '');
+  fresh.level = 1; fresh.xp = 0; fresh.hp = fresh.maxHp;
+  fresh.conditions = []; fresh.nextTestBonus = 0;
+  ensureCharacter(fresh);
+  if (seed) { fresh.extraFeatures = []; fresh.choicesTaken = []; fresh.subclass = ''; }
+  return putCharacterEverywhere(room, fresh);
+}
+
+// Ficha vinda de importação/backup: valida e limita todos os campos.
+function sanitizeCharacter(raw) {
+  if (!raw || typeof raw !== 'object' || !String(raw.name || '').trim()) return null;
+  const num = (v, def, a, b) => clamp(Number.isFinite(+v) ? Math.round(+v) : def, a, b);
+  const text = (v, def, n) => typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : def;
+  const lines = (v, n = 40) => Array.isArray(v)
+    ? v.map((x) => String(x).trim().slice(0, 160)).filter(Boolean).slice(0, n) : [];
+  const id = /^[A-Za-z0-9_-]{1,40}$/.test(String(raw.id || '')) ? String(raw.id) : 'c' + uid(4);
+  const seed = seedCharacters()[id];
+  const c = {
+    id, name: text(raw.name, seed?.name || 'Aventureiro', 60),
+    cls: text(raw.cls, seed?.cls || 'Aventureiro', 40),
+    subclass: typeof raw.subclass === 'string' ? raw.subclass.trim().slice(0, 60) : '',
+    level: num(raw.level, seed?.level || 1, 1, 10),
+    maxHp: num(raw.maxHp, seed?.maxHp || 10, 1, 300),
+    ac: num(raw.ac, seed?.ac || 12, 5, 30), init: num(raw.init, seed?.init || 0, -5, 15),
+    speed: num(raw.speed, 9, 0, 30), xp: num(raw.xp, 0, 0, 1000000),
+    attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) =>
+      [k, num(raw.attrs?.[k], seed?.attrs[k] || 10, 3, 24)])),
+    attack: { name: text(raw.attack?.name, seed?.attack.name || 'Ataque', 40),
+      bonus: num(raw.attack?.bonus, seed?.attack.bonus ?? 3, -5, 20),
+      dice: [4,6,8,10,12,20].includes(+raw.attack?.dice) ? +raw.attack.dice : (seed?.attack.dice || 8),
+      dmgBonus: num(raw.attack?.dmgBonus, seed?.attack.dmgBonus ?? 0, -5, 20) },
+    photo: validPhoto(raw.photo)
+      || (/^\/(img\/)?[A-Za-z0-9_-]+\.(jpg|jpeg|png|svg)$/.test(String(raw.photo || '')) ? raw.photo : (DEFAULT_PHOTOS[id] || '')),
+    ownerId: null,
+    ownerName: typeof raw.ownerName === 'string' ? raw.ownerName.trim().slice(0, 40) || null : null,
+    objective: typeof raw.objective === 'string' ? raw.objective.trim().slice(0, 160) : (seed?.objective || ''),
+    skillsProficient: Array.isArray(raw.skillsProficient)
+      ? raw.skillsProficient.filter((x) => ALL_SKILLS[x]).slice(0, 18) : [...(SEED_SHEETS[id]?.skillsProficient || [])],
+    equipment: lines(raw.equipment), spells: lines(raw.spells),
+    background: typeof raw.background === 'string' ? raw.background.trim().slice(0, 1200) : (BACKGROUNDS[id] || ''),
+    extraFeatures: Array.isArray(raw.extraFeatures) ? raw.extraFeatures.slice(0, 30).map((f) => ({
+      level: num(f?.level, 1, 1, 10), name: text(f?.name, 'Habilidade', 80),
+      desc: typeof f?.desc === 'string' ? f.desc.trim().slice(0, 400) : '' })) : [],
+    choicesTaken: Array.isArray(raw.choicesTaken) ? raw.choicesTaken.slice(0, 20).map((x) => ({
+      level: num(x?.level, 1, 1, 10), id: text(x?.id, '', 40), name: text(x?.name, '', 80) })) : [],
+    conditions: lines(raw.conditions, 10),
+    nextTestBonus: num(raw.nextTestBonus, 0, 0, 10),
+    savedAt: Date.now(),
+  };
+  c.hp = clamp(num(raw.hp, c.maxHp, 0, 300), 0, c.maxHp);
+  return ensureCharacter(c);
 }
 
 function newRoom() {
   const code = roomCode();
-  const room = { code, hostId: null, adultMode: false, phase: 'lobby', sceneIdx: 0, players: {}, characters: seedCharacters(),
+  // Sala nova nasce com a biblioteca inteira: ninguém volta ao nível 1.
+  const characters = {};
+  for (const c of Object.values(characterLibrary)) {
+    characters[c.id] = { ...clone(c), ownerId: null };
+    ensureCharacter(characters[c.id]);
+  }
+  const room = { code, hostId: null, adultMode: false, phase: 'lobby', sceneIdx: 0, players: {}, characters,
     turnOrder: [], turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), clients: new Set() };
+  normalizePhotos(room);
   rooms[code] = room; save();
   return room;
 }
 function publicState(room) {
   const { clients, ...rest } = room;
-  rest.characters = Object.fromEntries(Object.entries(room.characters).map(([id, c]) => [id, derivedCharacter(c)]));
+  rest.characters = Object.fromEntries(Object.entries(room.characters).map(([id, c]) => {
+    const present = isPresent(room, id);
+    return [id, { ...derivedCharacter(c), present, absent: !present,
+      ownerName: (c.ownerId && room.players[c.ownerId]?.name) || c.ownerName || null }];
+  }));
+  rest.characterLibrary = { count: Object.keys(characterLibrary).length,
+    absent: absentCharacters(room).map((c) => c.id),
+    note: 'Todas as fichas ficam salvas na biblioteca da mesa (nível, XP, PV, foto e edições), mesmo de quem não está nesta sessão. Na hospedagem gratuita, um reinício/redeploy pode apagar os dados do servidor — o anfitrião pode exportar o backup em JSON na aba Personagens.' };
   rest.narrationQueue = narrationQueueInfo(room);
   const players = {};
   for (const [id, p] of Object.entries(room.players)) { const { token, ...pub } = p; players[id] = pub; }
@@ -1343,7 +1534,7 @@ function broadcast(room, msg) {
   const data = JSON.stringify(msg);
   for (const c of room.clients) c.send(data);
 }
-function broadcastState(room) { broadcast(room, { type: 'state', state: publicState(room) }); save(); }
+function broadcastState(room) { broadcast(room, { type: 'state', state: publicState(room) }); sendHostSaves(room); save(); }
 function log(room, text) { room.log.push({ at: Date.now(), text }); if (room.log.length > 200) room.log.shift(); }
 
 // ---------- Narração sincronizada (Azure Speech, chave só no servidor) ----------
@@ -1836,10 +2027,29 @@ async function groqAsk(room, c, question, fallback) {
 }
 
 // ---------- Regras ----------
-const currentCharId = (room) => room.combat ? room.combat.order[room.combat.idx]?.charId : room.turnOrder[room.turnIdx];
+function currentCharId(room) {
+  if (room.combat) return room.combat.order[room.combat.idx]?.charId;
+  // Pula ausentes: o turno é sempre de alguém presente nesta sessão.
+  for (let i = 0; i < room.turnOrder.length; i++) {
+    const id = room.turnOrder[(room.turnIdx + i) % room.turnOrder.length];
+    if (isPresent(room, id)) { room.turnIdx = (room.turnIdx + i) % room.turnOrder.length; return id; }
+  }
+  return presentCharacters(room)[0]?.id || null;
+}
 function advanceTurn(room) {
-  if (room.combat) { room.combat.idx = (room.combat.idx + 1) % room.combat.order.length; }
-  else if (room.turnOrder.length) room.turnIdx = (room.turnIdx + 1) % room.turnOrder.length;
+  if (room.combat) {
+    for (let i = 0; i < room.combat.order.length; i++) {
+      room.combat.idx = (room.combat.idx + 1) % room.combat.order.length;
+      const e = room.combat.order[room.combat.idx];
+      if (e.kind !== 'player' || isPresent(room, e.charId)) return;
+    }
+    return;
+  }
+  if (!room.turnOrder.length) return;
+  for (let i = 0; i < room.turnOrder.length; i++) {
+    room.turnIdx = (room.turnIdx + 1) % room.turnOrder.length;
+    if (isPresent(room, room.turnOrder[room.turnIdx])) return;
+  }
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1850,7 +2060,7 @@ async function monsterTurns(room) {
     if (!entry || entry.kind === 'player') break;
     const mon = room.combat.monsters.find((m) => m.id === entry.monsterId);
     if (!mon || mon.hp <= 0) { advanceTurn(room); continue; }
-    const targets = Object.values(room.characters).filter((c) => c.ownerId && c.hp > 0);
+    const targets = presentCharacters(room).filter((c) => c.hp > 0);
     if (!targets.length) { await narrate(room, 'O grupo caiu... mas a história não termina aqui. O Mestre encerra o combate para vocês se recuperarem.', 'combat'); room.combat = null; break; }
     const target = targets[crypto.randomInt(targets.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
@@ -1918,7 +2128,7 @@ const MONSTER_KINDS = {
   guards: { name: 'Guarda da vila', art: '/aventureiro.svg', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(2, n) },
 };
 function startCombat(room, kind = 'goblins') {
-  const players = Object.values(room.characters).filter((c) => c.ownerId);
+  const players = presentCharacters(room);
   const cfg = MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
   let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
@@ -2006,6 +2216,14 @@ async function handle(client, raw) {
         photo: validPhoto(n.photo),
         ownerId: null, objective: String(n.objective || '').slice(0, 120) };
     }
+    // Retomada: se a biblioteca tem versão mais nova da ficha (outra sala,
+    // sessão anterior), ela vale — ninguém perde nível/XP/foto/edições.
+    if (!m.newCharacter && characterLibrary[charId]
+      && (characterLibrary[charId].savedAt || 0) > (r.characters[charId]?.savedAt || 0)) {
+      const keepOwner = r.characters[charId]?.ownerId || null;
+      r.characters[charId] = { ...clone(characterLibrary[charId]), ownerId: keepOwner };
+      ensureCharacter(r.characters[charId]);
+    }
     const ch = r.characters[charId];
     if (!ch) return err('Escolha um personagem ou adicione um novo com a ficha.');
     if (ch.ownerId && r.players[ch.ownerId]?.connected) return err(`${ch.name} já está sendo jogado por outra pessoa nesta sala.`);
@@ -2016,7 +2234,8 @@ async function handle(client, raw) {
     }
     const playerId = uid(6), token = uid(16);
     r.players[playerId] = { id: playerId, name: playerName, charId, ready: false, connected: true, token };
-    ch.ownerId = playerId;
+    ch.ownerId = playerId; ch.ownerName = playerName;
+    ensureCharacter(ch);
     if (!r.hostId) r.hostId = playerId;
     if (!r.turnOrder.includes(charId)) r.turnOrder.push(charId);
     client.room = r; client.playerId = playerId; r.clients.add(client);
@@ -2420,6 +2639,199 @@ async function handle(client, raw) {
       broadcastState(room); // sincronizado para todos; combate/motor usam os valores novos
       break;
     }
+    case 'host_saves': {
+      // Painel do anfitrião: resetar/organizar saves. Servidor valida sempre.
+      if (!isHost) return err('Só o anfitrião reseta e organiza os saves das fichas.');
+      const action = String(m.action || '');
+      const charId = String(m.characterId || '');
+      const target = room.characters[charId] || characterLibrary[charId];
+      const needTarget = () => target ? null : err('Ficha não encontrada na biblioteca da mesa.');
+      const done = (text) => { log(room, text); broadcastState(room); };
+      if (action === 'list') { client.sendObj(hostSavesPayload(room)); break; }
+      if (action === 'reset_xp') {
+        if (needTarget()) break;
+        if (!m.confirm) return err(`Confirme para zerar o XP de ${target.name}.`);
+        const c = putCharacterEverywhere(room, { ...clone(target), xp: 0 });
+        done(`⭐ O anfitrião zerou o XP de ${c.name} (nível ${c.level} mantido).`);
+        break;
+      }
+      if (action === 'reset_xp_all') {
+        if (!m.confirm) return err('Confirme para zerar o XP de todos os personagens.');
+        syncLibraryFromRoom(room);
+        for (const c of Object.values(characterLibrary)) putCharacterEverywhere(room, { ...clone(c), xp: 0 });
+        done('⭐ O anfitrião zerou o XP de todos os personagens.');
+        break;
+      }
+      if (action === 'set_xp') {
+        if (needTarget()) break;
+        const xp = clamp(Math.round(Number(m.xp) || 0), 0, 1000000);
+        const c = putCharacterEverywhere(room, { ...clone(target), xp });
+        done(`⭐ O anfitrião ajustou o XP de ${c.name} para ${xp}.`);
+        break;
+      }
+      if (action === 'set_level') {
+        if (needTarget()) break;
+        const level = clamp(Math.round(Number(m.level) || target.level), 1, 10);
+        const c = clone(target); ensureCharacter(c);
+        const diff = level - c.level;
+        if (diff !== 0) {
+          const delta = hpGainFor(c) * diff;
+          c.maxHp = clamp(c.maxHp + delta, 1, 300);
+          c.hp = clamp(c.hp + Math.max(delta, 0), 0, c.maxHp);
+          if (diff > 0 && c.hp < c.maxHp) c.hp = c.maxHp;
+        }
+        c.level = level;
+        if ((c.xp || 0) < XP_THRESHOLDS[level - 1]) c.xp = XP_THRESHOLDS[level - 1];
+        c.extraFeatures = (c.extraFeatures || []).filter((f) => f.level <= level);
+        c.choicesTaken = (c.choicesTaken || []).filter((x) => x.level <= level);
+        if (level < 3) c.subclass = '';
+        const saved = putCharacterEverywhere(room, c);
+        done(`📈 O anfitrião ajustou ${saved.name} para o nível ${level} (${saved.xp} XP, ${saved.hp}/${saved.maxHp} PV).`);
+        break;
+      }
+      if (action === 'reset_character') {
+        if (needTarget()) break;
+        if (!m.confirm) return err(`Confirme para resetar a ficha de ${target.name} para o nível 1.`);
+        const c = resetCharacterSheet(room, charId, !!m.clearPhoto);
+        done(`↺ O anfitrião resetou a ficha de ${c.name}: nível 1, 0 XP, PV cheio${m.clearPhoto ? ', foto limpa' : ', nome e foto mantidos'}.`);
+        break;
+      }
+      if (action === 'reset_all_characters') {
+        if (!m.confirm || !m.confirmAgain) return err('Resetar todas as fichas exige confirmação dupla.');
+        syncLibraryFromRoom(room);
+        for (const id of Object.keys(characterLibrary)) resetCharacterSheet(room, id, !!m.clearPhoto);
+        done('↺ O anfitrião resetou TODAS as fichas para o nível 1 (0 XP, PV cheio).');
+        break;
+      }
+      if (action === 'rename_character') {
+        if (needTarget()) break;
+        const name = String(m.name || '').trim().slice(0, 60);
+        if (!name) return err('Diga o novo nome do personagem.');
+        const before = target.name;
+        const c = putCharacterEverywhere(room, { ...clone(target), name });
+        done(`📝 O anfitrião renomeou ${before} para ${c.name}.`);
+        break;
+      }
+      if (action === 'duplicate_character') {
+        if (needTarget()) break;
+        if (Object.keys(characterLibrary).length >= 50) return err('Biblioteca cheia (máximo de 50 fichas).');
+        const copy = clone(target);
+        copy.id = 'c' + uid(4);
+        copy.name = `${target.name} (cópia)`.slice(0, 60);
+        copy.ownerId = null; copy.ownerName = null;
+        const c = putCharacterEverywhere(room, copy);
+        done(`📄 O anfitrião duplicou a ficha de ${target.name} como ${c.name}.`);
+        break;
+      }
+      if (action === 'delete_character') {
+        if (needTarget()) break;
+        if (isPresent(room, charId)) return err(`${target.name} está jogando nesta sessão: só apague fichas ausentes.`);
+        if (CORE_CHARACTER_IDS.includes(charId) && m.strongConfirm !== target.name)
+          return err(`Para apagar ${target.name} (personagem principal), confirme digitando o nome exato.`);
+        if (!CORE_CHARACTER_IDS.includes(charId) && !m.confirm)
+          return err(`Confirme para apagar a ficha de ${target.name}.`);
+        const name = target.name;
+        delete characterLibrary[charId];
+        delete room.characters[charId];
+        room.turnOrder = room.turnOrder.filter((id) => id !== charId);
+        writeLibrary();
+        done(`🗑️ O anfitrião apagou a ficha salva de ${name}.`);
+        break;
+      }
+      if (action === 'restore_resources') {
+        if (needTarget()) break;
+        const c = putCharacterEverywhere(room, { ...clone(target),
+          hp: target.maxHp, conditions: [], nextTestBonus: 0 });
+        done(`💚 O anfitrião restaurou PV e recursos de ${c.name} (${c.hp}/${c.maxHp} PV, sem condições).`);
+        break;
+      }
+      if (action === 'snapshot_create') {
+        const name = String(m.name || '').trim().slice(0, 60) || `Save ${new Date().toLocaleString('pt-BR')}`;
+        if (tableSnapshots.length >= 30) return err('Limite de 30 saves nomeados: apague um antigo primeiro.');
+        syncLibraryFromRoom(room);
+        const snap = { id: 'snap' + uid(5), name, createdAt: Date.now(), roomCode: room.code,
+          characters: clone(characterLibrary), story: clone(ensureStory(room)),
+          adultMode: !!room.adultMode, phase: room.phase, log: clone(room.log.slice(-60)) };
+        tableSnapshots.push(snap); writeSnapshots();
+        done(`💾 O anfitrião criou o save nomeado "${name}" (fichas + campanha).`);
+        break;
+      }
+      if (action === 'snapshot_restore') {
+        const snap = tableSnapshots.find((x) => x.id === String(m.snapshotId || ''));
+        if (!snap) return err('Save nomeado não encontrado.');
+        if (!m.confirm) return err(`Confirme para restaurar o save "${snap.name}".`);
+        const retained = {};
+        for (const p of Object.values(room.players))
+          if (p.connected && room.characters[p.charId] && !snap.characters?.[p.charId])
+            retained[p.charId] = libraryCopy(room.characters[p.charId], room);
+        characterLibrary = {};
+        for (const raw of Object.values(snap.characters || {})) {
+          const c = sanitizeCharacter(raw);
+          if (c) characterLibrary[c.id] = libraryCopy(c, room);
+        }
+        for (const [id, c] of Object.entries(retained)) characterLibrary[id] = c;
+        const owners = Object.fromEntries(Object.values(room.characters).map((c) => [c.id, c.ownerId]));
+        room.characters = {};
+        for (const c of Object.values(characterLibrary)) {
+          room.characters[c.id] = { ...clone(c), ownerId: owners[c.id] || null };
+          ensureCharacter(room.characters[c.id]);
+        }
+        room.story = clone(snap.story || newStory()); ensureStory(room);
+        room.adultMode = !!snap.adultMode;
+        room.phase = snap.phase === 'playing' ? 'playing' : 'lobby';
+        room.combat = null; room.pendingTest = null; room.narration = null;
+        clearNarrationQueue(room);
+        room.turnOrder = Object.values(room.players).filter((p) => p.connected).map((p) => p.charId)
+          .filter((id, i, a) => room.characters[id] && a.indexOf(id) === i);
+        room.turnIdx = 0;
+        writeLibrary();
+        done(`💾 O anfitrião restaurou o save "${snap.name}": fichas e campanha voltaram àquele ponto.`);
+        break;
+      }
+      if (action === 'snapshot_delete') {
+        const idx = tableSnapshots.findIndex((x) => x.id === String(m.snapshotId || ''));
+        if (idx < 0) return err('Save nomeado não encontrado.');
+        if (!m.confirm) return err(`Confirme para apagar o save "${tableSnapshots[idx].name}".`);
+        const [gone] = tableSnapshots.splice(idx, 1); writeSnapshots();
+        done(`🗑️ O anfitrião apagou o save nomeado "${gone.name}".`);
+        break;
+      }
+      return err('Ação de save desconhecida.');
+    }
+    case 'export_characters': {
+      if (!isHost) return err('Só o anfitrião exporta o backup das fichas.');
+      syncLibraryFromRoom(room); writeLibrary();
+      client.sendObj({ type: 'characters_export',
+        filename: `fichas-mesa-rpg-${new Date().toISOString().slice(0, 10)}.json`,
+        data: { app: 'mesa-rpg-multiplayer', version: 1, exportedAt: new Date().toISOString(),
+          characters: Object.values(characterLibrary).map((c) => libraryCopy(c, room)) } });
+      log(room, `💾 ${me.name} exportou o backup das fichas (${Object.keys(characterLibrary).length} personagens salvos).`);
+      broadcastState(room);
+      break;
+    }
+    case 'import_characters': {
+      if (!isHost) return err('Só o anfitrião importa o backup das fichas.');
+      const rawList = Array.isArray(m.data?.characters) ? m.data.characters
+        : Array.isArray(m.data) ? m.data : null;
+      if (!rawList?.length) return err('Arquivo de backup inválido: nenhuma ficha encontrada.');
+      if (rawList.length > 50) return err('Backup grande demais (máximo de 50 fichas).');
+      let restored = 0;
+      for (const raw of rawList) {
+        const c = sanitizeCharacter(raw);
+        if (!c) continue;
+        characterLibrary[c.id] = libraryCopy(c, room);
+        const current = room.characters[c.id];
+        room.characters[c.id] = { ...clone(c), ownerId: current?.ownerId || null };
+        ensureCharacter(room.characters[c.id]);
+        restored++;
+      }
+      if (!restored) return err('Nenhuma ficha válida no arquivo de backup.');
+      writeLibrary();
+      log(room, `💾 ${me.name} restaurou ${restored} ficha(s) do backup. Quem voltar retoma a ficha salva.`);
+      client.sendObj({ type: 'characters_imported', count: restored });
+      broadcastState(room);
+      break;
+    }
     default: err('Comando desconhecido.');
   }
 }
@@ -2430,7 +2842,14 @@ const lastVoiceTest = new Map();
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const json = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
+  if (url.pathname === '/api/characters') {
+    for (const r of Object.values(rooms)) syncLibraryFromRoom(r);
+    return json(200, { ok: true, characters: Object.values(characterLibrary).map((c) => ({
+      id: c.id, name: c.name, cls: c.cls, level: c.level, hp: c.hp, maxHp: c.maxHp,
+      ac: c.ac, xp: c.xp || 0, photo: c.photo || '', ownerName: c.ownerName || null })) });
+  }
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
+    characters: Object.keys(characterLibrary).length,
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
     groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus() });
   // Teste da voz do servidor: só o anfitrião da sala (token), para ninguém gastar a cota de fora.
@@ -2480,7 +2899,12 @@ server.on('upgrade', (req, socket) => {
     if (client.room) {
       client.room.clients.delete(client);
       const p = client.room.players[client.playerId];
-      if (p) { p.connected = false; p.ready = false; log(client.room, `👋 ${p.name} saiu.`); broadcastState(client.room); }
+      if (p) { p.connected = false; p.ready = false;
+      syncLibraryFromRoom(client.room); writeLibrary(); // ficha salva ao sair
+      log(client.room, `👋 ${p.name} saiu. A ficha de ${client.room.characters[p.charId]?.name || 'seu personagem'} fica salva na biblioteca da mesa.`);
+      if (client.room.combat) { const e = client.room.combat.order[client.room.combat.idx];
+        if (e?.kind === 'player' && e.charId === p.charId) { advanceTurn(client.room); monsterTurns(client.room); } }
+      broadcastState(client.room); }
     }
     try { socket.destroy(); } catch {}
   };
