@@ -11,6 +11,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const STEP_MS = Number(process.env.STEP_MS || 2600); // ritmo das etapas narradas do combate
+// Fila de narração: duração estimada por caractere (testes aceleram via ambiente).
+const NARRATION_CHAR_MS = Number(process.env.NARRATION_CHAR_MS || 78);
+const NARRATION_MIN_MS = Number(process.env.NARRATION_MIN_MS || 2600);
+const NARRATION_START_MS = Number(process.env.NARRATION_START_MS || 1500);
 const AZURE_KEY = process.env.AZURE_SPEECH_KEY || '';
 const AZURE_REGION = /^[a-z0-9]+$/.test(process.env.AZURE_SPEECH_REGION || '') ? process.env.AZURE_SPEECH_REGION : 'eastus2';
 const AZURE_VOICE = /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env.AZURE_SPEECH_VOICE || '')
@@ -56,6 +60,189 @@ function normalizePhotos(room) {
   for (const c of Object.values(room.characters || {})) {
     if (DEFAULT_PHOTOS[c.id] && (!c.photo || /^\/(img\/)?(daichi|destruidor|vayl)\.svg$/.test(c.photo))) c.photo = DEFAULT_PHOTOS[c.id];
   }
+}
+
+// ---------- Progressão D&D 2024: XP, habilidades, recursos e escolhas ----------
+// Tabela de XP acumulado por nível (1 a 10). Marco da campanha continua como
+// opção do anfitrião, mas o XP é visível e o Mestre anuncia quem pode subir.
+const XP_THRESHOLDS = [0, 300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000];
+const profBonusFor = (level) => 2 + Math.floor((clamp(level, 1, 10) - 1) / 4);
+const attrMod = (v) => Math.floor(((v ?? 10) - 10) / 2);
+const ALL_SKILLS = {
+  'Acrobacia': 'DES', 'Arcanismo': 'INT', 'Atletismo': 'FOR', 'Atuação': 'CAR',
+  'Enganação': 'CAR', 'Furtividade': 'DES', 'História': 'INT', 'Intimidação': 'CAR',
+  'Intuição': 'SAB', 'Investigação': 'INT', 'Lidar com Animais': 'SAB', 'Medicina': 'SAB',
+  'Natureza': 'INT', 'Percepção': 'SAB', 'Persuasão': 'CAR', 'Prestidigitação': 'DES',
+  'Religião': 'INT', 'Sobrevivência': 'SAB',
+};
+// Ficha completa inicial dos três personagens (salas antigas ganham os campos que faltam).
+const SEED_SHEETS = {
+  daichi: { speed: 9, subclass: '', skillsProficient: ['Acrobacia', 'Atletismo', 'Intuição', 'Intimidação', 'Atuação', 'Religião', 'Furtividade', 'Sobrevivência'],
+    equipment: ['Bordão', 'Roupas de viagem', 'Símbolo sagrado de Helm', 'Mochila de explorador'],
+    spells: ['Orientação (truque, Iniciado em Magia)', 'Resistência (truque)', 'Curar Ferimentos (1x por descanso longo)'] },
+  destruidor: { speed: 9, subclass: '', skillsProficient: ['Lidar com Animais', 'Arcanismo', 'História', 'Medicina'],
+    equipment: ['Cajado', 'Foco druídico', 'Ábaco', 'Mochila de explorador'],
+    spells: ['Raio de Fogo (truque)', 'Elementalismo (truque)', 'Moldar Terra (truque)', 'Curar Ferimentos', 'Palavra Curativa', 'Enredar', 'Fogo das Fadas', 'Névoa Obscurecente', 'Onda Trovejante'] },
+  vayl: { speed: 9, subclass: '', skillsProficient: ['Arcanismo', 'Intuição', 'Intimidação', 'Percepção', 'Religião'],
+    equipment: ['Armadura de couro', 'Foice', 'Adagas', 'Orbe arcano', 'Livro das Sombras', 'Símbolo sagrado de Myrkul', 'Suprimentos de caligrafia'],
+    spells: ['Orientação (truque)', 'Taumaturgia (truque)', 'Luzes Dançantes (truque)', 'Poupar os Moribundos (truque)', 'Ilusão Menor (truque)', 'Proteção contra o Bem e o Mal', 'Encontrar Familiar (ritual)', 'Detectar Magia (ritual)'] },
+};
+const feat = (name, desc) => ({ name, desc });
+// Habilidades por classe e nível, em linguagem prática (o que faz na mesa).
+const CLASS_FEATURES = {
+  Monge: {
+    1: [feat('Artes Marciais', 'Golpe desarmado com dado de dano próprio e um golpe extra como ação bônus.'), feat('Defesa sem Armadura', 'CA = 10 + DES + SAB sem usar armadura nem escudo.')],
+    2: [feat('Foco do Monge', 'Pontos de Foco (= seu nível) para Rajada de Golpes, Defesa Paciente e Passo do Vento.'), feat('Movimento sem Armadura', '+3 m de deslocamento.'), feat('Metabolismo Incomum', 'Ao rolar iniciativa, recupera todos os Pontos de Foco e PV uma vez por descanso longo.')],
+    3: [feat('Subclasse de Monge', 'Você escolhe seu caminho (para Daichi: Guerreiro dos Elementos).'), feat('Desviar Ataques', 'Reação para reduzir o dano de um ataque que te acertou; se zerar, pode redirecionar.')],
+    4: [feat('Aumento de Atributo ou Talento', 'Escolha melhorar atributos ou pegar um talento.'), feat('Queda Lenta', 'Reação para reduzir muito o dano de queda.')],
+    5: [feat('Ataque Extra', 'Dois ataques quando usa a ação Atacar.'), feat('Golpe Atordoante', 'Gaste 1 Ponto de Foco ao acertar: o alvo testa Constituição ou fica Atordoado.')],
+    6: [feat('Característica de Subclasse', 'Poder novo do seu caminho (Elementos: Explosão Elemental).'), feat('Golpes Potencializados', 'Seus golpes desarmados contam como mágicos / de força.')],
+    7: [feat('Evasão', 'Sucesso em teste de Destreza contra dano em área = nenhum dano.'), feat('Quietude da Mente', 'Ação para encerrar efeito de Enfeitiçado ou Amedrontado em você.')],
+    8: [feat('Aumento de Atributo ou Talento', 'Nova escolha de atributos ou talento.')],
+    9: [feat('Movimento Acrobático', 'Você corre por paredes e sobre líquidos no seu turno.')],
+    10: [feat('Foco Aprimorado', 'Rajada, Defesa e Passo ficam mais fortes.'), feat('Autorrestauração', 'Remove condições e não sofre exaustão por falta de comida/água.')],
+  },
+  Druida: {
+    1: [feat('Druídico', 'Você conhece a língua secreta dos druidas.'), feat('Ordem Primal', 'Escolha entre Mago (truque extra) ou Guardião (armadura média e armas marciais).'), feat('Conjuração', 'Magias de druida com Sabedoria; prepara magias a cada descanso longo.')],
+    2: [feat('Forma Selvagem', 'Vira uma fera conhecida por horas (2 usos, recupera em descanso).'), feat('Companheiro Selvagem', 'Gaste um uso de Forma Selvagem para invocar um familiar.')],
+    3: [feat('Subclasse de Druida', 'Você escolhe seu círculo (Terra, Lua, Estrelas ou Mar).'), feat('Magias de 2º círculo', 'Espaços de magia maiores e magias novas.')],
+    4: [feat('Aumento de Atributo ou Talento', 'Escolha melhorar atributos ou pegar um talento.')],
+    5: [feat('Magias de 3º círculo', 'Magias novas e mais fortes.'), feat('Renascimento Selvagem', 'Recupera usos de Forma Selvagem gastando espaços de magia, e vice-versa.')],
+    6: [feat('Característica de Subclasse', 'Poder novo do seu círculo.')],
+    7: [feat('Magias de 4º círculo', 'Magias novas e mais fortes.'), feat('Fúria Elemental', 'Truques causam mais dano ou empurram o alvo.')],
+    8: [feat('Aumento de Atributo ou Talento', 'Nova escolha de atributos ou talento.')],
+    9: [feat('Magias de 5º círculo', 'Magias novas e mais fortes.')],
+    10: [feat('Característica de Subclasse', 'Poder maior do seu círculo.')],
+  },
+  Bruxo: {
+    1: [feat('Invocações Místicas', 'Poderes permanentes do pacto (o seu: Pacto do Tomo, o Livro das Sombras).'), feat('Magia de Pacto', 'Poucos espaços, mas todos do maior círculo possível e recuperam em descanso curto.')],
+    2: [feat('Astúcia Mágica', 'Uma vez por dia, ritual para recuperar todos os espaços de pacto.'), feat('Mais Invocações', 'Você conhece 3 invocações — hora de pegar Explosão Mística.')],
+    3: [feat('Subclasse de Bruxo (Patrono)', 'Seu patrono se revela (para Vayl: o senhor dos mortos, Myrkul).'), feat('Espaços de 2º círculo', 'Suas magias de pacto ficam mais fortes.')],
+    4: [feat('Aumento de Atributo ou Talento', 'Escolha melhorar atributos ou pegar um talento.')],
+    5: [feat('Espaços de 3º círculo', 'Magias de pacto mais fortes.'), feat('Mais Invocações', 'Nova invocação mística.')],
+    6: [feat('Característica de Subclasse', 'Poder novo do seu patrono.')],
+    7: [feat('Espaços de 4º círculo', 'Magias de pacto mais fortes.'), feat('Mais Invocações', 'Nova invocação mística.')],
+    8: [feat('Aumento de Atributo ou Talento', 'Nova escolha de atributos ou talento.')],
+    9: [feat('Espaços de 5º círculo', 'Magias de pacto no auge.'), feat('Contatar Patrono', 'Você pode falar com seu patrono para pedir orientação.')],
+    10: [feat('Característica de Subclasse', 'Poder maior do seu patrono.')],
+  },
+};
+const DRUID_SLOTS = { 1: [2], 2: [3], 3: [4, 2], 4: [4, 3], 5: [4, 3, 2], 6: [4, 3, 3], 7: [4, 3, 3, 1], 8: [4, 3, 3, 2], 9: [4, 3, 3, 3, 1], 10: [4, 3, 3, 3, 2] };
+function resourcesFor(c, level = c.level) {
+  const out = [];
+  if (c.cls === 'Monge') out.push({ name: 'Pontos de Foco', value: level >= 2 ? String(level) : '0 (libera no nível 2)', desc: 'Gaste em Rajada de Golpes, Defesa Paciente, Passo do Vento e Golpe Atordoante. Recupera em descanso curto.' });
+  if (c.cls === 'Druida') {
+    out.push({ name: 'Forma Selvagem', value: level >= 2 ? '2 usos' : '0 (libera no nível 2)', desc: 'Virar fera conhecida. Recupera em descanso curto/longo.' });
+    out.push({ name: 'Espaços de magia', value: (DRUID_SLOTS[level] || []).map((n, i) => `${n} de ${i + 1}º`).join(', '), desc: `CD de magia ${8 + profBonusFor(level) + attrMod(c.attrs.SAB)}, ataque de magia +${profBonusFor(level) + attrMod(c.attrs.SAB)} (Sabedoria).` });
+  }
+  if (c.cls === 'Bruxo') {
+    const slots = level >= 2 ? 2 : 1, circle = Math.min(5, Math.ceil(level / 2));
+    out.push({ name: 'Espaços de pacto', value: `${slots} de ${circle}º círculo`, desc: `Recuperam em descanso curto. CD de magia ${8 + profBonusFor(level) + attrMod(c.attrs.CAR)}, ataque de magia +${profBonusFor(level) + attrMod(c.attrs.CAR)} (Carisma).` });
+  }
+  return out;
+}
+function featuresFor(c, uptoLevel = c.level) {
+  const table = CLASS_FEATURES[c.cls] || {};
+  const out = [];
+  for (let l = 1; l <= uptoLevel; l++) for (const f of table[l] || []) out.push({ level: l, ...f });
+  if (!CLASS_FEATURES[c.cls]) out.push({ level: 1, name: `Habilidades de ${c.cls}`, desc: 'Confira as habilidades da sua classe com o Mestre na caixa de perguntas.' });
+  for (const f of c.extraFeatures || []) if (f.level <= uptoLevel) out.push(f);
+  return out;
+}
+// Escolhas do próximo nível, com recomendação pelo objetivo do personagem.
+function choicesFor(c, nextLevel) {
+  const terra = /terra|element/i.test(c.objective || '');
+  const asi = (primary, pair, featName) => ([
+    { id: 'asi-pair', name: `+1 ${pair[0]} e +1 ${pair[1]}`, desc: 'Sobe os dois atributos que você mais usa: ataque, CA/CD e testes melhoram juntos.', recommended: true, reason: 'Equilibra ataque e defesa/CD ao mesmo tempo — o maior salto prático.', effects: { attrs: { [pair[0]]: 1, [pair[1]]: 1 } } },
+    { id: 'asi-primary', name: `+2 ${primary}`, desc: `Foco total no atributo principal (${primary}).`, effects: { attrs: { [primary]: 2 } } },
+    { id: 'asi-feat', name: `Talento: ${featName}`, desc: 'Um talento temático em vez de atributos: mais opções em cena, menos números.', effects: { extraFeature: { name: `Talento: ${featName}`, desc: 'Talento escolhido no level up. Pergunte ao Mestre como usar na prática.' } } },
+  ]);
+  if (c.cls === 'Monge' && nextLevel === 3) return [
+    { id: 'elementos', name: 'Guerreiro dos Elementos', desc: 'Golpes com alcance maior e dano elemental (narrado como terra, pedra e tremor); empurra ou puxa o alvo.', recommended: terra, reason: 'É o objetivo do Daichi: poder elemental da terra.', effects: { subclass: 'Guerreiro dos Elementos', extraFeature: { name: 'Sintonização Elemental', desc: 'Golpes desarmados com +3 m de alcance e dano elemental; ao acertar, pode empurrar/puxar 3 m (teste de Força).' } } },
+    { id: 'mao-aberta', name: 'Mão Aberta', desc: 'Rajada de Golpes derruba, empurra ou tira a reação do alvo.', effects: { subclass: 'Mão Aberta' } },
+    { id: 'sombra', name: 'Sombra', desc: 'Magias de escuridão e teleporte entre sombras.', effects: { subclass: 'Sombra' } },
+    { id: 'misericordia', name: 'Misericórdia', desc: 'Cura e envenena com os punhos.', effects: { subclass: 'Misericórdia' } },
+  ];
+  if (c.cls === 'Druida' && nextLevel === 3) return [
+    { id: 'terra', name: 'Círculo da Terra', desc: 'Magias ligadas ao terreno e recuperação de espaços de magia.', recommended: true, reason: 'Combina com o equilíbrio entre caos e ordem.', effects: { subclass: 'Círculo da Terra' } },
+    { id: 'lua', name: 'Círculo da Lua', desc: 'Forma Selvagem de combate, feras mais fortes.', effects: { subclass: 'Círculo da Lua' } },
+    { id: 'estrelas', name: 'Círculo das Estrelas', desc: 'Formas de constelação com poderes de cura e dano.', effects: { subclass: 'Círculo das Estrelas' } },
+    { id: 'mar', name: 'Círculo do Mar', desc: 'Poderes de água, ondas e tempestade.', effects: { subclass: 'Círculo do Mar' } },
+  ];
+  if (c.cls === 'Bruxo' && nextLevel === 2) return [
+    { id: 'explosao', name: 'Explosão Mística + Explosão Agonizante', desc: 'Seu ataque principal vira Explosão Mística (d10 + Carisma), o canhão do bruxo.', recommended: true, reason: 'Sem isso o Vayl fica sem ataque forte à distância.', effects: { attack: { name: 'Explosão Mística', dice: 10 }, extraFeature: { name: 'Explosão Agonizante', desc: 'Some seu modificador de Carisma ao dano da Explosão Mística.' } } },
+    { id: 'visao', name: 'Visão do Diabo', desc: 'Enxerga no escuro comum e mágico.', effects: { extraFeature: { name: 'Visão do Diabo', desc: 'Visão no escuro até 36 m, inclusive escuridão mágica.' } } },
+    { id: 'mascara', name: 'Máscara de Muitas Faces', desc: 'Disfarce mágico à vontade.', effects: { extraFeature: { name: 'Máscara de Muitas Faces', desc: 'Conjura Disfarçar-se sem gastar espaço.' } } },
+  ];
+  if (c.cls === 'Bruxo' && nextLevel === 3) return [
+    { id: 'mortos', name: 'Patrono: Senhor dos Mortos (Myrkul)', desc: 'Poderes sobre morte, medo e os que já partiram.', recommended: true, reason: 'É o pacto do Vayl com Myrkul.', effects: { subclass: 'Senhor dos Mortos (Myrkul)' } },
+    { id: 'infero', name: 'Patrono: O Ínfero', desc: 'Fogo infernal e sorte sombria.', effects: { subclass: 'O Ínfero' } },
+    { id: 'grande-antigo', name: 'Patrono: O Grande Antigo', desc: 'Mente, sussurros e loucura cósmica.', effects: { subclass: 'O Grande Antigo' } },
+    { id: 'fada', name: 'Patrono: A Fada', desc: 'Encanto, medo e passos feéricos.', effects: { subclass: 'A Fada' } },
+  ];
+  if (nextLevel === 4 || nextLevel === 8) {
+    if (c.cls === 'Monge') return asi('DES', ['DES', 'SAB'], 'Impactante');
+    if (c.cls === 'Druida') return [
+      { id: 'asi-sab', name: '+2 SAB', desc: 'Sua Sabedoria é o ponto fraco: magias acertam mais e a CD sobe.', recommended: true, reason: 'SAB 11 faz as magias falharem; corrigir isso é prioridade.', effects: { attrs: { SAB: 2 } } },
+      { id: 'asi-pair', name: '+1 SAB e +1 CON', desc: 'Magia um pouco melhor e mais PV.', effects: { attrs: { SAB: 1, CON: 1 } } },
+      { id: 'asi-feat', name: 'Talento: Conjurador de Guerra', desc: 'Vantagem para manter concentração e magia como reação.', effects: { extraFeature: { name: 'Talento: Conjurador de Guerra', desc: 'Vantagem em testes de concentração.' } } },
+    ];
+    if (c.cls === 'Bruxo') return asi('CAR', ['CAR', 'DES'], 'Conjurador de Guerra');
+    const primary = Object.entries(c.attrs).sort((a, b) => b[1] - a[1])[0][0];
+    return asi(primary, [primary, 'CON'], 'Sortudo');
+  }
+  return [];
+}
+const hitDieFor = (c) => 8; // Monge, Druida e Bruxo usam d8 (genérico também)
+const hpGainFor = (c) => Math.max(1, hitDieFor(c) / 2 + 1 + attrMod(c.attrs.CON));
+function xpInfo(c) {
+  const level = clamp(c.level, 1, 10), xp = c.xp || 0;
+  const nextAt = level < 10 ? XP_THRESHOLDS[level] : null;
+  return { xp, level, currentAt: XP_THRESHOLDS[level - 1], nextAt,
+    missing: nextAt === null ? 0 : Math.max(0, nextAt - xp),
+    canLevelUp: nextAt !== null && xp >= nextAt };
+}
+function ensureCharacter(c) {
+  const seed = SEED_SHEETS[c.id] || {};
+  c.xp ??= 0; c.speed ??= seed.speed ?? 9; c.subclass ??= seed.subclass ?? '';
+  c.skillsProficient ??= [...(seed.skillsProficient || [])];
+  c.equipment ??= [...(seed.equipment || [])];
+  c.spells ??= [...(seed.spells || [])];
+  c.background ??= BACKGROUNDS[c.id] || '';
+  c.extraFeatures ??= []; c.choicesTaken ??= [];
+  return c;
+}
+// Cópia com tudo que a ficha/aba Level Up precisam mostrar (derivado, não salvo).
+function derivedCharacter(c) {
+  ensureCharacter(c);
+  const prof = profBonusFor(c.level), info = xpInfo(c);
+  const nextLevel = c.level < 10 ? c.level + 1 : null;
+  return { ...c, profBonus: prof, xpInfo: info, canLevelUp: info.canLevelUp,
+    skills: Object.entries(ALL_SKILLS).map(([name, attr]) => ({
+      name, attr, proficient: c.skillsProficient.includes(name),
+      bonus: attrMod(c.attrs[attr]) + (c.skillsProficient.includes(name) ? prof : 0) })),
+    features: featuresFor(c), resources: resourcesFor(c),
+    nextLevelPreview: nextLevel ? {
+      level: nextLevel, hpGain: hpGainFor(c), profBonus: profBonusFor(nextLevel),
+      features: featuresFor(c, nextLevel).filter((f) => f.level === nextLevel),
+      resources: resourcesFor(c, nextLevel), choices: choicesFor(c, nextLevel),
+      xpNeeded: XP_THRESHOLDS[nextLevel - 1], canLevelUp: info.canLevelUp, missing: info.missing,
+    } : null };
+}
+const ownedCharacters = (room) => Object.values(room.characters).filter((c) => c.ownerId);
+// Mestre concede XP igual para TODOS os jogadores e diz quem pode subir.
+function awardXp(room, amount, reason) {
+  const chars = ownedCharacters(room);
+  if (!chars.length || amount <= 0) return '';
+  const parts = chars.map((c) => {
+    ensureCharacter(c); c.xp += amount;
+    const info = xpInfo(c);
+    return info.canLevelUp
+      ? `${c.name}: ${info.xp} XP — JÁ PODE subir para o nível ${c.level + 1}!`
+      : `${c.name}: ${info.xp} XP (faltam ${info.missing} para o nível ${c.level + 1})`;
+  });
+  log(room, `⭐ XP +${amount} para todos (${reason}). ${parts.join(' · ')}`);
+  return `O Mestre concede ${amount} XP para cada jogador (${reason}). ${parts.join('. ')}.`;
 }
 
 // ---------- Mestre roteirizado com história e estado (sem nenhuma chave) ----------
@@ -315,7 +502,7 @@ function resolveTest(room, char, pt, roll, total, ok) {
       case 'search': case 'perceive': case 'nature': case 'magic': case 'talk': {
         const clue = grantClue(room, Math.min(story.stage, 2));
         body = clue
-          ? `A atenção de ${char.name} encontra o que estava escondido. ${clueText(room, clue)} O grupo troca olhares: agora a história tem um fio para puxar.`
+          ? `A atenção de ${char.name} encontra o que estava escondido. ${clueText(room, clue)} ${awardXp(room, 25, 'pista descoberta')}`
           : `${char.name} confirma o que o grupo já suspeitava e ainda percebe um detalhe novo: o próximo toque do sino está mais perto do que vocês gostariam. Sem tempo a perder.`;
         if (story.stage === 1 && !story.flags.wolvesSeen && !story.flags.wolvesResolved) {
           story.flags.wolvesSeen = true; story.encounter = 'wolves';
@@ -352,7 +539,7 @@ function resolveTest(room, char, pt, roll, total, ok) {
     body += autoAdvanceScene(room);
     if (startStage === 3 && story.stage === 3 && ['magic', 'talk', 'athletics', 'generic'].includes(pt.intent) && story.clues.length >= 2) {
       story.stage = 4;
-      body += ` Com as pistas que reuniram, vocês chamam o Sineiro pelo nome verdadeiro — Irmão Sino — e o martelo de osso para no ar. A sombra chora sem som, larga o martelo e se desfaz na primeira luz. ${STAGES[4].desc[0]} Vocês venceram o primeiro capítulo. O Mestre concede um marco: falem com o anfitrião para subir de nível quando estiverem prontos.`;
+      body += ` Com as pistas que reuniram, vocês chamam o Sineiro pelo nome verdadeiro — Irmão Sino — e o martelo de osso para no ar. A sombra chora sem som, larga o martelo e se desfaz na primeira luz. ${STAGES[4].desc[0]} Vocês venceram o primeiro capítulo. ${awardXp(room, 200, 'capítulo concluído')}`;
     }
   } else {
     const fails = {
@@ -379,7 +566,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'rooms.json');
 let rooms = {};
 try { rooms = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { rooms = {}; }
-for (const r of Object.values(rooms)) { ensureStory(r); normalizePhotos(r); r.clients = new Set(); for (const p of Object.values(r.players)) p.connected = false; }
+for (const r of Object.values(rooms)) { ensureStory(r); normalizePhotos(r); for (const c of Object.values(r.characters || {})) ensureCharacter(c); r.clients = new Set(); for (const p of Object.values(r.players)) p.connected = false; }
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
@@ -399,6 +586,8 @@ function newRoom() {
 }
 function publicState(room) {
   const { clients, ...rest } = room;
+  rest.characters = Object.fromEntries(Object.entries(room.characters).map(([id, c]) => [id, derivedCharacter(c)]));
+  rest.narrationQueue = narrationQueueInfo(room);
   const players = {};
   for (const [id, p] of Object.entries(room.players)) { const { token, ...pub } = p; players[id] = pub; }
   ensureStory(room); return { ...rest, players, scene: sceneOf(room), voice: {
@@ -418,7 +607,7 @@ function log(room, text) { room.log.push({ at: Date.now(), text }); if (room.log
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1150, scene: 700, answer: 550, outcome: 750, test: 650, combat: 500, levelup: 450 };
+const NARRATION_CAPS = { opening: 1150, scene: 700, answer: 550, outcome: 750, test: 650, combat: 500, levelup: 800, xp: 650, dmanswer: 800 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -498,34 +687,92 @@ async function synthesizeServerVoice(text) {
   return { buf: Buffer.concat(parts), provider: 'azure' };
 }
 
-async function narrate(room, text, kind = 'scene', ending = null) {
-  const cap = NARRATION_CAPS[kind] || 700;
-  if (!ending && ['opening', 'scene', 'answer', 'outcome', 'levelup'].includes(kind)) ending = turnQuestion(room);
-  if (!ending && kind === 'test' && room.pendingTest) ending = rollQuestion(room, room.characters[room.pendingTest.charId]);
-  text = ending ? withEnding(text, ending, cap) : shortenNarration(text, cap);
-  const id = uid(6);
-  const startAt = Date.now() + 1800; // todos os aparelhos começam juntos
-  room.narration = { id, text, kind, paused: false, startedAt: startAt, audioUrl: null, voiceError: null };
-  log(room, `🎙️ Mestre: ${text}`);
-  broadcast(room, { type: 'narration', narration: room.narration });
-  broadcastState(room);
-  if (AZURE_KEY) {
+// Fila de narração: UMA fala por vez. A próxima só começa depois que a anterior
+// termina de ser lida (duração real do áudio Azure ou estimativa por tamanho),
+// então no combate nenhuma narração atravessa/corta a outra.
+const narrationQueues = new Map(); // código da sala -> { items: [], active: null }
+function queueFor(room) {
+  if (!narrationQueues.has(room.code)) narrationQueues.set(room.code, { items: [], active: null, running: false });
+  return narrationQueues.get(room.code);
+}
+function narrationQueueInfo(room) {
+  const q = narrationQueues.get(room.code);
+  return { activeId: q?.active?.narration.id || null, queued: q?.items.length || 0 };
+}
+const estimateNarrationMs = (text) => clamp(Math.round(text.length * NARRATION_CHAR_MS), NARRATION_MIN_MS, 45000);
+function clearNarrationQueue(room) {
+  const q = queueFor(room);
+  for (const item of q.items) item.resolve(null);
+  q.items = [];
+  if (q.active) q.active.skip = true;
+}
+function skipNarration(room) {
+  const q = queueFor(room);
+  if (q.active) { q.active.skip = true; return true; }
+  return false;
+}
+async function waitNarration(room, item, totalMs) {
+  let remaining = totalMs;
+  while (remaining > 0 && !item.skip) {
+    const step = Math.min(100, remaining);
+    await sleep(step);
+    if (!room.narration?.paused) remaining -= step; // pausado: o relógio da fila espera
+  }
+}
+async function processNarrationQueue(room) {
+  const q = queueFor(room);
+  if (q.running) return;
+  q.running = true;
+  while (q.items.length) {
+    const item = q.items.shift();
+    q.active = item;
     try {
-      const { buf, provider } = await synthesizeServerVoice(text);
-      audioCache.set(id, buf);
-      if (room.narration?.id === id) {
-        room.narration.audioUrl = `/api/audio/${id}`; room.narration.provider = provider;
-        broadcast(room, { type: 'narration', narration: room.narration });
+      const { text, kind } = item;
+      const id = uid(6);
+      let audioUrl = null, provider = null, voiceError = null, durationMs = estimateNarrationMs(text);
+      if (AZURE_KEY) {
+        // Sintetiza ANTES de anunciar: todos recebem o áudio junto e a duração
+        // real (48 kbps) manda na fila, sem corte nem sobreposição.
+        try {
+          const synth = await synthesizeServerVoice(text);
+          audioCache.set(id, synth.buf);
+          audioUrl = `/api/audio/${id}`; provider = synth.provider;
+          durationMs = clamp(Math.round(synth.buf.length / 6), NARRATION_MIN_MS, 60000); // bytes -> ms a 48 kbps
+        } catch (e) {
+          console.error('Voz do servidor falhou (voz do aparelho assume):', e.message);
+          voiceError = e.message;
+        }
       }
+      if (item.skip) { item.resolve(null); continue; }
+      const startedAt = Date.now() + NARRATION_START_MS; // todos os aparelhos começam juntos
+      room.narration = { id, text, kind, paused: false, startedAt, durationMs,
+        endsAt: startedAt + durationMs, audioUrl, provider, voiceError,
+        queued: q.items.length };
+      item.narration = room.narration;
+      log(room, `🎙️ Mestre: ${text}`);
+      broadcast(room, { type: 'narration', narration: room.narration });
+      broadcastState(room);
+      await waitNarration(room, item, NARRATION_START_MS + durationMs + 350);
+      item.resolve(room.narration);
     } catch (e) {
-      console.error('Voz do servidor falhou (voz do aparelho assume):', e.message);
-      if (room.narration?.id === id) {
-        room.narration.voiceError = e.message;
-        broadcast(room, { type: 'narration', narration: room.narration });
-      }
+      console.error('Fila de narração falhou:', e.message);
+      item.resolve(null);
+    } finally {
+      if (q.active === item) q.active = null;
     }
   }
-  return room.narration;
+  q.running = false;
+}
+function narrate(room, text, kind = 'scene', ending = undefined) {
+  const cap = NARRATION_CAPS[kind] || 700;
+  if (ending === undefined && ['opening', 'scene', 'answer', 'outcome', 'levelup', 'xp'].includes(kind)) ending = turnQuestion(room);
+  if (ending === undefined && kind === 'test' && room.pendingTest) ending = rollQuestion(room, room.characters[room.pendingTest.charId]);
+  const finalText = ending ? withEnding(text, ending, cap) : shortenNarration(text, cap);
+  const q = queueFor(room);
+  return new Promise((resolve) => {
+    q.items.push({ text: finalText, kind, resolve, skip: false, narration: null });
+    processNarrationQueue(room);
+  });
 }
 
 // ---------- Mestre IA (Groq, opcional) ----------
@@ -600,6 +847,102 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
   }
 }
 
+// ---------- Pergunta livre ao Mestre (dúvidas de ficha e regras) ----------
+// Não consome turno, não pede rolagem: o Mestre explica usando a ficha real
+// de quem perguntou. Groq quando ligada; explicações roteirizadas na reserva.
+function sheetSummary(c) {
+  const dch = derivedCharacter(c);
+  return [
+    `${c.name}: ${c.cls}${c.subclass ? ` (${c.subclass})` : ''} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}, iniciativa ${c.init >= 0 ? '+' : ''}${c.init}, deslocamento ${c.speed} m, bônus de proficiência +${dch.profBonus}, XP ${dch.xpInfo.xp}${dch.xpInfo.nextAt ? ` (faltam ${dch.xpInfo.missing} para o nível ${c.level + 1})` : ''}.`,
+    `Atributos: ${Object.entries(c.attrs).map(([k, v]) => `${k} ${v} (${attrMod(v) >= 0 ? '+' : ''}${attrMod(v)})`).join(', ')}.`,
+    `Ataque: ${c.attack.name} +${c.attack.bonus}, dano d${c.attack.dice}${c.attack.dmgBonus ? '+' + c.attack.dmgBonus : ''}.`,
+    `Perícias com proficiência: ${dch.skills.filter((s) => s.proficient).map((s) => `${s.name} +${s.bonus}`).join(', ') || 'nenhuma'}.`,
+    `Habilidades: ${dch.features.map((f) => `${f.name} (nível ${f.level})`).join('; ')}.`,
+    dch.resources.length ? `Recursos: ${dch.resources.map((r) => `${r.name}: ${r.value}`).join('; ')}.` : '',
+    c.spells?.length ? `Magias: ${c.spells.join('; ')}.` : '',
+    `Objetivo: ${c.objective || 'a definir'}. Background: ${trunc(c.background, 220)}`,
+  ].filter(Boolean).join('\n');
+}
+function scriptedRulesAnswer(room, c, raw) {
+  const t = raw.toLowerCase(), dch = derivedCharacter(c), info = dch.xpInfo;
+  const featHit = dch.features.find((f) => t.includes(f.name.toLowerCase().split('(')[0].trim()));
+  if (featHit) return `${featHit.name} (nível ${featHit.level}): ${featHit.desc} Na sua ficha, ${c.name}, isso já está ativo${dch.resources.length ? `; seus recursos agora: ${dch.resources.map((r) => `${r.name} ${r.value}`).join(', ')}` : ''}.`;
+  const nextFeat = dch.nextLevelPreview?.features.find((f) => t.includes(f.name.toLowerCase().split('(')[0].trim()));
+  if (nextFeat) return `${nextFeat.name} você ganha no nível ${dch.nextLevelPreview.level}: ${nextFeat.desc} ${info.canLevelUp ? 'E você JÁ PODE subir de nível na aba Level Up!' : `Faltam ${info.missing} XP para lá.`}`;
+  if (/(ponto|foco|rajada|defesa paciente|passo do vento)/.test(t) && c.cls === 'Monge')
+    return c.level >= 2
+      ? `Você tem ${c.level} Pontos de Foco, ${c.name}. Gaste 1 para Rajada de Golpes (dois golpes desarmados como ação bônus), Defesa Paciente (Desengajar/Esquiva como ação bônus) ou Passo do Vento (Disparada/Desengajar e salto maior). Eles voltam em descanso curto.`
+      : `Pontos de Foco você libera no nível 2, ${c.name}: serão 2 pontos para Rajada de Golpes, Defesa Paciente e Passo do Vento. Faltam ${info.missing} XP para o nível 2.`;
+  if (/(forma selvagem|virar (fera|animal|lobo))/.test(t))
+    return c.level >= 2
+      ? `Forma Selvagem: 2 usos, você vira uma fera conhecida por horas e usa os PV dela; ao cair a 0, volta à sua forma. Recupera em descanso curto ou longo.`
+      : `Forma Selvagem você libera no nível 2, ${c.name}, com 2 usos. Faltam ${info.missing} XP.`;
+  if (/(explosão mística|explosao mistica|eldritch)/.test(t))
+    return c.attack.name === 'Explosão Mística'
+      ? `Sua Explosão Mística ataca com +${c.attack.bonus} e causa d10${c.attack.dmgBonus ? '+' + c.attack.dmgBonus : ''} de dano de força à distância. É seu ataque principal.`
+      : `Você ainda não tem Explosão Mística, ${c.name}. No nível 2, escolha a invocação Explosão Mística + Explosão Agonizante na aba Level Up — é a recomendação para o seu objetivo.`;
+  if (/(espaço|espaco|slot|magia.*(recuper|descanso)|descanso.*magia)/.test(t))
+    return `${c.name}: ${dch.resources.map((r) => `${r.name} ${r.value} — ${r.desc}`).join(' ') || 'você não usa espaços de magia.'} Descanso curto recupera recursos de pacto/foco; descanso longo recupera quase tudo e metade dos dados de vida.`;
+  if (/(vantagem|desvantagem)/.test(t))
+    return `Vantagem: role dois d20 e fique com o maior. Desvantagem: dois d20 e fique com o menor. Se tiver as duas, elas se anulam e você rola um d20 só.`;
+  if (/(ação bônus|acao bonus|reação|reacao|meu turno|o que posso fazer)/.test(t))
+    return `No seu turno você tem: movimento (até ${c.speed} m), 1 ação (atacar, conjurar, ajudar...), 1 ação bônus se alguma habilidade permitir${c.cls === 'Monge' ? ' (Artes Marciais te dá um golpe desarmado bônus)' : ''} e 1 reação por rodada, fora do seu turno.`;
+  if (/(classe de armadura|\bca\b|armadura)/.test(t))
+    return `Sua CA é ${c.ac}, ${c.name}: um ataque precisa rolar ${c.ac} ou mais (d20 + bônus) para te acertar.${c.cls === 'Monge' ? ` Como monge sem armadura, sua CA é 10 + DES (${attrMod(c.attrs.DES) >= 0 ? '+' : ''}${attrMod(c.attrs.DES)}) + SAB (${attrMod(c.attrs.SAB) >= 0 ? '+' : ''}${attrMod(c.attrs.SAB)}).` : ''}`;
+  if (/(pontos de vida|\bpv\b|vida|morrer|morte|cair a 0|zero)/.test(t))
+    return `Você está com ${c.hp} de ${c.maxHp} PV, ${c.name}. Ao chegar a 0, você cai inconsciente e faz testes de morte (d20: 10+ sucesso, 3 sucessos estabiliza, 3 falhas morre). Cura de qualquer valor te levanta.`;
+  if (/(iniciativa|ordem.*combate|quem age primeiro)/.test(t))
+    return `Iniciativa é d20 ${c.init >= 0 ? '+' : ''}${c.init} para você, ${c.name}. Quem tira mais age primeiro, e a ordem se repete a cada rodada.`;
+  if (/(xp|experiência|experiencia|subir de nível|subir de nivel|level|upar)/.test(t))
+    return info.nextAt === null
+      ? `Você está no nível 10, ${c.name}, o auge desta campanha, com ${info.xp} XP.`
+      : `Você tem ${info.xp} XP, ${c.name}. Para o nível ${c.level + 1} precisa de ${info.nextAt} XP: ${info.canLevelUp ? 'você JÁ PODE subir na aba Level Up!' : `faltam ${info.missing} XP`}. O Mestre concede XP igual para todos após combates, pistas e marcos.`;
+  if (/(perícia|pericia|teste|rolar|d20)/.test(t)) {
+    const skill = dch.skills.find((s) => t.includes(s.name.toLowerCase()));
+    if (skill) return `${skill.name}: você rola d20 ${skill.bonus >= 0 ? '+' : ''}${skill.bonus}${skill.proficient ? ' (com proficiência)' : ' (sem proficiência)'}. O Mestre diz a dificuldade (CD) antes da rolagem.`;
+    return `Teste é d20 + bônus da perícia/atributo contra uma CD que o Mestre anuncia. Suas melhores perícias: ${[...dch.skills].sort((a, b) => b.bonus - a.bonus).slice(0, 3).map((s) => `${s.name} +${s.bonus}`).join(', ')}.`;
+  }
+  if (/(atributo|força|forca|destreza|constituição|constituicao|inteligência|inteligencia|sabedoria|carisma)/.test(t))
+    return `Seus atributos, ${c.name}: ${Object.entries(c.attrs).map(([k, v]) => `${k} ${v} (${attrMod(v) >= 0 ? '+' : ''}${attrMod(v)})`).join(', ')}. O número entre parênteses é o bônus somado nos testes.`;
+  if (/(ficha|habilidade|magia|equipamento|o que eu tenho)/.test(t))
+    return `Sua ficha resumida, ${c.name}: ${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}, ataque ${c.attack.name} +${c.attack.bonus}. Habilidades: ${dch.features.map((f) => f.name).join(', ')}. A ficha completa está na aba Personagens, e você pode editá-la por lá.`;
+  return `Boa pergunta, ${c.name}. Pela sua ficha (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}), a resposta curta é: use suas habilidades listadas na aba Personagens e, na dúvida de regra, o Mestre decide na hora a favor da história. Pergunte de um jeito mais específico (ex.: "como funciona meu Foco?") que eu explico passo a passo.`;
+}
+async function groqAsk(room, c, question, fallback) {
+  if (!GROQ_KEY || Date.now() < groqCooldownUntil) return fallback;
+  try {
+    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: GROQ_MODEL, temperature: 0.4, max_tokens: 240,
+        messages: [
+          { role: 'system', content: [
+            'Você é o Mestre de D&D 2024 respondendo uma dúvida de regra/ficha em português brasileiro simples, para ser ouvido em voz alta.',
+            'Explique em 2 a 4 frases curtas, usando os números reais da ficha de quem perguntou. Diga como usar na prática na mesa.',
+            'Não peça rolagem, não consuma o turno, não invente números fora da ficha. Sem markdown nem listas.',
+          ].join(' ') },
+          { role: 'user', content: `Ficha de quem perguntou:\n${sheetSummary(c)}\n\nPergunta do jogador: "${trunc(question, 400)}"\nResponda direto e prático.` },
+        ],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      groqLastError = `Groq respondeu ${res.status}`;
+      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 20000);
+      return fallback;
+    }
+    const j = await res.json();
+    const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
+    if (!text) return fallback;
+    groqLastError = null;
+    return text;
+  } catch {
+    groqCooldownUntil = Date.now() + 20000;
+    return fallback;
+  }
+}
+
 // ---------- Regras ----------
 const currentCharId = (room) => room.combat ? room.combat.order[room.combat.idx]?.charId : room.turnOrder[room.turnIdx];
 function advanceTurn(room) {
@@ -620,7 +963,7 @@ async function monsterTurns(room) {
     const target = targets[crypto.randomInt(targets.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
     await narrate(room, `Turno de ${mon.name}. Ele rosna, baixa as orelhas e avança contra ${target.name} para morder! Depois dele, é a vez de ${next.label}.`, 'combat');
-    broadcastState(room); await sleep(STEP_MS);
+    broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
     const roll = d(20), total = roll + mon.bonus;
     if (total >= target.ac) {
@@ -630,15 +973,17 @@ async function monsterTurns(room) {
     } else {
       await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus} = ${total} contra a CA ${target.ac} de ${target.name}: ERROU! ${target.name} desvia no último instante.`, 'combat');
     }
-    broadcastState(room); await sleep(STEP_MS);
+    broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     advanceTurn(room); broadcastState(room);
   }
   if (room.combat && room.combat.monsters.every((m) => m.hp <= 0)) {
+    const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * 50 / Math.max(1, ownedCharacters(room).length)));
     room.combat = null; room.phase = 'playing';
     const story = ensureStory(room);
     story.encounter = null; story.flags.wolvesResolved = true;
     const transition = autoAdvanceScene(room);
     await narrate(room, `O último lobo sombrio cai e se desfaz em cinza e névoa. Silêncio na floresta — e então, ao longe, o sino range, mas não toca. Ainda não.${transition || ` A entrada da torre está livre. Objetivo: ${objectiveOf(room)}`}`, 'scene');
+    await narrate(room, awardXp(room, encounterXp, 'vitória no combate'), 'xp');
     broadcastState(room);
   }
 }
@@ -783,11 +1128,14 @@ async function handle(client, raw) {
         monsterTurns(room);
       } else if (result.kind === 'narrate') {
         const ending = result.advance ? nextTurnQuestion(room) : turnQuestion(room, ch.id);
-        await narrate(room, await groqNarrate(room, {
+        const narrationText = await groqNarrate(room, {
           event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada',
           fallback: result.text, actor: ch, action: text, engine: result.text,
-          maxTokens: 160, maxChars: 700, ending }), 'scene', ending);
+          maxTokens: 160, maxChars: 700, ending });
+        // Avança o turno ANTES de narrar: a fila segura a fala, não o próximo jogador.
         if (result.advance) advanceTurn(room);
+        broadcastState(room);
+        await narrate(room, narrationText, 'scene', ending);
         broadcastState(room);
       } else {
         const test = result.test;
@@ -852,11 +1200,12 @@ async function handle(client, raw) {
         if (total >= mon.ac) {
           const dmg = d(ch.attack.dice) + ch.attack.dmgBonus, before = mon.hp;
           mon.hp = Math.max(0, mon.hp - dmg);
+          advanceTurn(room);
           await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ACERTOU! ${dmg} de dano (${before} → ${mon.hp} PV)${mon.hp === 0 ? `. ${mon.name} cai!` : '.'}`, 'combat', combatEnding);
-        } else await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ERROU.`, 'combat', combatEnding);
-      } else if (m.type === 'defend') await narrate(room, `${ch.name} se defende, atento ao próximo golpe.`, 'combat', combatEnding);
-      else await narrate(room, `${ch.name} passa o turno, observando o campo de batalha.`, 'combat', combatEnding);
-      advanceTurn(room); broadcastState(room);
+        } else { advanceTurn(room); await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus} = ${total} contra CA ${mon.ac}: ERROU.`, 'combat', combatEnding); }
+      } else if (m.type === 'defend') { advanceTurn(room); await narrate(room, `${ch.name} se defende, atento ao próximo golpe.`, 'combat', combatEnding); }
+      else { advanceTurn(room); await narrate(room, `${ch.name} passa o turno, observando o campo de batalha.`, 'combat', combatEnding); }
+      broadcastState(room);
       monsterTurns(room);
       break;
     }
@@ -879,7 +1228,8 @@ async function handle(client, raw) {
       if (!isHost) return err('Só o anfitrião controla pausa/reinício para todos.');
       if (m.type === 'restart_table') {
         const keepPlayers = room.players, keepHost = room.hostId;
-        Object.assign(room, { phase: 'lobby', sceneIdx: 0, turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory() });
+        clearNarrationQueue(room);
+        Object.assign(room, { phase: 'lobby', sceneIdx: 0, turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), lastDmAnswer: null });
         for (const c of Object.values(room.characters)) c.hp = c.maxHp;
         for (const p of Object.values(keepPlayers)) p.ready = false;
         room.players = keepPlayers; room.hostId = keepHost;
@@ -918,12 +1268,122 @@ async function handle(client, raw) {
       break;
     }
     case 'level_up': {
-      if (!isHost) return err('Só o anfitrião concede o nível (marco da campanha).');
-      const ch = room.characters[m.characterId];
+      const ch = room.characters[m.characterId || me.charId];
       if (!ch || ch.level >= 10) return err('Personagem inválido ou já está no nível 10.');
-      ch.level += 1; const gain = 5 + Math.floor(((ch.attrs.CON ?? 10) - 10) / 2);
-      ch.maxHp += gain; ch.hp += gain;
-      await narrate(room, `${ch.name} subiu para o nível ${ch.level}! Ganhou ${gain} PV (agora ${ch.hp}/${ch.maxHp}). Confira na aba Level Up o que muda e o que vale a pena melhorar rumo ao objetivo: ${ch.objective || 'definir com o jogador'}.`, 'levelup');
+      ensureCharacter(ch);
+      const info = xpInfo(ch);
+      const isOwner = ch.ownerId === client.playerId;
+      // Dono sobe quando tem XP; anfitrião pode conceder por marco da campanha.
+      if (!isOwner && !isHost) return err('Só o dono do personagem (com XP suficiente) ou o anfitrião (marco) sobe o nível.');
+      if (isOwner && !isHost && !info.canLevelUp)
+        return err(`${ch.name} ainda não pode subir: tem ${info.xp} XP e faltam ${info.missing} para o nível ${ch.level + 1}.`);
+      if (!info.canLevelUp && !m.milestone && !isHost)
+        return err(`${ch.name} ainda não pode subir: faltam ${info.missing} XP.`);
+      const nextLevel = ch.level + 1;
+      const choices = choicesFor(ch, nextLevel);
+      const choice = choices.find((x) => x.id === m.choiceId) || choices.find((x) => x.recommended) || choices[0] || null;
+      const before = { level: ch.level, hp: ch.hp, maxHp: ch.maxHp, prof: profBonusFor(ch.level) };
+      const gain = hpGainFor(ch);
+      ch.level = nextLevel; ch.maxHp += gain; ch.hp += gain;
+      if (choice) {
+        const fx = choice.effects || {};
+        if (fx.attrs) for (const [k, v] of Object.entries(fx.attrs)) ch.attrs[k] = clamp(ch.attrs[k] + v, 3, 24);
+        if (fx.subclass) ch.subclass = fx.subclass;
+        if (fx.attack) ch.attack = { ...ch.attack, ...fx.attack };
+        if (fx.extraFeature) ch.extraFeatures.push({ level: nextLevel, ...fx.extraFeature });
+        ch.choicesTaken.push({ level: nextLevel, id: choice.id, name: choice.name });
+      }
+      // Recalcula o que depende de nível/atributos na ficha e no combate.
+      const prof = profBonusFor(ch.level);
+      if (ch.cls === 'Monge') {
+        ch.ac = 10 + attrMod(ch.attrs.DES) + attrMod(ch.attrs.SAB);
+        ch.init = attrMod(ch.attrs.DES);
+        ch.attack = { ...ch.attack, bonus: prof + attrMod(ch.attrs.DES), dmgBonus: attrMod(ch.attrs.DES),
+          dice: ch.level >= 5 ? 8 : 6 };
+        ch.speed = 9 + (ch.level >= 10 ? 6 : ch.level >= 6 ? 4.5 : ch.level >= 2 ? 3 : 0);
+      } else if (ch.cls === 'Druida' && ch.attack.name === 'Raio de Fogo') {
+        ch.attack = { ...ch.attack, bonus: prof + attrMod(ch.attrs.SAB) };
+      } else if (ch.cls === 'Bruxo' && ch.attack.name === 'Explosão Mística') {
+        ch.attack = { ...ch.attack, bonus: prof + attrMod(ch.attrs.CAR), dmgBonus: attrMod(ch.attrs.CAR) };
+      }
+      const newFeatures = featuresFor(ch, nextLevel).filter((f) => f.level === nextLevel);
+      const after = xpInfo(ch);
+      const text = `${ch.name} subiu para o nível ${nextLevel}! PV ${before.hp}/${before.maxHp} → ${ch.hp}/${ch.maxHp} (+${gain}), proficiência +${before.prof} → +${prof}.`
+        + (choice ? ` Escolha: ${choice.name}.` : '')
+        + (newFeatures.length ? ` Habilidades novas: ${newFeatures.map((f) => `${f.name} — ${f.desc}`).join(' ')}` : '')
+        + ` Recursos: ${resourcesFor(ch).map((r) => `${r.name} ${r.value}`).join(', ') || '—'}.`
+        + (after.nextAt ? ` XP: ${after.xp}; faltam ${after.missing} para o nível ${nextLevel + 1}.` : ' Nível máximo da campanha!');
+      log(room, `📈 ${text}`);
+      await narrate(room, text, 'levelup', '');
+      broadcastState(room);
+      break;
+    }
+    case 'ask_dm': {
+      // Interação livre: qualquer jogador, a qualquer hora, sem consumir turno.
+      const question = String(m.text || '').trim().slice(0, 500);
+      if (!question) return err('Escreva sua dúvida para o Mestre.');
+      const ch = room.characters[me.charId];
+      ensureCharacter(ch);
+      const fallback = scriptedRulesAnswer(room, ch, question);
+      const answer = await groqAsk(room, ch, question, fallback);
+      room.lastDmAnswer = { playerName: me.name, charName: ch.name, question, answer, at: Date.now() };
+      log(room, `❓ ${me.name} (${ch.name}) pergunta ao Mestre: ${question}`);
+      log(room, `🎓 Mestre responde: ${answer}`);
+      broadcastState(room);
+      narrate(room, answer, 'dmanswer', ''); // entra na fila, sem atravessar outra fala
+      break;
+    }
+    case 'skip_narration': {
+      if (skipNarration(room)) {
+        log(room, `⏭️ ${me.name} pulou a narração.`);
+        broadcast(room, { type: 'control', action: 'skip_narration' });
+        broadcastState(room);
+      }
+      break;
+    }
+    case 'grant_xp': {
+      if (!isHost) return err('Só o anfitrião concede XP manualmente (o Mestre concede sozinho após combates, pistas e marcos).');
+      const amount = clamp(Math.round(Number(m.amount) || 0), 1, 10000);
+      const reason = String(m.reason || 'marco da campanha').slice(0, 80);
+      await narrate(room, awardXp(room, amount, reason), 'xp');
+      broadcastState(room);
+      break;
+    }
+    case 'update_sheet': {
+      // Só o dono edita a própria ficha; o anfitrião vê todas, mas não edita a alheia.
+      if (m.characterId && m.characterId !== me.charId) return err('Você só pode editar a ficha do seu próprio personagem.');
+      const ch = room.characters[me.charId];
+      const f = m.fields || {};
+      const num = (v, def, a, b) => clamp(Number.isFinite(+v) ? Math.round(+v) : def, a, b);
+      const text = (v, def, n) => typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : def;
+      const lines = (v, def) => Array.isArray(v)
+        ? v.map((x) => String(x).trim().slice(0, 120)).filter(Boolean).slice(0, 40)
+        : typeof v === 'string' ? v.split('\n').map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 40) : def;
+      ensureCharacter(ch);
+      ch.name = text(f.name, ch.name, 60);
+      ch.cls = text(f.cls, ch.cls, 40);
+      ch.subclass = typeof f.subclass === 'string' ? f.subclass.trim().slice(0, 60) : ch.subclass;
+      ch.maxHp = num(f.maxHp, ch.maxHp, 1, 300);
+      ch.hp = clamp(num(f.hp, ch.hp, 0, 300), 0, ch.maxHp);
+      ch.ac = num(f.ac, ch.ac, 5, 30);
+      ch.init = num(f.init, ch.init, -5, 15);
+      ch.speed = num(f.speed, ch.speed, 0, 30);
+      if (f.attrs && typeof f.attrs === 'object')
+        for (const k of ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR']) ch.attrs[k] = num(f.attrs[k], ch.attrs[k], 3, 24);
+      if (f.attack && typeof f.attack === 'object') {
+        ch.attack = { name: text(f.attack.name, ch.attack.name, 40),
+          bonus: num(f.attack.bonus, ch.attack.bonus, -5, 20),
+          dice: [4, 6, 8, 10, 12, 20].includes(+f.attack.dice) ? +f.attack.dice : ch.attack.dice,
+          dmgBonus: num(f.attack.dmgBonus, ch.attack.dmgBonus, -5, 20) };
+      }
+      if (Array.isArray(f.skillsProficient))
+        ch.skillsProficient = f.skillsProficient.filter((s) => ALL_SKILLS[s]).slice(0, 18);
+      ch.equipment = lines(f.equipment, ch.equipment);
+      ch.spells = lines(f.spells, ch.spells);
+      ch.background = typeof f.background === 'string' ? f.background.trim().slice(0, 1200) : ch.background;
+      ch.objective = typeof f.objective === 'string' ? f.objective.trim().slice(0, 160) : ch.objective;
+      log(room, `📝 ${me.name} atualizou a ficha de ${ch.name} (${ch.hp}/${ch.maxHp} PV, CA ${ch.ac}).`);
+      broadcastState(room); // sincronizado para todos; combate/motor usam os valores novos
       break;
     }
     default: err('Comando desconhecido.');
