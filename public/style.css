@@ -153,3 +153,78 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .char-sheet .photo-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
 .host-char-actions{margin-top:1rem;border-top:1px dashed #44557a;padding-top:.4rem}
 @media (max-width:560px){.char-row-status{display:none}.char-row-thumb{width:40px;height:40px}}
+
+/* ===== Visual rústico medieval (mesma distribuição, só a pele muda) =====
+   Madeira escura, couro, pergaminho, ferro e latão. Nenhum elemento muda
+   de lugar: mesmas abas, cartões e ordem; só cores, texturas e bordas. */
+:root{--bg:#17100a;--panel:#241811;--panel2:#2e2013;--gold:#c9973f;--gold2:#e8bd63;
+  --text:#f3e7cf;--muted:#c9b18c;--green:#7fae4c;--danger:#d97a5f;
+  --wood:#3a2617;--wood2:#2a1a0f;--leather:#4a2f1b;--parchment:#e9d9b4;--iron:#5a5148}
+body{background:
+  radial-gradient(1200px 600px at 50% -10%,rgba(201,151,63,.14),transparent 60%),
+  repeating-linear-gradient(90deg,rgba(0,0,0,.16) 0 2px,transparent 2px 90px),
+  repeating-linear-gradient(0deg,rgba(255,220,160,.025) 0 3px,transparent 3px 7px),
+  linear-gradient(180deg,#1d130b,#120b06 60%,#0d0805);
+  color:var(--text)}
+h1,h2,h3,.serif{font-family:Georgia,"Palatino Linotype","Times New Roman",serif;letter-spacing:.01em}
+.card,.login-card,.char-row,.region-card,.feature,.monster,.choice-card{
+  background:
+    repeating-linear-gradient(0deg,rgba(255,226,170,.03) 0 2px,transparent 2px 6px),
+    linear-gradient(165deg,#2c1e11,#20140b 70%);
+  border:1px solid #6b4a26;border-radius:14px;
+  box-shadow:inset 0 1px 0 rgba(232,189,99,.18),inset 0 0 0 3px rgba(0,0,0,.25),0 10px 28px rgba(0,0,0,.45)}
+.login-card{background:linear-gradient(165deg,rgba(44,30,17,.97),rgba(28,18,10,.97))}
+.login-wrap{background:linear-gradient(180deg,rgba(16,9,4,.55),rgba(10,6,3,.9)),url('/cena-taverna.jpg') center/cover no-repeat,url('/hero-floresta.jpg') center/cover no-repeat,#17100a}
+.tabs{background:linear-gradient(180deg,rgba(23,16,10,.97),rgba(23,16,10,.88));border-bottom:2px solid #6b4a26}
+.tab{background:linear-gradient(180deg,#3d2817,#2a1a0f);border:1px solid #6b4a26;color:var(--parchment);
+  border-radius:10px 10px 4px 4px;box-shadow:inset 0 1px 0 rgba(232,189,99,.25)}
+.tab.active{background:linear-gradient(180deg,#e0b558,#b9822e);color:#241505;border-color:#8a6428}
+.btn{background:linear-gradient(180deg,#45301c,#2e1e10);border:1px solid #7a5527;color:var(--parchment);
+  border-radius:10px;box-shadow:inset 0 1px 0 rgba(232,189,99,.28),0 3px 0 rgba(0,0,0,.45)}
+.btn:active{transform:translateY(1px);box-shadow:inset 0 1px 0 rgba(232,189,99,.28),0 1px 0 rgba(0,0,0,.45)}
+.btn.gold{background:linear-gradient(180deg,#e8bd63,#c9973f 55%,#a97a2c);color:#241505;border-color:#8a6428}
+.btn.dark{background:linear-gradient(180deg,#332416,#21150c)}
+.btn.danger{border-color:#8a3b2c;color:#f0b09a}
+input,textarea,select{background:linear-gradient(180deg,#1c1209,#160e07);border:1px solid #6b4a26;
+  color:var(--text);border-radius:8px;box-shadow:inset 0 2px 6px rgba(0,0,0,.5)}
+input:focus,textarea:focus,select:focus{outline:2px solid rgba(201,151,63,.65);outline-offset:1px}
+fieldset{border:1px solid #6b4a26;border-radius:12px}
+legend{color:var(--gold2);font-family:Georgia,serif;padding:0 .4rem}
+.hero{border:2px solid #6b4a26;border-radius:16px;
+  box-shadow:inset 0 0 0 4px rgba(0,0,0,.35),0 18px 55px rgba(0,0,0,.5)}
+.pill-note{border-color:#8a6428;background:rgba(20,12,6,.82);color:var(--parchment)}
+.voice-box{border:1px solid var(--gold);background:rgba(24,15,8,.88);border-radius:10px}
+.pill{background:linear-gradient(180deg,#3a2817,#281a0f);border:1px solid #6b4a26}
+.pill img,.avatar,.char-thumb,.char-row-thumb{border-color:var(--gold)}
+.hpbar{background:#1c1209}.hpbar i{background:linear-gradient(90deg,#5d8a38,#8fbf57)}
+.xpbar{background:#1c1209}.xpbar i{background:linear-gradient(90deg,#a97a2c,#e8bd63)}
+.turn-banner{background:linear-gradient(180deg,#33401c,#232d12);border:1px solid var(--gold);color:#f0e3bd}
+.narration{font-family:Georgia,"Palatino Linotype",serif;font-size:1.16rem;line-height:1.6;color:#f6ead0}
+.log p{color:#e6d5b3}
+.attr-box,.char-choice{background:#1c1209;border:1px solid #6b4a26}
+.char-choice.selected{border-color:var(--gold);background:#2c2412}
+.scene-figure,.world-map-figure,.local-map-figure{border-color:var(--gold);border-radius:12px}
+.scene-figure figcaption,.world-map-figure figcaption,.local-map-figure figcaption{background:rgba(24,15,8,.94)}
+.map-pin{background:#1c1209;border-color:#6b4a26}
+.badge-up,.badge-present{background:#2c3a18;border-color:#7fae4c;color:#d8edb8}
+.badge-absent{background:#2a2016;border-color:#6b4a26}
+.import-box,.sheet-form{border-color:var(--gold);background:rgba(201,151,63,.07)}
+.dm-answer{background:rgba(24,15,8,.7);border-color:#6b4a26}
+#correctBox{margin-top:.8rem;border:1px dashed var(--gold);border-radius:12px;padding:.8rem 1rem;background:rgba(201,151,63,.07)}
+#toast{background:#2c2412;border-color:var(--gold);color:var(--parchment)}
+#diceShape{background:linear-gradient(145deg,#e8bd63,#a97a2c);color:#241505}
+@media(max-width:640px){.narration{font-size:1.08rem}.card{padding:.95rem}}
+
+/* Catálogo de campanhas: cartões rústicos de madeira/couro/pergaminho */
+.campaign-box h3{margin-top:.2rem}
+.campaign-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1rem;margin:.8rem 0}
+.campaign-card{border:1px solid #6b4a26;border-radius:14px;overflow:hidden;background:linear-gradient(165deg,#2c1e11,#20140b 70%);
+  box-shadow:inset 0 1px 0 rgba(232,189,99,.18),0 10px 28px rgba(0,0,0,.45);display:flex;flex-direction:column}
+.campaign-card.selected{border:2px solid var(--gold);box-shadow:0 0 0 4px rgba(201,151,63,.18),0 14px 36px rgba(0,0,0,.5)}
+.campaign-card img{width:100%;height:150px;object-fit:cover;display:block;border-bottom:2px solid #6b4a26}
+.campaign-card-body{padding:.85rem 1rem 1rem;display:flex;flex-direction:column;gap:.45rem;flex:1}
+.campaign-card-body h4{margin:.1rem 0;color:var(--gold2);font-family:Georgia,serif;font-size:1.12rem}
+.campaign-card-body p{margin:0;line-height:1.45}
+.campaign-meta{color:var(--muted);font-size:.9rem;line-height:1.55}
+.campaign-card-body .btn{margin-top:auto;align-self:flex-start}
+#campaignSaveName{flex:1;min-width:230px}

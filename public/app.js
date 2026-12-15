@@ -5,7 +5,7 @@ let ws = null, me = null, state = null, mode = 'create', selectedChar = 'daichi'
 let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
 let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
 let charFilter = ''; // busca por nome do personagem ou do jogador
-let audioEl = null, speaking = false, currentNarrationId = null;
+let audioEl = null, speaking = false, currentNarrationId = null, startRequested = false;
 
 // Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
 const DEFAULT_ART = {
@@ -200,7 +200,8 @@ $('#enterBtn').onclick = () => {
 };
 
 function onMessage(m) {
-  if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text); }
+  if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text);
+    if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
   if (m.type === 'joined') {
     me = m;
     $('#loginScreen').hidden = true; $('#tableScreen').hidden = false;
@@ -216,6 +217,13 @@ function onMessage(m) {
     toast('💾 Backup das fichas baixado! Guarde esse arquivo JSON.');
   }
   if (m.type === 'characters_imported') toast(`💾 ${m.count} ficha(s) restaurada(s) do backup!`);
+  if (m.type === 'campaign_save_export') {
+    const blob = new Blob([JSON.stringify(m.data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = m.filename || 'campanha-mesa-rpg.json';
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('💾 Save da campanha baixado! Guarde esse arquivo para continuar depois.');
+  }
   if (m.type === 'host_saves') { hostSaves = m; if (state) render(); }
   if (m.type === 'host_password_reset')
     alert(`🔐 Senha temporária da ficha de ${m.name}:\n\n${m.tempPassword}\n\nPasse para o dono da ficha. Ela aparece só agora, uma única vez.`);
@@ -249,9 +257,11 @@ function stopVoice() { try { speechSynthesis.cancel(); } catch {} if (audioEl) {
 // Fila de narração no aparelho: uma fala por vez, a próxima só quando a atual
 // termina (fim do áudio/voz ou duração estimada vinda do servidor).
 const narrationQueue = [];
+const playedNarrationIds = new Set(); // mesma narração nunca toca 2x (reenvio/reconexão)
 let narrationPlaying = false, narrationTimer = null;
 function playNarration(n, force = false) {
   if (!n) return;
+  if (!force && playedNarrationIds.has(n.id)) return;
   const queued = narrationQueue.find((x) => x.id === n.id);
   if (queued) { Object.assign(queued, n); return; }
   if (!force && n.id === currentNarrationId && narrationPlaying) return;
@@ -268,6 +278,7 @@ function playNextNarration() {
   const n = narrationQueue.shift();
   narrationPlaying = true;
   currentNarrationId = n.id;
+  playedNarrationIds.add(n.id);
   $('#narrationText').textContent = n.text;
   const delay = Math.max(0, (n.startedAt || Date.now()) - Date.now());
   const maxMs = delay + (n.durationMs || Math.max(3000, n.text.length * 80)) + 2500;
@@ -293,8 +304,9 @@ function applyControl(m) {
   if (m.action === 'pause') { try { speechSynthesis.pause(); } catch {} audioEl?.pause(); toast('⏸ Narração pausada para todos.'); }
   if (m.action === 'resume') { try { speechSynthesis.resume(); } catch {} audioEl?.play().catch(()=>{}); toast('▶ Narração continuando.'); }
   if (m.action === 'skip_narration') { skipCurrentNarration(); toast('⏭ Narração pulada.'); }
+  if (m.action === 'interrupt_narration') { stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer); toast('✋ Narração interrompida.'); }
   if (m.action === 'restart_narration' && m.narration) { stopVoice(); narrationPlaying = false; clearTimeout(narrationTimer); playNarration(m.narration, true); }
-  if (m.action === 'restart_table') { stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer); toast('↺ Mesa reiniciada pelo anfitrião.'); }
+  if (m.action === 'restart_table') { stopVoice(); narrationQueue.length = 0; playedNarrationIds.clear(); narrationPlaying = false; clearTimeout(narrationTimer); toast('↺ Mesa reiniciada pelo anfitrião.'); }
 }
 async function testServerVoice() {
   toast('Testando a voz do servidor…');
@@ -316,11 +328,28 @@ $('#testVoiceBtn').onclick = () => {
 // ---------- Controles ----------
 const isHost = () => state && me && state.hostId === me.playerId;
 $('#readyBtn').onclick = () => { const p = state.players[me.playerId]; send({ type:'ready', ready: !p.ready }); };
-$('#startBtn').onclick = () => send({ type:'start' });
+$('#startBtn').onclick = () => { const b = $('#startBtn'); if (b.disabled || startRequested) return; startRequested = true; b.disabled = true; b.textContent = '⏳ Começando…'; send({ type:'start' }); };
 $('#pauseBtn').onclick = () => send({ type: state?.narration?.paused ? 'resume' : 'pause' });
 $('#restartNarrationBtn').onclick = () => send({ type:'restart_narration' });
 $('#restartTableBtn').onclick = () => { if (confirm('Reiniciar a mesa para todos? A campanha volta ao começo.')) send({ type:'restart_table' }); };
 $('#skipNarrationBtn').onclick = () => send({ type:'skip_narration' });
+// Interromper e corrigir o Mestre: para a voz na hora (neste aparelho e,
+// pelo servidor, em todos) e abre a caixa de correção.
+$('#interruptBtn').onclick = () => {
+  stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer);
+  send({ type:'interrupt_narration' });
+  $('#correctBox').hidden = false;
+  $('#correctText').focus();
+};
+$('#cancelCorrectionBtn').onclick = () => { $('#correctBox').hidden = true; };
+$('#sendCorrectionBtn').onclick = () => {
+  const t = $('#correctText').value.trim();
+  if (!t) { toast('Escreva a correção para o Mestre.'); return; }
+  send({ type:'correct_dm', text: t });
+  $('#correctText').value = '';
+  $('#correctBox').hidden = true;
+  toast('✋ Correção enviada: o Mestre vai reconhecer, refazer e aprender.');
+};
 $('#askBtn').onclick = () => { const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
 $('#sendActionBtn').onclick = () => { send({ type:'action', text: $('#actionText').value }); $('#actionText').value = ''; };
 $('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? Vocês também podem tentar conversar, intimidar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
@@ -430,7 +459,15 @@ function render() {
     if ($('#sceneLocalMap')) $('#sceneLocalMap').innerHTML = localHtml;
     if ($('#tavernMapBox')) $('#tavernMapBox').innerHTML = localHtml;
   }
-  $('#sceneTitle').textContent = state.scene?.title || 'Mesa de RPG';
+  const camp = state.scene?.campaign;
+  $('#sceneTitle').textContent = camp?.title || state.scene?.title || 'Mesa de RPG';
+  if ($('#sceneIntro') && camp) $('#sceneIntro').textContent =
+    `${camp.description} Objetivo: ${camp.objective} Recompensa: ${camp.reward}. Liberdade total — o Mestre improvisa com vocês.`;
+  if ($('#sceneWhereLine') && camp) $('#sceneWhereLine').innerHTML =
+    `🌍 Vocês estão em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong> — cena atual: <strong>${esc(state.scene.title)}</strong>. Veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.`;
+  if ($('#mapIntro') && camp) $('#mapIntro').innerHTML =
+    `Campanha <strong>${esc(camp.title)}</strong> em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong>. Toque no mapa para ampliar.`;
+  renderCampaignBox();
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
      <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
@@ -439,7 +476,10 @@ function render() {
     : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.')
     + (state.adultMode ? ' 🔞 <strong>Modo +18 ligado</strong> pelo anfitrião.' : '');
   $('#readyBtn').textContent = myPlayer?.ready ? '⏳ Não estou pronto' : '✅ Estou pronto';
-  $('#startBtn').hidden = !isHost();
+  // Começar é uma vez só: some assim que a campanha sai da sala de espera.
+  $('#startBtn').hidden = !isHost() || state.phase !== 'lobby';
+  if (state.phase === 'lobby' && !startRequested) { $('#startBtn').disabled = false; $('#startBtn').textContent = '▶ Começar narração para todos'; }
+  if (state.phase !== 'lobby') startRequested = false;
   $('#pauseBtn').textContent = state.narration?.paused ? '▶ Continuar narração' : '⏸ Pausar narração';
   for (const id of ['pauseBtn','restartNarrationBtn','restartTableBtn']) $('#'+id).disabled = !isHost();
   if (state.narration && state.narration.id !== currentNarrationId) $('#narrationText').textContent = state.narration.text;
@@ -489,6 +529,109 @@ function render() {
   renderCombat(myPlayer);
   renderLevelCards(myPlayer);
 }
+// ---------- Escolher campanha + salvar/continuar ----------
+// Depois do login/personagem: catálogo de histórias. O anfitrião escolhe,
+// salva e continua; os jogadores veem a campanha escolhida e as salvas.
+let lastCampaignSig = '';
+function renderCampaignBox() {
+  const box = $('#campaignBox'); if (!box || !state?.scene?.campaigns) return;
+  const selected = state.scene.campaign, host = isHost(), started = state.phase !== 'lobby';
+  const snaps = host ? (hostSaves?.snapshots || []) : [];
+  const sig = [selected.id, state.phase, host, snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
+  if (sig === lastCampaignSig) return; // não apaga o que o anfitrião está digitando
+  lastCampaignSig = sig;
+  const cards = state.scene.campaigns.map((c) => `
+    <article class="campaign-card ${c.id === selected.id ? 'selected' : ''}">
+      <img src="${esc(c.cover)}" alt="Capa da campanha ${esc(c.title)}" loading="lazy">
+      <div class="campaign-card-body">
+        <h4>${esc(c.title)} ${c.id === selected.id ? '<span class="badge-up">📖 campanha da mesa</span>' : ''}</h4>
+        <p>${esc(c.description)}</p>
+        <p class="campaign-meta">🎭 ${esc(c.tone.join(' · '))}<br>📈 ${esc(c.levels)} · ⏳ ${esc(c.duration)}<br>
+        🗺️ ${esc(c.place)}, ${esc(c.region)}<br>🎯 <strong>Objetivo:</strong> ${esc(c.objective)}<br>🏆 ${esc(c.reward)}</p>
+        ${host
+          ? (c.id === selected.id
+            ? '<button class="btn dark small" type="button" disabled>✓ Escolhida</button>'
+            : `<button class="btn gold small" type="button" data-choose-campaign="${esc(c.id)}" data-title="${esc(c.title)}">${started ? 'Trocar para esta campanha' : '▶ Escolher esta campanha'}</button>`)
+          : `<p class="muted small">${c.id === selected.id ? 'É esta que vocês vão jogar.' : 'O anfitrião escolhe a campanha.'}</p>`}
+      </div>
+    </article>`).join('');
+  const savedHtml = host ? `
+    <h4>💾 Campanhas salvas / em andamento</h4>
+    <p class="muted small">Saiu no meio? Salve e continue depois exatamente de onde parou — cena, objetivo,
+    descobertas, NPCs, correções aprendidas, fichas/XP e turno — <strong>mesmo em sala nova</strong>.
+    ⚠️ Na hospedagem gratuita, um reinício/redeploy pode apagar os saves do servidor:
+    exporte o save em arquivo e guarde no seu computador para não perder a campanha.</p>
+    <div class="row wrap">
+      <input id="campaignSaveName" placeholder="Nome do save (opcional — ex.: antes da dungeon)" maxlength="80">
+      <button class="btn gold" id="saveCampaignBtn" type="button">💾 Salvar campanha</button>
+      <button class="btn dark" id="exportCampaignBtn" type="button">⬇️ Exportar save da campanha</button>
+      <button class="btn dark" id="importCampaignBtn" type="button">📂 Importar save da campanha</button>
+      <input id="importCampaignInput" type="file" accept="application/json,.json" hidden>
+    </div>
+    ${snaps.length ? snaps.map((x) => `
+      <div class="save-row"><div class="save-info">
+        <strong>${x.auto ? '⏳ ' : '💾 '}${esc(x.name)}</strong>
+        <br><span class="muted small">${esc(x.campaignTitle)} · ${esc(x.region)} · cena “${esc(x.sceneTitle)}” ·
+        ${new Date(x.createdAt).toLocaleString('pt-BR')} · ${x.characters} ficha(s)${x.turnCharName ? ` · turno de ${esc(x.turnCharName)}` : ''}
+        ${x.discoveries ? ` · ${x.discoveries} descoberta(s)` : ''}</span>
+        <br><span class="muted small">🎯 ${esc(x.objective)}</span></div>
+        <div class="row wrap save-actions">
+          <button class="btn gold small" type="button" data-snap-restore="${x.id}" data-name="${esc(x.name)}">▶️ Continuar</button>
+          <button class="btn dark small" type="button" data-snap-export="${x.id}">⬇️ Exportar</button>
+          <button class="btn dark small danger" type="button" data-snap-delete="${x.id}" data-name="${esc(x.name)}">🗑️ Apagar</button>
+        </div></div>`).join('')
+      : '<p class="muted small">Nenhuma campanha salva ainda. Use “Salvar campanha” antes de sair.</p>'}`
+    : `<p class="muted small">💾 O anfitrião pode salvar a campanha e continuar depois de onde parou, mesmo em sala nova.</p>`;
+  box.innerHTML = `<h3>📚 Escolher a campanha</h3>
+    <p class="muted">${host
+      ? (started ? 'A campanha já começou: trocar reinicia a história, mas mantém fichas e XP (pede confirmação).'
+                 : 'Escolha a história da mesa antes de começar. Novas campanhas entram neste catálogo.')
+      : `Campanha da mesa: <strong>${esc(selected.title)}</strong> (${esc(selected.region)}). O anfitrião escolhe e salva.`}</p>
+    <div class="campaign-grid">${cards}</div>${savedHtml}`;
+  box.querySelectorAll('[data-choose-campaign]').forEach((b) => b.onclick = () => {
+    if (started && !confirm(`Trocar para "${b.dataset.title}"? A história atual reinicia, mas fichas e XP são mantidos.`)) return;
+    lastCampaignSig = '';
+    send({ type: 'choose_campaign', campaignId: b.dataset.chooseCampaign, confirm: started });
+    toast(`📖 Campanha "${b.dataset.title}" escolhida!`);
+  });
+  const saveBtn = $('#saveCampaignBtn');
+  if (saveBtn) saveBtn.onclick = () => {
+    const name = $('#campaignSaveName')?.value.trim();
+    lastCampaignSig = '';
+    hostSave('snapshot_create', { name: name || undefined });
+    toast('💾 Salvando a campanha…');
+  };
+  const expBtn = $('#exportCampaignBtn');
+  if (expBtn) expBtn.onclick = () => hostSave('snapshot_export', {});
+  const impBtn = $('#importCampaignBtn'), impFile = $('#importCampaignInput');
+  if (impBtn && impFile) {
+    impBtn.onclick = () => impFile.click();
+    impFile.onchange = async () => {
+      const f = impFile.files[0]; impFile.value = '';
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        lastCampaignSig = '';
+        hostSave('snapshot_import', { data });
+        toast('📂 Importando save da campanha…');
+      } catch { toast('Arquivo inválido: escolha o JSON exportado pela mesa.'); }
+    };
+  }
+  box.querySelectorAll('[data-snap-restore]').forEach((b) => b.onclick = () => {
+    if (confirm(`Continuar "${b.dataset.name}" de onde parou? Cena, fichas/XP e turno voltam àquele ponto.`)) {
+      lastCampaignSig = '';
+      hostSave('snapshot_restore', { snapshotId: b.dataset.snapRestore, confirm: true });
+    }
+  });
+  box.querySelectorAll('[data-snap-export]').forEach((b) => b.onclick = () =>
+    hostSave('snapshot_export', { snapshotId: b.dataset.snapExport }));
+  box.querySelectorAll('[data-snap-delete]').forEach((b) => b.onclick = () => {
+    if (confirm(`Apagar o save "${b.dataset.name}"?`)) {
+      lastCampaignSig = '';
+      hostSave('snapshot_delete', { snapshotId: b.dataset.snapDelete, confirm: true });
+    }
+  });
+}
 // ---------- Biblioteca persistente de personagens ----------
 function renderLibraryBox() {
   const box = $('#libraryBox');
@@ -530,9 +673,10 @@ function renderLibraryBox() {
       </div>
       ${(hostSaves?.snapshots || []).length ? hostSaves.snapshots.map((x) => `
       <div class="save-row"><div class="save-info"><strong>${esc(x.name)}</strong>
-        <br><span class="muted small">${new Date(x.createdAt).toLocaleString('pt-BR')} · ${x.characters} ficha(s) · sala ${esc(x.roomCode || '—')}</span></div>
+        <br><span class="muted small">${esc(x.campaignTitle || '')} · cena “${esc(x.sceneTitle || '')}” · ${new Date(x.createdAt).toLocaleString('pt-BR')} · ${x.characters} ficha(s) · sala ${esc(x.roomCode || '—')}</span></div>
         <div class="row wrap save-actions">
-          <button class="btn gold small" data-snap-restore="${x.id}" data-name="${esc(x.name)}" type="button">↩️ Restaurar save</button>
+          <button class="btn gold small" data-snap-restore="${x.id}" data-name="${esc(x.name)}" type="button">▶️ Continuar</button>
+          <button class="btn dark small" data-snap-export="${x.id}" type="button">⬇️ Exportar</button>
           <button class="btn dark small danger" data-snap-delete="${x.id}" data-name="${esc(x.name)}" type="button">🗑️ Apagar save</button>
         </div></div>`).join('') : '<p class="muted small">Nenhum save nomeado ainda. Crie um antes de uma dungeon ou de um teste arriscado.</p>'}
     </div>` : ''}`;
@@ -600,6 +744,8 @@ function bindHostSaves() {
     if (confirm(`Apagar o save "${b.dataset.name}"?`))
       hostSave('snapshot_delete', { snapshotId: b.dataset.snapDelete, confirm: true });
   });
+  document.querySelectorAll('[data-snap-export]').forEach((b) => b.onclick = () =>
+    hostSave('snapshot_export', { snapshotId: b.dataset.snapExport }));
 }
 // ---------- Ficha completa + edição pelo dono ----------
 let editingSheetId = null;
@@ -737,7 +883,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
       `<span class="${s.proficient ? 'skill-prof' : 'muted'}">${s.proficient ? '●' : '○'} ${esc(s.name)} ${signed(s.bonus)}</span>`).join('')}</div>
     ${featuresHtml(c.features, 'Habilidades')}
     ${c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
-    ${c.equipment?.length ? `<h4>Equipamento</h4><p>${c.equipment.map(esc).join(' · ')}</p>` : ''}
+    <h4>Equipamento</h4><p>🪙 <strong>${c.gold ?? 15} po</strong>${c.equipment?.length ? ' · ' + c.equipment.map(esc).join(' · ') : ''}</p>
     ${c.background ? `<h4>Background</h4><p class="muted">${esc(c.background)}</p>` : ''}
     <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || c.ownerName || 'livre')}</p>
     ${mine ? `<div class="photo-actions">
@@ -771,6 +917,7 @@ function openSheetEditor(c) {
       <label>CA <input id="sfAc" type="number" min="5" max="30" value="${c.ac}"></label>
       <label>Iniciativa <input id="sfInit" type="number" value="${c.init}"></label>
       <label>Deslocamento (m) <input id="sfSpeed" type="number" step="0.5" value="${c.speed ?? 9}"></label>
+      <label>Ouro (po) <input id="sfGold" type="number" min="0" value="${c.gold ?? 15}"></label>
     </div>
     <div class="grid3">${Object.entries(c.attrs).map(([k, v]) =>
       `<label>${k} <input id="sfAttr${k}" type="number" min="3" max="24" value="${v}"></label>`).join('')}</div>
@@ -800,7 +947,7 @@ function openSheetEditor(c) {
     send({ type: 'update_sheet', characterId: c.id, fields: {
       name: $('#sfName').value, cls: $('#sfCls').value, subclass: $('#sfSubclass').value,
       hp: +$('#sfHp').value, maxHp: +$('#sfMaxHp').value, ac: +$('#sfAc').value,
-      init: +$('#sfInit').value, speed: +$('#sfSpeed').value,
+      init: +$('#sfInit').value, speed: +$('#sfSpeed').value, gold: +$('#sfGold').value,
       attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) => [k, +$('#sfAttr' + k).value])),
       attack: { name: $('#sfAttackName').value, bonus: +$('#sfAttackBonus').value,
         dice: +$('#sfAttackDice').value, dmgBonus: +$('#sfDmgBonus').value },
@@ -906,9 +1053,9 @@ function renderCombat(myPlayer) {
   const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId;
   box.innerHTML = `<h3>⚔️ Combate — vez de ${esc(entry.label)}</h3>
     <p class="muted">Iniciativa: ${state.combat.order.map((o) => `${esc(o.label)} (${o.init})`).join(' → ')}</p>` +
-    state.combat.monsters.map((m) => `<div class="monster"><span class="monster-name"><img class="monster-thumb" src="${m.art || MONSTER_ART}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
+    state.combat.monsters.map((m) => `<div class="monster"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp}/${m.maxHp} PV${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
-      ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${m.id}">Atacar</button>` : ''}</div>`).join('') +
+      ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
     (myTurn && (state.characters[myPlayer.charId]?.hp ?? 1) <= 0
       ? `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV: 10+ sucesso, 3 sucessos estabiliza, 3 falhas morre, 20 natural levanta com 1 PV.</p>`
       : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">🏃 Fugir do combate</button><button class="btn dark" id="passBtn">Passar turno</button></div>`

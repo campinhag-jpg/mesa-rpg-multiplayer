@@ -119,6 +119,7 @@
     <button id="copyInvite" class="btn dark small">Copiar convite</button></p>
 
   <section data-panel="campanha">
+    <div id="campaignBox" class="card campaign-box"></div>
     <header class="hero">
       <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
       <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
@@ -147,7 +148,7 @@
       <p class="muted small">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
       <div id="sceneSuggestions" class="row wrap"></div>
       <div id="sceneLocalMap"></div>
-      <p class="muted small">🌍 Vocês estão em <strong>Pedra Alta, reino de Mirendel</strong> — veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.</p>
+      <p class="muted small" id="sceneWhereLine">🌍 Vocês estão em <strong>Pedra Alta, reino de Mirendel</strong> — veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.</p>
     </div>
     <h2 class="serif section-title">A MESA <span class="muted small">O Mestre narra, vocês escrevem a ação, a mesa rola os dados com os bônus da ficha.</span></h2>
     <div id="lobbyBox" class="card"></div>
@@ -156,6 +157,18 @@
       <h3>🎙️ Narração do Mestre</h3>
       <p id="narrationText" class="narration">Aguardando todos ficarem prontos…</p>
       <div id="pendingTestBox"></div>
+      <div class="row wrap">
+        <button id="interruptBtn" class="btn dark" type="button">✋ Interromper e corrigir o Mestre</button>
+      </div>
+      <div id="correctBox" hidden>
+        <label>O que o Mestre entendeu errado? Como é o certo?
+          <textarea id="correctText" rows="2" placeholder="Ex.: Não foi isso — eu intimidei o grupo da taverna, não agarrei a Marta."></textarea></label>
+        <div class="row wrap">
+          <button id="sendCorrectionBtn" class="btn gold" type="button">Enviar correção (o Mestre aprende)</button>
+          <button id="cancelCorrectionBtn" class="btn dark" type="button">Cancelar</button>
+        </div>
+        <p class="muted small">A narração já parou. O Mestre reconhece, refaz a cena corrigida e guarda a correção na memória da campanha para não repetir o erro.</p>
+      </div>
     </div>
     <div class="card">
       <h3>✍️ Sua ação (liberdade total)</h3>
@@ -179,7 +192,7 @@
   <section data-panel="mapa" hidden>
     <div class="card world-map-card">
       <h3>🗺️ Mundo de Verkalis</h3>
-      <p class="muted">A aventura começa em <strong>Pedra Alta</strong>, nas colinas verdes do sul de <strong>Mirendel</strong>. Toque no mapa para ampliar.</p>
+      <p class="muted" id="mapIntro">A aventura começa em <strong>Pedra Alta</strong>, nas colinas verdes do sul de <strong>Mirendel</strong>. Toque no mapa para ampliar.</p>
       <figure class="world-map-figure" id="worldMapFigure">
         <img id="worldMap" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
         <span id="worldMarker" class="world-marker" title="Vocês estão aqui">📍<em>Vocês estão aqui</em></span>
