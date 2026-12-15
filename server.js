@@ -24,8 +24,28 @@ const AZURE_VOICE = /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
-let groqCooldownUntil = 0; // após 429/falha, o roteirizado assume por um tempo
+let groqCooldownUntil = 0; // só 429 gera pausa longa; outras falhas tentam de novo logo
 let groqLastError = null;
+// Status visível da autonomia: o anfitrião vê se a IA está ativa ou em fallback,
+// e por quê. Nada de cair no roteirizado em silêncio.
+const aiStatus = { source: GROQ_KEY ? 'groq' : 'scripted', reason: GROQ_KEY ? 'IA ligada, aguardando a primeira decisão' : 'GROQ_API_KEY não configurada', at: Date.now() };
+function setAiStatus(source, reason) {
+  aiStatus.source = source; aiStatus.reason = reason; aiStatus.at = Date.now();
+  console.log(`[Mestre IA] fonte=${source} motivo=${reason}`);
+}
+function aiPublicStatus() {
+  const cooling = Date.now() < groqCooldownUntil;
+  return { groq: !!GROQ_KEY, model: GROQ_MODEL,
+    provider: GROQ_KEY && !cooling ? 'groq' : 'scripted',
+    active: !!GROQ_KEY && !cooling && aiStatus.source === 'groq',
+    source: aiStatus.source, reason: aiStatus.reason, lastError: groqLastError,
+    coolingDown: cooling, cooldownSeconds: cooling ? Math.ceil((groqCooldownUntil - Date.now()) / 1000) : 0 };
+}
+function groqUnavailableReason() {
+  if (!GROQ_KEY) return 'GROQ_API_KEY não configurada no servidor';
+  if (Date.now() < groqCooldownUntil) return `limite da Groq (429): fallback por mais ${Math.ceil((groqCooldownUntil - Date.now()) / 1000)}s`;
+  return null;
+}
 
 const uid = (n = 8) => crypto.randomBytes(n).toString('hex');
 const roomCode = () => Array.from({ length: 6 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[crypto.randomInt(31)]).join('');
@@ -312,13 +332,14 @@ const BACKGROUNDS = {
   vayl: 'Vayl, o levantador de mortos, elfo drow e bruxo de Myrkul, vindo de Notória; os mortos sussurraram que goblins roubaram um medalhão de Myrkul do cemitério, e ele veio cobrar.',
 };
 const NPCS = [
-  { id: 'marta', name: 'Marta, a taverneira', place: 'taverna', match: /(marta|taverneira|taverna|garçom|garcom|balcão|balcao)/ },
-  { id: 'tomas', name: 'prefeito Tomás', place: 'vila', match: /(tomás|tomas|prefeito)/ },
-  { id: 'bruna', name: 'Bruna, a ferreira', place: 'vila', match: /(bruna|ferreira|ferreiro)/ },
-  { id: 'elio', name: 'Élio, o caçador', place: 'vila', match: /(élio|elio|caçador|cacador)/ },
-  { id: 'rak', name: 'Rak, o chefe goblin', place: 'chefe', match: /(rak|chefe goblin|chefe dos goblins)/ },
-  { id: 'pipo', name: 'Pipo, o aprendiz', place: 'interior', match: /(pipo|aprendiz|prisioneiro|refém|refem)/ },
+  { id: 'marta', name: 'Marta, a taverneira', short: 'Marta', gender: 'f', pronoun: 'ela', place: 'taverna', match: /(marta|taverneira|garçom|garcom|balcão|balcao)/ },
+  { id: 'tomas', name: 'prefeito Tomás', short: 'Tomás', gender: 'm', pronoun: 'ele', place: 'vila', match: /(tomás|tomas|prefeito)/ },
+  { id: 'bruna', name: 'Bruna, a ferreira', short: 'Bruna', gender: 'f', pronoun: 'ela', place: 'vila', match: /(bruna|ferreira|ferreiro)/ },
+  { id: 'elio', name: 'Élio, o caçador', short: 'Élio', gender: 'm', pronoun: 'ele', place: 'vila', match: /(élio|elio|caçador|cacador)/ },
+  { id: 'rak', name: 'Rak, o chefe goblin', short: 'Rak', gender: 'm', pronoun: 'ele', place: 'chefe', match: /(rak|chefe goblin|chefe dos goblins)/ },
+  { id: 'pipo', name: 'Pipo, o aprendiz', short: 'Pipo', gender: 'm', pronoun: 'ele', place: 'interior', match: /(pipo|aprendiz|prisioneiro|refém|refem)/ },
 ];
+const npcById = (id) => NPCS.find((n) => n.id === id) || { id: 'morador', name: 'um morador da vila', short: 'o morador', gender: 'm', pronoun: 'ele' };
 const STAGES = [
   { id: 'taverna', title: 'A Taverna do Javali Dourado', place: 'a Taverna do Javali Dourado, em Pedra Alta, no sul de Mirendel',
     goal: 'Descobrir o que os goblins fizeram e decidir como ajudar a vila',
@@ -364,13 +385,13 @@ const STAGES = [
     suggestions: ['Celebrar na taverna', 'Examinar a carta do símbolo estranho', 'Descansar e se preparar para a estrada'] },
 ];
 const newStory = () => ({ version: 2, campaign: 'goblins-pedra-alta', stage: 0, clues: [], discoveries: [],
-  flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null });
+  flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null, npcAttitude: {}, recentNarrations: [] });
 function ensureStory(room) {
   // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
   if (!room.story || typeof room.story !== 'object' || room.story.version !== 2) room.story = newStory();
   const story = room.story;
   story.clues ??= []; story.discoveries ??= []; story.flags ??= {}; story.actions ??= 0;
-  story.discoveredStages ??= [story.stage || 0]; story.memory ??= [];
+  story.discoveredStages ??= [story.stage || 0]; story.memory ??= []; story.npcAttitude ??= {}; story.recentNarrations ??= [];
   story.stage = clamp(story.stage || 0, 0, STAGES.length - 1);
   if (!story.discoveredStages.includes(story.stage)) story.discoveredStages.push(story.stage);
   room.sceneIdx = story.stage;
@@ -386,6 +407,71 @@ function remember(room, fact) {
     if (story.memory.length > 40) story.memory.shift();
   }
 }
+// Atitude dos NPCs: memória social real. Intimidação/sedução que falha deixa
+// o NPC desconfiado/hostil, sobe a CD das próximas tentativas e muda as falas.
+function attitudeOf(room, npcId) {
+  const story = ensureStory(room);
+  story.npcAttitude[npcId] ??= { score: 0, attempts: 0, failures: 0, successes: 0, lastApproach: null };
+  return story.npcAttitude[npcId];
+}
+function attitudeLabel(att) {
+  if (!att || att.attempts === 0) return 'neutra';
+  if (att.score <= -4) return 'hostil';
+  if (att.score <= -2) return 'desconfiada';
+  if (att.score >= 2) return 'confiante';
+  return 'cautelosa';
+}
+function attitudeSummary(room) {
+  const story = ensureStory(room);
+  const rows = Object.entries(story.npcAttitude).filter(([, a]) => a.attempts > 0)
+    .map(([id, a]) => { const n = npcById(id); return `${n.name} (${n.pronoun}): atitude ${attitudeLabel(a)} (placar ${a.score}, ${a.failures} falha(s), ${a.successes} sucesso(s) do grupo com ${n.pronoun === 'ela' ? 'ela' : 'ele'}; última abordagem: ${a.lastApproach || 'nenhuma'})`; });
+  return rows.length ? rows.join('\n') : 'nenhum NPC foi abordado ainda';
+}
+function socialDc(room, npcId, base) {
+  const att = attitudeOf(room, npcId);
+  return clamp(base + Math.min(6, att.failures * 2) + (att.score <= -4 ? 2 : 0), 8, 22);
+}
+function recordSocial(room, npcId, approach, ok, delta) {
+  if (!npcId) return null;
+  const att = attitudeOf(room, npcId);
+  att.attempts += 1; att.lastApproach = approach;
+  if (ok) att.successes += 1; else att.failures += 1;
+  att.score = clamp(att.score + delta, -8, 8);
+  const npc = npcById(npcId);
+  remember(room, `Atitude de ${npc.name} agora: ${attitudeLabel(att)} (placar ${att.score}) depois de ${approach} ${ok ? 'funcionar' : 'falhar'}.`);
+  return att;
+}
+// Anti-repetição de verdade: similaridade por conjuntos de palavras/trigramas
+// contra as últimas narrações. Texto parecido é regenerado/variado.
+function narrationWords(text) {
+  return String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
+}
+function narrationSimilarity(a, b) {
+  const wa = narrationWords(a), wb = narrationWords(b);
+  if (!wa.length || !wb.length) return 0;
+  const setA = new Set(wa), setB = new Set(wb);
+  let inter = 0; for (const w of setA) if (setB.has(w)) inter++;
+  const jaccard = inter / (setA.size + setB.size - inter);
+  const tri = (ws) => new Set(ws.slice(0, -2).map((_, i) => ws.slice(i, i + 3).join(' ')));
+  const ta = tri(wa), tb = tri(wb);
+  let triInter = 0; for (const x of ta) if (tb.has(x)) triInter++;
+  const triScore = ta.size && tb.size ? triInter / Math.min(ta.size, tb.size) : 0;
+  return Math.max(jaccard, triScore * 0.9);
+}
+function recentNarrations(room) {
+  const story = ensureStory(room);
+  const fromLog = room.log.filter((l) => l.text.startsWith('🎙️ Mestre:')).map((l) => l.text.replace('🎙️ Mestre: ', ''));
+  return [...(story.recentNarrations || []), ...fromLog].slice(-8);
+}
+function tooSimilarToRecent(room, text) {
+  return recentNarrations(room).some((prev) => narrationSimilarity(text, prev) >= 0.42);
+}
+function rememberNarration(room, text) {
+  const story = ensureStory(room);
+  story.recentNarrations = [...(story.recentNarrations || []), String(text)].slice(-8);
+}
+const pickVariant = (variants, seed) => variants[Math.abs(seed) % variants.length];
 function setStage(room, idx) {
   const story = ensureStory(room);
   story.stage = clamp(idx, 0, STAGES.length - 1);
@@ -552,6 +638,14 @@ const TRAVEL = [
   { stage: 4, match: /(dentro da dungeon|interior da dungeon|entrar na dungeon|salão da dungeon|salao da dungeon)/ },
   { stage: 5, match: /(sala do chefe|trono|rak|câmara do chefe|camara do chefe)/ },
 ];
+// Anúncio para a sala inteira (gritar/perguntar a todos) NÃO é conversa com
+// um NPC específico: o alvo é a multidão, e é ela que reage.
+function isCrowdAnnouncement(t) {
+  const loud = /(grit|berr|anunci|falar (bem )?alto|voz alta|em voz alta|subir (na|em cima da) (mesa|cadeira|banco))/.test(t);
+  const audience = /(quem sabe|alguém sabe|alguem sabe|todos|taverna inteira|salão inteiro|salao inteiro|geral|bem alto|para a taverna|pra taverna|para o salão|pra todo mundo|para todo mundo)/.test(t);
+  const specificTarget = /(gritar com|grito com|na cara d|para a marta|pra marta|para o tomás|para a bruna|para o élio|com a marta|com o tomás|com a bruna|com o élio)/.test(t);
+  return loud && audience && !specificTarget;
+}
 // Interpreta a ação livre com liberdade total. Retorna
 // {kind:'answer'|'narrate'|'test'|'combat', ...}. Nada é recusado: ação
 // criativa vira teste apropriado, combate ou consequência narrada.
@@ -596,13 +690,37 @@ function interpretAction(room, char, rawText) {
     return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', 14,
       `${char.name} avança sobre ${npc.name} com intenção clara de violência. O lugar inteiro prende a respiração.`, char, { npcId: npc.id, npcName: npc.name }) };
 
+  // 3b) Gritar/anunciar para a sala inteira: a multidão reage, não um NPC só.
+  if (isCrowdAnnouncement(t)) {
+    const crowdAttempts = story.flags.crowdAttempts || 0;
+    const threatening = /(ameaç|ameac|se não|se nao|vou|matar|quebr|exig)/.test(t);
+    const skill = threatening ? 'Intimidação' : 'Persuasão';
+    const martaAtt = attitudeOf(room, 'marta');
+    const dc = clamp(13 + crowdAttempts + (martaAtt.score <= -2 ? 1 : 0), 10, 18);
+    const leads = [
+      `${char.name} sobe a voz para a taverna inteira, perguntando quem sabe onde os goblins se escondem. Canecas param no ar, o burburinho morre e todos os olhares se voltam para o grupo; Marta, atrás do balcão, franze a testa com o escândalo.`,
+      `De novo, ${char.name} fala alto para o salão todo. Desta vez ninguém finge que não ouviu: um velho caçador tosse no canto, dois mercadores se entreolham e Marta bate a caneca no balcão, irritada com a confusão na casa dela.`,
+      `${char.name} insiste no anúncio público, e a taverna reage como um corpo só: risos nervosos, cadeiras arrastando e um silêncio que pesa. Até o mercador de Alandor parou de falar de piratas para escutar.`,
+    ];
+    return { kind: 'test', test: makeTest('crowd-announce', skill, dc,
+      pickVariant(leads, crowdAttempts), char, { npcId: 'marta', npcName: 'Marta, a taverneira', crowd: true }) };
+  }
+
   // 4) Intimidar/ameaçar/agarrar: o Mestre vira o NPC e pede Intimidação.
-  if (/(intimid|ameaç|ameac|agarr|pescoço|pescoco|encurral|gritar com|ordenar|exigir|forçar.*(falar|contar)|tirar.*(informação|informacao).*força|na marra)/.test(t))
-    return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', 13,
-      spoken
-        ? `${char.name} agarra ${npc.name} e rosna: "${spoken.trim()}". Os olhos de ${npc.name} arregalam — medo, raiva ou os dois disputam a resposta.`
-        : `${char.name} agarra ${npc.name} pelo colarinho e exige respostas, bem de perto. O silêncio ao redor fica pesado.`,
-      char, { npcId: npc.id, npcName: npc.name }) };
+  if (/(intimid|ameaç|ameac|agarr|pescoço|pescoco|encurral|gritar com|ordenar|exigir|forçar.*(falar|contar)|tirar.*(informação|informacao).*força|na marra)/.test(t)) {
+    const att = attitudeOf(room, npc.id);
+    const leads = spoken ? [
+      `${char.name} agarra ${npc.name} e rosna: "${spoken.trim()}". Os olhos de ${npc.short} arregalam — medo e raiva disputam a resposta d${npc.pronoun === 'ela' ? 'ela' : 'ele'}.`,
+      `${char.name} encurrala ${npc.name} e solta, entre os dentes: "${spoken.trim()}". ${npc.short} já viu esse truque antes e não recua tão fácil desta vez.`,
+      `A mão de ${char.name} fecha no colarinho de ${npc.name}: "${spoken.trim()}". Ao redor, cadeiras arrastam — a sala inteira percebeu que passou do limite.`,
+    ] : [
+      `${char.name} agarra ${npc.name} pelo colarinho e exige respostas, bem de perto. O silêncio ao redor fica pesado.`,
+      `${char.name} avança sobre ${npc.name} com a voz baixa e perigosa. ${npc.short} ergue o queixo, tentando não tremer.`,
+      `Sem rodeios, ${char.name} encurrala ${npc.name} contra a parede e cobra a verdade na marra. Alguém, ao fundo, já corre para chamar ajuda.`,
+    ];
+    return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', socialDc(room, npc.id, 13),
+      pickVariant(leads, att.attempts), char, { npcId: npc.id, npcName: npc.name }) };
+  }
 
   // Viajar para outro local vem antes de conversar (ex.: "vamos para a vila
   // falar com o prefeito" é viagem; a conversa acontece ao chegar).
@@ -622,16 +740,40 @@ function interpretAction(room, char, rawText) {
   }
 
   // 5) Conversar/perguntar/persuadir/enganar NPC.
-  if (/(mentir|engan|blef|disfarç|disfarc|fingir)/.test(t))
-    return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
-      `${char.name} inventa uma história convincente para ${npc.name}, sem piscar.`, char, { npcId: npc.id, npcName: npc.name }) };
-  if (talksToNpc || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar)/.test(t)) {
-    const skill = /(suborn|pagar|ouro|moeda)/.test(t) ? 'Persuasão' : 'Persuasão';
-    return { kind: 'test', test: makeTest('persuade', skill, 12,
-      spoken
-        ? `${char.name} fala com ${npc.name}: "${spoken.trim()}". ${npc.name} escuta, avaliando vocês.`
-        : `${char.name} puxa conversa com ${npc.name}, perguntando sobre os goblins e o que aconteceu na vila.`,
-      char, { npcId: npc.id, npcName: npc.name }) };
+  if (/(mentir|engan|blef|disfarç|disfarc|fingir)/.test(t)) {
+    const att = attitudeOf(room, npc.id);
+    const leads = [
+      `${char.name} inventa uma história convincente para ${npc.name}, sem piscar.`,
+      `${char.name} muda o tom e vende uma mentira nova para ${npc.name}, que escuta de sobrancelha erguida.`,
+      `Com cara de quem sabe de tudo, ${char.name} blefa diante de ${npc.name}; a sala prende a respiração.`,
+    ];
+    return { kind: 'test', test: makeTest('deceive', 'Enganação', socialDc(room, npc.id, 13),
+      pickVariant(leads, att.attempts), char, { npcId: npc.id, npcName: npc.name }) };
+  }
+  if (talksToNpc || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar|seduz|charme|carisma)/.test(t)) {
+    const att = attitudeOf(room, npc.id);
+    const seducing = /(seduz|charme|carisma|galante|flert)/.test(t);
+    const bribe = /(suborn|pagar|ouro|moeda)/.test(t);
+    const hostileNote = att.score <= -2
+      ? ` ${npc.short} já está ${attitudeLabel(att)} com o grupo depois das tentativas anteriores, então a conversa começa morro acima.`
+      : '';
+    const leads = seducing ? [
+      `${char.name} chega em ${npc.name} com todo o charme, sorriso fácil e olhar demorado, tentando arrancar informações na sedução.${hostileNote}`,
+      `${char.name} tenta de novo o charme com ${npc.name}, agora com elogio e proximidade calculada. ${npc.short} percebe a intenção de longe.${hostileNote}`,
+      `O galanteio de ${char.name} muda de estratégia diante de ${npc.name}: menos sorriso, mais promessa sussurrada.${hostileNote}`,
+    ] : bribe ? [
+      `${char.name} desliza moedas pelo balcão em direção a ${npc.name}, sem dizer uma palavra a mais que o necessário.${hostileNote}`,
+      `${char.name} aumenta a oferta diante de ${npc.name}, e o brilho do ouro compete com a desconfiança d${npc.pronoun === 'ela' ? 'ela' : 'ele'}.${hostileNote}`,
+    ] : spoken ? [
+      `${char.name} fala com ${npc.name}: "${spoken.trim()}". ${npc.short} escuta, avaliando vocês.${hostileNote}`,
+      `${char.name} volta a falar com ${npc.name}: "${spoken.trim()}". Desta vez, o tom é outro — e ${npc.short} nota.${hostileNote}`,
+    ] : [
+      `${char.name} puxa conversa com ${npc.name}, perguntando sobre os goblins e o que aconteceu na vila.${hostileNote}`,
+      `${char.name} tenta outra abordagem com ${npc.name}: menos perguntas diretas, mais escuta sobre a vila e os ataques.${hostileNote}`,
+      `${char.name} se aproxima de ${npc.name} com calma renovada, oferecendo ajuda antes de pedir qualquer informação.${hostileNote}`,
+    ];
+    return { kind: 'test', test: makeTest('persuade', 'Persuasão', socialDc(room, npc.id, bribe ? 11 : 12),
+      pickVariant(leads, att.attempts), char, { npcId: npc.id, npcName: npc.name }) };
   }
   if (spoken) {
     return { kind: 'narrate', advance: true,
@@ -739,10 +881,18 @@ function npcInfoText(room, char, npcName, how) {
   const discovery = grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
     'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
   const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
-  const lines = {
+  const npc = NPCS.find((n) => n.name === npcName) || npcById('morador');
+  const already = !discovery;
+  const lines = already ? {
+    intimidate: `${npcName} já tinha contado o esconderijo e agora só quer distância do grupo; entre dentes, ${npc.pronoun} acrescenta um detalhe novo: os guardas da dungeon jogam dados no fim da tarde e ficam descuidados.`,
+    persuade: `${npcName} confirma o caminho da dungeon e, já mais à vontade, entrega um rumor fresco: Rak morre de medo de fogo e os lacaios obedecem a ele só por medo.`,
+    deceive: `${npcName} repete o que já sabiam e, sem perceber, deixa escapar que há uma fresta lateral na encosta que evita os sininhos de alarme.`,
+    crowd: `Alguém no fundo confirma o que já descobriram e acrescenta: no fim da tarde os guardas goblins ficam descuidados jogando dados.`,
+  } : {
     intimidate: `${npcName} treme, levanta as mãos e cospe tudo de uma vez: "Tá bom, tá bom! Os goblins se escondem na dungeon da encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério! Não me machuca!"`,
     persuade: `${npcName} suspira e conta o que sabe: os goblins se escondem numa dungeon na encosta da floresta, seguindo a trilha depois da vila. O chefe Rak levou o aprendiz Pipo e um medalhão roubado do cemitério.`,
     deceive: `${npcName} cai na história e, querendo ajudar, entrega o segredo: a dungeon dos goblins fica na encosta da floresta, seguindo a trilha depois da vila, e o chefe Rak guarda o aprendiz e o medalhão.`,
+    crowd: `Um velho caçador no fundo levanta a caneca: "Dungeon na encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério. Eu vi os rastros, podem cobrar de mim se for mentira!" A sala inteira confirma com murmúrios.`,
   };
   return `${lines[how] || lines.persuade}${discovery ? ` ${discoveryText(discovery)}` : ''}${xp}`;
 }
@@ -754,15 +904,26 @@ function resolveTest(room, char, pt, roll, total, ok) {
   let body = '';
   if (ok) {
     switch (pt.intent) {
+      case 'crowd-announce': {
+        story.flags.crowdAttempts = (story.flags.crowdAttempts || 0) + 1;
+        recordSocial(room, 'marta', 'anúncio público na taverna', true, -1);
+        remember(room, `${char.name} anunciou para a taverna inteira e a multidão respondeu.`);
+        body = npcInfoText(room, char, 'Marta, a taverneira', 'crowd')
+          + ' Marta não gostou do escândalo na casa dela, mas agora a vila inteira sabe que vocês vão atrás dos goblins.';
+        break;
+      }
       case 'intimidate-npc':
+        recordSocial(room, pt.npcId, 'intimidação', true, -1);
         remember(room, `${char.name} intimidou ${pt.npcName || 'um NPC'} e conseguiu informações à força.`);
         body = npcInfoText(room, char, pt.npcName || 'O morador', 'intimidate');
         break;
       case 'persuade':
-        remember(room, `${char.name} conversou com ${pt.npcName || 'um NPC'} e ganhou a confiança dele.`);
+        recordSocial(room, pt.npcId, 'conversa/persuasão', true, 2);
+        remember(room, `${char.name} conversou com ${pt.npcName || 'um NPC'} e ganhou a confiança d${npcById(pt.npcId).pronoun === 'ela' ? 'ela' : 'ele'}.`);
         body = npcInfoText(room, char, pt.npcName || 'O morador', 'persuade');
         break;
       case 'deceive':
+        recordSocial(room, pt.npcId, 'enganação', true, -1);
         body = npcInfoText(room, char, pt.npcName || 'O morador', 'deceive');
         break;
       case 'creative-attack': {
@@ -817,21 +978,59 @@ function resolveTest(room, char, pt, roll, total, ok) {
     }
   } else {
     const npcName = pt.npcName || 'O morador';
+    const npc = npcById(pt.npcId);
+    const attBefore = pt.npcId ? attitudeOf(room, pt.npcId) : { attempts: 0, failures: 0, score: 0 };
+    const attemptIdx = attBefore.attempts;
+    const ela = npc.pronoun === 'ela';
+    if (pt.intent === 'crowd-announce') {
+      story.flags.crowdAttempts = (story.flags.crowdAttempts || 0) + 1;
+      recordSocial(room, 'marta', 'anúncio público na taverna', false, -1);
+    } else if (['intimidate-npc', 'persuade', 'deceive'].includes(pt.intent)) {
+      recordSocial(room, pt.npcId, pt.intent === 'intimidate-npc' ? 'intimidação' : pt.intent === 'persuade' ? 'conversa/persuasão' : 'enganação',
+        false, pt.intent === 'persuade' ? -1 : -2);
+    }
+    const attNow = pt.npcId ? attitudeOf(room, pt.npcId) : attBefore;
+    const harder = ['intimidate-npc', 'persuade', 'deceive'].includes(pt.intent)
+      ? ` ${npc.short} está ${attitudeLabel(attNow)} com o grupo agora; insistir com ${ela ? 'ela' : 'ele'} ficou mais difícil. Outros caminhos: outro NPC, ajudar a vila, oferecer ouro ou seguir os rastros na floresta.`
+      : '';
     const fails = {
-      'intimidate-npc': `${npcName} grita por ajuda e se solta, tremendo de raiva: "Guardas! Socorro!" A vila inteira olha feio para ${char.name}. Nada de informação assim — mas uma conversa calma, ouro ou outro NPC ainda podem revelar o esconderijo.`,
-      persuade: `${npcName} cruza os braços: "Não sei de nada, não." Mas o olhar foge para a floresta — ele sabe, só não confia ainda. Outra abordagem, outra pessoa ou uma ajuda à vila podem destravar a língua dele.`,
-      deceive: `${npcName} estreita os olhos: "Essa história tá mal contada..." A mentira não cola, mas ele também não chama os guardas. Tentem a verdade, ouro ou intimidação.`,
-      'creative-attack': `O goblin pula para trás no último instante e o golpe acerta o ar! Ele mostra a língua e corre em círculos, rindo — mas agora está de olho em ${char.name}. O próximo golpe pode ser o definitivo.`,
-      'sneak-wolves': `Um galho estala e os lobos rosnam, mostrando os dentes. O grupo congela: ainda dá para lutar, acalmar ou recuar, mas passar escondido, agora, não.`,
-      'calm-wolves': `Os lobos recuam um passo, famintos demais para confiar. ${char.name} entende: sem comida ou força, eles não vão liberar a trilha.`,
-      'sneak-guards': `Um sininho de alarme tilinta e os guardas levantam as cabeças: "Quem tá aí?!" Vocês ainda não foram vistos de verdade, mas a entrada ficou vigiada. Distração ou luta, então.`,
-      'distract-guards': `Os guardas olham para a distração, dão de ombros e voltam aos dados. Goblin preguiçoso é difícil de distrair — tentem se esconder ou partir para cima.`,
-      search: `O lugar guarda seus segredos por enquanto. Mas ${char.name} nota onde NÃO procurar — outro personagem, ou outro método, pode revelar a informação.`,
-      track: `Os rastros se misturam com pegadas de animais e somem na lama. A floresta está difícil hoje: um caçador, magia ou outra trilha podem ajudar.`,
-      generic: `Não sai como ${char.name} esperava, e a situação fica mais complicada em ${s.place}. Mas ninguém fica sem saída: o erro mostra o que não funciona, e o grupo pode tentar de outro jeito.`,
+      'crowd-announce': [
+        `O salão inteiro fica em silêncio. Ninguém responde; só o crepitar da lareira e Marta, de braços cruzados atrás do balcão: "Aqui dentro quem grita sou eu." Um bêbado ri sozinho e o tempo passa — lá fora, o entardecer se aproxima, hora em que os goblins atacam.`,
+        `Desta vez a sala reage pior: vaias baixas, alguém grita "sentem e bebam!" e Marta ameaça cobrar o dobro de vocês. Mas, no canto, um velho caçador faz sinal discreto com a cabeça para a porta dos fundos — talvez ele fale longe da multidão.`,
+        `O anúncio vira espetáculo: metade da taverna ri, a outra metade se levanta para ir embora. Marta expulsa o grupo do balcão e o prefeito Tomás, que acabava de entrar, ouviu tudo — ele pode ser o caminho agora, ou o caçador Élio, lá fora.`,
+      ],
+      'intimidate-npc': [
+        `${npcName} grita por ajuda e se solta, tremendo de raiva: "Guardas! Socorro!" A vila inteira olha feio para ${char.name}.${harder}`,
+        `${npc.short} não cede: empurra ${char.name} de volta e aponta a porta. "Na minha frente, não." Dois moradores se levantam das mesas, e a conversa acabou por hoje.${harder}`,
+        `A ameaça volta contra o grupo: ${npc.short} chama os guardas pelo nome e a sala inteira se fecha. Se insistirem aqui, vão dormir na rua — melhor mudar de pessoa ou de método.${harder}`,
+      ],
+      persuade: [
+        `${npcName} cruza os braços: "Não sei de nada, não." Mas o olhar d${ela ? 'ela' : 'ele'} foge para a floresta — ${npc.pronoun} sabe, só não confia ainda.${harder}`,
+        `${npc.short} muda de assunto e volta ao trabalho, seca e breve: "Já disse o que sabia." A porta da conversa com ${ela ? 'ela' : 'ele'} se fechou por enquanto; um favor à vila ou outra pessoa pode reabrir o caminho.${harder}`,
+        `${npc.short} perde a paciência de vez: "Vocês de novo?" ${ela ? 'Ela' : 'Ele'} vira as costas e atende outro cliente. Insistir aqui só piora; o caçador, o prefeito ou a própria floresta chamam.${harder}`,
+      ],
+      deceive: [
+        `${npcName} estreita os olhos: "Essa história tá mal contada..." A mentira não cola, mas ${npc.pronoun} também não chama os guardas.${harder}`,
+        `${npc.short} ri sem humor: "Inventa outra." Agora ${npc.pronoun} desconfia de tudo que o grupo disser.${harder}`,
+      ],
+      'creative-attack': [`O goblin pula para trás no último instante e o golpe acerta o ar! Ele mostra a língua e corre em círculos, rindo — mas agora está de olho em ${char.name}. O próximo golpe pode ser o definitivo.`],
+      'sneak-wolves': [`Um galho estala e os lobos rosnam, mostrando os dentes. O grupo congela: ainda dá para lutar, acalmar ou recuar, mas passar escondido, agora, não.`],
+      'calm-wolves': [`Os lobos recuam um passo, famintos demais para confiar. ${char.name} entende: sem comida ou força, eles não vão liberar a trilha.`],
+      'sneak-guards': [`Um sininho de alarme tilinta e os guardas levantam as cabeças: "Quem tá aí?!" Vocês ainda não foram vistos de verdade, mas a entrada ficou vigiada. Distração ou luta, então.`],
+      'distract-guards': [`Os guardas olham para a distração, dão de ombros e voltam aos dados. Goblin preguiçoso é difícil de distrair — tentem se esconder ou partir para cima.`],
+      search: [
+        `O lugar guarda seus segredos por enquanto. Mas ${char.name} nota onde NÃO procurar — outro personagem, ou outro método, pode revelar a informação.`,
+        `Nada de novo desta vez, e o tempo anda: sombras mais longas, menos luz. Um olhar diferente ou uma pergunta a quem vive aqui pode destravar o que a busca não achou.`,
+      ],
+      track: [`Os rastros se misturam com pegadas de animais e somem na lama. A floresta está difícil hoje: um caçador, magia ou outra trilha podem ajudar.`],
+      generic: [
+        `Não sai como ${char.name} esperava, e a situação muda em ${s.place}: o tempo passa, gente nova entra em cena e o caminho óbvio se fecha. Mas o erro revela outra rota — o grupo pode tentar de outro jeito.`,
+        `A tentativa de ${char.name} complica as coisas de um jeito novo em ${s.place}. Nada volta ao ponto de partida: agora há uma consequência para lidar e uma oportunidade escondida nela.`,
+      ],
     };
-    body = fails[pt.intent] || fails.generic;
-    remember(room, `${char.name} falhou numa tentativa (${pt.skill}) em ${s.place}; o grupo precisa de outra abordagem.`);
+    const variants = fails[pt.intent] || fails.generic;
+    body = pickVariant(variants, attemptIdx + (story.flags.crowdAttempts || 0));
+    remember(room, `${char.name} falhou numa tentativa (${pt.skill}) em ${s.place}; a situação mudou e o grupo precisa de outra abordagem.`);
   }
   return `${head}${body}`;
 }
@@ -869,8 +1068,7 @@ function publicState(room) {
   ensureStory(room); return { ...rest, players, scene: sceneOf(room), voice: {
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
     server: !!AZURE_KEY, provider: AZURE_KEY ? 'azure' : 'device' },
-    ai: { groq: !!GROQ_KEY, model: GROQ_MODEL, provider: GROQ_KEY ? 'groq' : 'scripted',
-      coolingDown: Date.now() < groqCooldownUntil, lastError: groqLastError } };
+    ai: aiPublicStatus() };
 }
 function broadcast(room, msg) {
   const data = JSON.stringify(msg);
@@ -1025,6 +1223,7 @@ async function processNarrationQueue(room) {
         endsAt: startedAt + durationMs, audioUrl, provider, voiceError,
         queued: q.items.length };
       item.narration = room.narration;
+      rememberNarration(room, text);
       log(room, `🎙️ Mestre: ${text}`);
       broadcast(room, { type: 'narration', narration: room.narration });
       broadcastState(room);
@@ -1072,6 +1271,8 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     `SCRIPT-BASE (guia, não trilho — você pode improvisar, alterar detalhes e criar desfechos novos):\n${CAMPAIGN_SCRIPT}`,
     `Cena atual: ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
     `Informações descobertas: ${discoveries}`,
+    `Atitude dos NPCs (memória social — respeite e escale; Marta é ELA, Bruna é ELA, Tomás/Élio/Rak/Pipo são ELE):\n${attitudeSummary(room)}`,
+    recentNarrations(room).length ? `Narrações recentes — PROIBIDO reutilizar estrutura, abertura ou frases delas; varie abertura, reação e consequência:\n${recentNarrations(room).slice(-5).map((x) => '- ' + trunc(x, 220)).join('\n')}` : '',
     `Personagens presentes:\n${chars}`,
     memory ? `Memória da sessão (decisões, NPCs e consequências — reaja a isso, não ignore nem repita):\n${memory}` : '',
     recent ? `Conversa recente da mesa (tom e conteúdo exato dos jogadores):\n${recent}` : '',
@@ -1081,113 +1282,173 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     engine ? `Fatos já decididos pelo motor de regras (não contradiga números/PV/XP): ${trunc(engine, 800)}` : '',
   ].filter(Boolean).join('\n');
 }
-async function groqNarrate(room, { event, fallback, actor, action, dice, engine, maxTokens = 160, maxChars = 620, brevity = '2 a 3 frases curtas, no máximo 70 palavras', ending = null }) {
-  const cap = ending ? maxChars : maxChars;
-  const finish = (text) => ending ? withEnding(text, ending, cap) : shortenNarration(text, cap);
-  if (!GROQ_KEY || Date.now() < groqCooldownUntil) return finish(fallback);
-  try {
-    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: GROQ_MODEL, temperature: 0.85, reasoning_effort: 'high', max_tokens: Math.max(maxTokens, 700),
-        messages: [
-          { role: 'system', content: [
-            `Você é o Mestre de uma campanha de D&D 2024 em português brasileiro, como uma pessoa de verdade narrando para amigos: conversa natural, humor, improviso e reação ao tom exato de cada jogador. Nada engessado, nada de frase-modelo.`,
-            `SEJA BREVE na fala: ${brevity}. Pense fundo, mas narre curto para a voz não travar; detalhe só o que muda agora.`,
-            'AUTONOMIA TOTAL dentro do script-base: invente opções, NPCs, reações, reviravoltas e consequências inesperadas; altere detalhes da história conforme as ações. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
-            'NÃO repita contexto, objetivo, background nem descrição já ditos; não reutilize frases ou aberturas do histórico. Varie a primeira frase e traga só consequência ou informação nova.',
-            'Regras D&D 2024 (resumos próprios, aplique com precisão):\n' + DND_2024_KNOWLEDGE,
-            'O motor determinístico decide dados, PV, CA, XP e combate: nunca invente resultado de dado, dano ou PV além dos fatos recebidos. Não decida pelos jogadores. Perguntas e pedidos de explicação são respondidos direto, sem rolagem.',
-            ending
-              ? `Escreva só a narração, sem markdown, títulos, listas ou pergunta final: o servidor anexa exatamente esta pergunta ao jogador da vez: "${ending}"`
-              : 'Escreva só a narração, sem markdown, títulos ou listas.',
-          ].join(' ') },
-          { role: 'user', content: `Evento: ${event}\n${groqContext(room, { actor, action, dice, engine })}\nNarre agora, curto e específico a este momento, sem repetir o que já foi dito.` },
-        ],
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) {
-      groqLastError = `Groq respondeu ${res.status}`;
-      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 20000);
-      console.error(`Mestre IA (Groq) indisponível (${res.status}); Mestre roteirizado assume.`);
-      return finish(fallback);
+// Chamada única à Groq com status honesto: sucesso marca IA ativa; falha
+// registra o motivo (visível no cartão do anfitrião) e só 429 pausa por 60s.
+async function groqChat(messages, { temperature = 0.9, maxTokens = 900 } = {}) {
+  const unavailable = groqUnavailableReason();
+  if (unavailable) { setAiStatus('scripted', unavailable); return { ok: false, reason: unavailable }; }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(`${GROQ_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: GROQ_MODEL, temperature, reasoning_effort: 'high', max_tokens: maxTokens, messages }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) {
+        groqLastError = `Groq respondeu ${res.status}`;
+        if (res.status === 429) {
+          groqCooldownUntil = Date.now() + 60000;
+          setAiStatus('scripted', 'limite da Groq (429): roteirizado assume por 60s');
+          return { ok: false, reason: groqLastError, status: 429 };
+        }
+        if (res.status >= 500 && attempt === 0) continue; // erro passageiro: tenta de novo, sem fallback silencioso
+        groqCooldownUntil = Date.now() + 5000;
+        setAiStatus('scripted', `Groq respondeu ${res.status}: roteirizado nesta resposta`);
+        return { ok: false, reason: groqLastError, status: res.status };
+      }
+      const j = await res.json();
+      const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
+      if (!text) { if (attempt === 0) continue; setAiStatus('scripted', 'Groq devolveu resposta vazia'); return { ok: false, reason: 'resposta vazia' }; }
+      groqLastError = null;
+      setAiStatus('groq', 'IA decidindo e narrando livremente');
+      return { ok: true, text };
+    } catch (e) {
+      groqLastError = e.name === 'TimeoutError' ? 'Groq demorou demais' : 'falha de rede com a Groq';
+      if (attempt === 0) continue;
+      groqCooldownUntil = Date.now() + 5000;
+      setAiStatus('scripted', `${groqLastError}: roteirizado nesta resposta`);
+      return { ok: false, reason: groqLastError };
     }
-    const j = await res.json();
-    const text = String(j.choices?.[0]?.message?.content || '')
-      .replace(/[*_#>`]/g, '').replace(/\n{3,}/g, '\n\n').trim();
-    if (!text) return finish(fallback);
-    groqLastError = null;
-    return finish(text);
-  } catch (e) {
-    groqLastError = e.name === 'TimeoutError' ? 'Groq demorou demais' : 'falha de rede com a Groq';
-    groqCooldownUntil = Date.now() + 20000;
-    console.error('Mestre IA (Groq) falhou; Mestre roteirizado assume:', e.message);
-    return finish(fallback);
   }
+  return { ok: false, reason: 'Groq indisponível' };
 }
-
+const ANTI_REPETITION = 'ANTI-REPETIÇÃO ABSOLUTA: nunca reutilize estrutura, abertura, frases, reações de NPC ou consequências das narrações recentes. Cada resposta começa de um jeito novo, reage ao que o jogador acabou de escrever e muda a situação: atitude de NPC, tempo passando, alguém novo entrando, rumor novo ou custo novo. Falha nunca devolve o grupo ao mesmo ponto.';
+async function groqNarrate(room, { event, fallback, actor, action, dice, engine, maxTokens = 160, maxChars = 620, brevity = '2 a 3 frases curtas, no máximo 70 palavras', ending = null }) {
+  const finish = (text) => ending ? withEnding(text, ending, maxChars) : shortenNarration(text, maxChars);
+  const system = [
+    'Você é o Mestre de uma campanha de D&D 2024 em português brasileiro, como uma pessoa de verdade narrando para amigos: conversa natural, humor, improviso e reação ao tom exato de cada jogador. Nada engessado, nada de frase-modelo. Você escreve LIVREMENTE a narração e as falas dos NPCs.',
+    `SEJA BREVE na fala: ${brevity}. Pense fundo, mas narre curto para a voz não travar; detalhe só o que muda agora.`,
+    'AUTONOMIA TOTAL dentro do script-base: invente opções, NPCs, reações, reviravoltas e consequências inesperadas; altere detalhes da história conforme as ações. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se grita para a taverna inteira, a SALA INTEIRA reage (não é conversa privada com a Marta); se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
+    ANTI_REPETITION,
+    'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
+    'Regras D&D 2024 (resumos próprios, aplique com precisão):\n' + DND_2024_KNOWLEDGE,
+    'O motor determinístico só valida dado, PV, CA e XP: nunca invente resultado de dado, dano ou PV além dos fatos recebidos. Não decida pelos jogadores. Perguntas e pedidos de explicação são respondidos direto, sem rolagem.',
+    ending
+      ? `Escreva só a narração, sem markdown, títulos, listas ou pergunta final: o servidor anexa exatamente esta pergunta ao jogador da vez: "${ending}"`
+      : 'Escreva só a narração, sem markdown, títulos ou listas.',
+  ].join(' ');
+  const user = `Evento: ${event}\n${groqContext(room, { actor, action, dice, engine })}\nNarre agora, curto e específico a este momento, sem repetir o que já foi dito.`;
+  let result = await groqChat([{ role: 'system', content: system }, { role: 'user', content: user }],
+    { temperature: 0.9, maxTokens: Math.max(maxTokens, 700) });
+  if (!result.ok) return finish(fallback);
+  if (tooSimilarToRecent(room, result.text)) {
+    // Parecido com o histórico: regenera variando, em vez de cair no roteirizado.
+    const retry = await groqChat([
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+      { role: 'assistant', content: result.text },
+      { role: 'user', content: 'Isso ficou parecido demais com as narrações recentes. Reescreva do zero: outra abertura, outra reação do NPC/multidão e uma consequência nova que mude a situação. Não repita frases nem estrutura.' },
+    ], { temperature: 1.0, maxTokens: Math.max(maxTokens, 700) });
+    if (retry.ok && !tooSimilarToRecent(room, retry.text)) result = retry;
+    else if (retry.ok) result = narrationSimilarity(retry.text, recentNarrations(room).at(-1) || '')
+      < narrationSimilarity(result.text, recentNarrations(room).at(-1) || '') ? retry : result;
+  }
+  return finish(result.text);
+}
 
 // Decisão autônoma do Mestre IA: ele lê a fala do jogador, pensa como um
 // Mestre de verdade e escolhe o que acontece (responder, narrar, pedir o
-// teste apropriado ou começar combate). O motor valida e decide os números.
-// Sem Groq ou resposta inválida, o interpretador roteirizado assume.
+// teste apropriado ou começar combate). O motor só valida dado/PV/CA/XP e
+// registra estado. Sem Groq ou com falha real, o roteirizado assume — e o
+// cartão do anfitrião mostra o motivo, sem silêncio.
 async function groqDecideAction(room, char, text) {
-  if (!GROQ_KEY || Date.now() < groqCooldownUntil) return null;
-  try {
-    const res = await fetch(`${GROQ_BASE}/chat/completions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: GROQ_MODEL, temperature: 0.85, reasoning_effort: 'high', max_tokens: 900,
-        messages: [
-          { role: 'system', content: [
-            'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora, seguindo só o script-base da campanha e improvisando o resto.',
-            'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
-            'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
-            'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto (NPC medroso CD menor, guarda treinado CD maior).',
-            'Regras resumidas:\\n' + DND_2024_KNOWLEDGE,
-            'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final"}',
-            'mode test: narration é só a tentativa e a reação inicial do NPC/mundo, sem dizer o resultado. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
-          ].join('\n') },
-          { role: 'user', content: `${groqContext(room, { actor: char, action: text })}\nDecida agora o que acontece com a ação de ${char.name}.` },
-        ],
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) {
-      groqLastError = `Groq respondeu ${res.status}`;
-      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 20000);
-      return null;
-    }
-    const j = await res.json();
-    const raw = String(j.choices?.[0]?.message?.content || '').replace(/```json|```/g, '').trim();
-    const parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
-    const narration = String(parsed.narration || '').replace(/[*_#>`]/g, '').trim();
-    if (!narration || !['answer', 'narrate', 'test', 'combat'].includes(parsed.mode)) return null;
-    groqLastError = null;
+  const system = [
+    'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora, seguindo só o script-base da campanha e improvisando o resto. Você escreve livremente narração e falas de NPC.',
+    'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
+    'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira ou perguntar "quem sabe...?" em voz alta é anúncio para a MULTIDÃO — a sala inteira reage (silêncio, olhares, alguém responde, Marta reage ao escândalo), NUNCA vira conversa privada com a Marta. Conversa com NPC específico só quando o jogador mira nele.',
+    'ATITUDE DOS NPCs: respeite a memória social do contexto. NPC desconfiado/hostil exige CD maior, fala mais seca e pode recusar; sugira outros caminhos sem travar a história.',
+    ANTI_REPETITION,
+    'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
+    'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
+    'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto e pela atitude do NPC.',
+    'Regras resumidas:\n' + DND_2024_KNOWLEDGE,
+    'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final"}',
+    'mode test: narration é só a tentativa e a reação inicial do NPC/multidão, sem dizer o resultado. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
+  ].join('\n');
+  const user = `${groqContext(room, { actor: char, action: text })}\nDecida agora o que acontece com a ação de ${char.name}.`;
+  const crowd = isCrowdAnnouncement(text.toLowerCase());
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
+    if (attempt === 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu.' });
+    const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 900 });
+    if (!result.ok) return null;
+    let parsed;
+    try {
+      const raw = result.text.replace(/```json|```/g, '').trim();
+      parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    } catch { continue; }
+    const narration = String(parsed.narration || '').trim();
+    if (!narration || !['answer', 'narrate', 'test', 'combat'].includes(parsed.mode)) continue;
+    // Guarda-corpo de interpretação: anúncio para a multidão não vira conversa privada.
+    if (crowd && /(puxa conversa com|conversa com a marta|fala com a marta|perguntando (a|para) marta)/i.test(narration)) continue;
+    if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
     const moveStage = STAGES.findIndex((st) => st.id === parsed.moveTo);
     if (parsed.mode === 'test') {
       const skill = SKILLS[parsed.skill] ? parsed.skill : 'Percepção';
-      const dc = clamp(Math.round(Number(parsed.dc) || 13), 8, 20);
-      const npc = npcFor(room, text.toLowerCase());
+      const dc = clamp(Math.round(Number(parsed.dc) || 13), 8, 22);
+      const npc = crowd ? npcById('marta') : npcFor(room, text.toLowerCase());
+      const intent = crowd ? 'crowd-announce'
+        : skill === 'Intimidação' ? 'intimidate-npc' : skill === 'Persuasão' ? 'persuade'
+        : skill === 'Enganação' ? 'deceive' : skill === 'Ataque criativo' ? 'creative-attack' : 'ai-test';
       return { kind: 'test', ai: true, moveStage,
-        test: makeTest(skill === 'Intimidação' ? 'intimidate-npc' : skill === 'Persuasão' ? 'persuade'
-          : skill === 'Enganação' ? 'deceive' : skill === 'Ataque criativo' ? 'creative-attack' : 'ai-test',
-          skill, dc, narration, char, { npcId: npc.id, npcName: npc.name }) };
+        test: makeTest(intent, skill, dc, narration, char, { npcId: npc.id, npcName: npc.name, crowd }) };
     }
     if (parsed.mode === 'combat') {
       const kind = ['wolves', 'goblins', 'boss', 'guards'].includes(parsed.combatKind) ? parsed.combatKind : 'goblins';
       return { kind: 'combat', ai: true, combatKind: kind, lead: narration, moveStage };
     }
     return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && parsed.advance !== false, moveStage };
-  } catch (e) {
-    groqCooldownUntil = Date.now() + 20000;
-    console.error('Decisão do Mestre IA falhou; roteirizado assume:', e.message);
-    return null;
   }
+  setAiStatus('scripted', 'Groq devolveu decisão inválida/repetida duas vezes: roteirizado nesta ação');
+  return null;
 }
+// Consequência do dado decidida pela IA: ela escreve livremente o desfecho e
+// propõe efeitos; o motor valida e registra (descoberta, atitude, cena, XP).
+async function groqResolveOutcome(room, char, pt, roll, total, ok) {
+  const system = [
+    'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL decidindo a CONSEQUÊNCIA de um teste já rolado. Escreva livremente o desfecho e as falas dos NPCs, seguindo o script-base e a conversa.',
+    'Sucesso avança a história de verdade. Falha muda a situação (atitude do NPC piora, tempo passa, alguém novo entra, rumor ou custo novo) — nunca devolve o grupo ao mesmo ponto nem repete a narração anterior.',
+    ANTI_REPETITION,
+    'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE. Anúncio para a multidão: quem reage é a sala inteira.',
+    'O motor já decidiu o dado: não invente outro resultado, dano ou PV. Responda SOMENTE com JSON válido, sem markdown: {"narration":"2 a 3 frases curtas em pt-BR, sem pergunta final e sem repetir os números do dado","revealInfo":true,"attitudeDelta":-1,"moveTo":null,"xp":25,"memory":"fato curto para lembrar depois"}',
+    'revealInfo=true só se a informação do esconderijo/segredo realmente foi revelada. attitudeDelta entre -2 e 2 para o NPC envolvido. xp entre 0 e 50, só em descoberta/marco. moveTo só se o grupo muda de local.',
+  ].join('\n');
+  const user = `${groqContext(room, { actor: char, action: pt.action,
+    dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}. NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nDecida a consequência agora.`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
+    if (attempt === 1) messages.push({ role: 'user', content: 'A consequência anterior ficou repetida ou inválida. Escreva outra, nova, mudando a situação. JSON válido.' });
+    const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 800 });
+    if (!result.ok) return null;
+    let parsed;
+    try {
+      const raw = result.text.replace(/```json|```/g, '').trim();
+      parsed = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    } catch { continue; }
+    const narration = String(parsed.narration || '').trim();
+    if (!narration) continue;
+    if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
+    return { narration, revealInfo: !!parsed.revealInfo,
+      attitudeDelta: clamp(Math.round(Number(parsed.attitudeDelta) || 0), -2, 2),
+      moveStage: STAGES.findIndex((st) => st.id === parsed.moveTo),
+      xp: clamp(Math.round(Number(parsed.xp) || 0), 0, 50),
+      memory: trunc(parsed.memory || '', 180) };
+  }
+  setAiStatus('scripted', 'Groq devolveu consequência inválida/repetida duas vezes: roteirizado neste teste');
+  return null;
+}
+
 // Resposta do Perguntar ao Mestre nunca corta no meio da frase: se a IA
 // parar no meio, mantém só frases completas; se sobrar pouco, usa a reserva.
 function completeAnswer(text, fallback) {
@@ -1279,7 +1540,8 @@ function scriptedRulesAnswer(room, c, raw) {
   return `Boa pergunta, ${c.name}. Pela sua ficha (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}), a resposta curta é: use suas habilidades listadas na aba Personagens e, na dúvida de regra, o Mestre decide na hora a favor da história. Pergunte de um jeito mais específico (ex.: "como funciona meu Foco?") que eu explico passo a passo.`;
 }
 async function groqAsk(room, c, question, fallback) {
-  if (!GROQ_KEY || Date.now() < groqCooldownUntil) return fallback;
+  const unavailable = groqUnavailableReason();
+  if (unavailable) { setAiStatus('scripted', unavailable); return fallback; }
   try {
     const res = await fetch(`${GROQ_BASE}/chat/completions`, {
       method: 'POST',
@@ -1300,16 +1562,19 @@ async function groqAsk(room, c, question, fallback) {
     });
     if (!res.ok) {
       groqLastError = `Groq respondeu ${res.status}`;
-      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 20000);
+      groqCooldownUntil = Date.now() + (res.status === 429 ? 60000 : 5000);
+      setAiStatus('scripted', `Groq respondeu ${res.status}: roteirizado nesta dúvida`);
       return fallback;
     }
     const j = await res.json();
     const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
-    if (!text) return fallback;
+    if (!text) { setAiStatus('scripted', 'Groq devolveu resposta vazia na dúvida'); return fallback; }
     groqLastError = null;
+    setAiStatus('groq', 'IA respondendo dúvidas livremente');
     return completeAnswer(text, fallback);
   } catch {
-    groqCooldownUntil = Date.now() + 20000;
+    groqCooldownUntil = Date.now() + 5000;
+    setAiStatus('scripted', 'falha de rede com a Groq: roteirizado nesta dúvida');
     return fallback;
   }
 }
@@ -1605,16 +1870,36 @@ async function handle(client, raw) {
       const roll = d(20), total = roll + pt.bonus, ok = total >= pt.dc;
       room.pendingTest = null;
       broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${room.characters[pt.charId].name} — ${pt.skill}`, at: Date.now() } });
-      // O motor determinístico decide consequência, pista e cena; a IA só narra.
+      // Com Groq ligada, a IA decide e escreve a consequência livremente; o
+      // motor só valida o dado e registra efeitos (descoberta/atitude/cena/XP).
+      // Roteirizado só se a Groq estiver desligada ou falhar de verdade.
       const actor = room.characters[pt.charId];
-      const scripted = resolveTest(room, actor, pt, roll, total, ok);
-      advanceTurn(room);
-      const text = await groqNarrate(room, {
-        event: 'resultado do teste rolado pelo jogador: narre a consequência mantendo números, pista e cena dos fatos',
-        fallback: scripted, actor, action: pt.action,
-        dice: `d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'sucesso' : 'falha'}`,
-        engine: scripted, maxTokens: 170, maxChars: 750,
-        brevity: '2 a 3 frases curtas, no máximo 80 palavras', ending: turnQuestion(room) });
+      const head = `${actor.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}${roll === 20 ? ' CRÍTICO! ' : roll === 1 ? ' Um tropeço memorável! ' : ' '}`;
+      const aiOutcome = await groqResolveOutcome(room, actor, pt, roll, total, ok);
+      let text;
+      if (aiOutcome) {
+        const story = ensureStory(room);
+        if (pt.crowd) story.flags.crowdAttempts = (story.flags.crowdAttempts || 0) + 1;
+        if (pt.npcId) recordSocial(room, pt.npcId,
+          pt.crowd ? 'anúncio público na taverna' : pt.skill, ok, aiOutcome.attitudeDelta);
+        let extra = '';
+        if (aiOutcome.revealInfo && ok) {
+          story.flags.heardRumor = true; story.flags.knowsDungeon = true;
+          const discovery = grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
+            'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
+          if (discovery) extra += ` ${discoveryText(discovery)}`;
+        }
+        if (aiOutcome.moveStage >= 0) setStage(room, aiOutcome.moveStage);
+        if (aiOutcome.memory) remember(room, aiOutcome.memory);
+        remember(room, `${actor.name} ${ok ? 'conseguiu' : 'falhou'} num teste de ${pt.skill} (${total} contra CD ${pt.dc}).`);
+        if (aiOutcome.xp > 0) extra += ` ${awardXp(room, aiOutcome.xp, 'descoberta importante')}`;
+        advanceTurn(room);
+        text = `${head}${aiOutcome.narration}${extra}`;
+      } else {
+        const scripted = resolveTest(room, actor, pt, roll, total, ok);
+        advanceTurn(room);
+        text = scripted;
+      }
       await narrate(room, text, 'outcome', turnQuestion(room));
       broadcastState(room);
       break;
@@ -1826,7 +2111,7 @@ const server = http.createServer(async (req, res) => {
   const json = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
-    groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: GROQ_KEY ? 'groq' : 'scripted' });
+    groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus() });
   // Teste da voz do servidor: só o anfitrião da sala (token), para ninguém gastar a cota de fora.
   if (url.pathname === '/api/voice/test' && req.method === 'POST') {
     let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 4096) break; }
