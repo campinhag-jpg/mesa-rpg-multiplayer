@@ -6,6 +6,7 @@
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/daichi.jpg" type="image/jpeg">
 <link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
+<link rel="preload" href="/mapa-verkalis.jpg" as="image" type="image/jpeg">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -65,6 +66,7 @@
 <main id="tableScreen" hidden>
   <nav class="tabs" id="tabs">
     <button data-tab="campanha" class="tab active">📖 Campanha</button>
+    <button data-tab="mapa" class="tab">🗺️ Mapa</button>
     <button data-tab="personagens" class="tab">👥 Personagens</button>
     <button data-tab="combate" class="tab">⚔️ Combate</button>
     <button data-tab="dados" class="tab">🎲 Dados</button>
@@ -81,7 +83,7 @@
     <header class="hero">
       <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
       <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
-      <p id="sceneIntro">Aventura clássica de D&D: começa na taverna, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
+      <p id="sceneIntro">Aventura clássica de D&D no mundo de Verkalis: começa na Taverna do Javali Dourado, em Pedra Alta, reino de Mirendel, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
       <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
       <div class="row wrap">
         <button id="readyBtn" class="btn gold">✅ Estou pronto</button>
@@ -105,8 +107,8 @@
       </figure>
       <p class="muted small">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
       <div id="sceneSuggestions" class="row wrap"></div>
-      <h4>🗺️ Mapa da região</h4>
-      <div id="sceneMap" class="scene-map"></div>
+      <div id="sceneLocalMap"></div>
+      <p class="muted small">🌍 Vocês estão em <strong>Pedra Alta, reino de Mirendel</strong> — veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.</p>
     </div>
     <h2 class="serif section-title">A MESA <span class="muted small">O Mestre narra, vocês escrevem a ação, a mesa rola os dados com os bônus da ficha.</span></h2>
     <div id="lobbyBox" class="card"></div>
@@ -133,6 +135,22 @@
       <div id="dmAnswerBox" class="dm-answer"></div>
     </div>
     <div class="card"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
+  </section>
+
+  <section data-panel="mapa" hidden>
+    <div class="card world-map-card">
+      <h3>🗺️ Mundo de Verkalis</h3>
+      <p class="muted">A aventura começa em <strong>Pedra Alta</strong>, nas colinas verdes do sul de <strong>Mirendel</strong>. Toque no mapa para ampliar.</p>
+      <figure class="world-map-figure" id="worldMapFigure">
+        <img id="worldMap" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
+        <span id="worldMarker" class="world-marker" title="Vocês estão aqui">📍<em>Vocês estão aqui</em></span>
+        <figcaption id="worldMapCaption">Pedra Alta · reino de Mirendel · mundo de Verkalis</figcaption>
+      </figure>
+      <div id="worldRegions" class="world-regions"></div>
+      <h4>📍 Locais da aventura</h4>
+      <div id="sceneMap" class="scene-map"></div>
+      <div id="tavernMapBox"></div>
+    </div>
   </section>
 
   <section data-panel="personagens" hidden><div id="charCards" class="cards"></div></section>

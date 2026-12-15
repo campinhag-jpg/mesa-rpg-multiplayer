@@ -247,6 +247,9 @@ document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#tabs .tab').forEach((x) => x.classList.toggle('active', x === b));
   document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
 });
+// Zoom do mapa-múndi: tocar amplia (rolável), tocar de novo volta.
+const worldFigure = $('#worldMapFigure');
+if (worldFigure) worldFigure.onclick = () => worldFigure.classList.toggle('zoomed');
 $('#diceButtons').innerHTML = [4,5,6,7,8,9,10,12,20,100].map((s) => `<button class="btn gold" data-die="${s}">d${s}</button>`).join('');
 document.querySelectorAll('[data-die]').forEach((b) => b.onclick = () => send({ type:'free_roll', sides: +b.dataset.die }));
 
@@ -314,10 +317,32 @@ function render() {
       $('#actionText').value = b.dataset.suggestion; $('#actionText').focus();
     });
   }
-  if ($('#sceneMap') && state.scene?.map) {
-    const locs = state.scene.map.locations || [];
-    $('#sceneMap').innerHTML = `<img src="${esc(state.scene.map.image)}" alt="Mapa da região: taverna, vila, floresta e dungeon" class="map-img">
-      <div class="map-legend">${locs.map((l) => `<span class="map-pin ${l.current ? 'current' : ''} ${l.discovered ? '' : 'undiscovered'}">${l.current ? '📍' : l.discovered ? '✓' : '?'} ${esc(l.discovered || l.current ? l.name : 'Local não descoberto')}</span>`).join('')}</div>`;
+  // Mapa-múndi de Verkalis: marcador "vocês estão aqui", reinos com legenda
+  // e planta interna da taverna quando o grupo está nela.
+  if (state.scene?.map) {
+    const map = state.scene.map, locs = map.locations || [];
+    const worldImg = $('#worldMap');
+    if (worldImg && map.image && !worldImg.src.endsWith(map.image)) worldImg.src = map.image;
+    const marker = $('#worldMarker');
+    if (marker && map.marker) {
+      marker.style.left = map.marker.x + '%'; marker.style.top = map.marker.y + '%';
+      marker.title = map.marker.label || 'Vocês estão aqui';
+    }
+    if ($('#worldMapCaption')) $('#worldMapCaption').textContent =
+      `${map.marker?.label || 'Pedra Alta'} · mundo de ${map.world || 'Verkalis'}`;
+    if ($('#worldRegions')) $('#worldRegions').innerHTML = (map.regions || []).map((r) =>
+      `<details class="region-card ${r.current ? 'current' : ''}" ${r.current ? 'open' : ''}>
+        <summary>${r.current ? '📍' : '🗺️'} <strong>${esc(r.name)}</strong>${r.current ? ' — vocês estão aqui' : ''}</summary>
+        <p>${esc(r.desc)}</p></details>`).join('');
+    if ($('#sceneMap')) $('#sceneMap').innerHTML =
+      `<div class="map-legend">${locs.map((l) => `<span class="map-pin ${l.current ? 'current' : ''} ${l.discovered ? '' : 'undiscovered'}">${l.current ? '📍' : l.discovered ? '✓' : '?'} ${esc(l.discovered || l.current ? l.name : 'Local não descoberto')}</span>`).join('')}</div>`;
+    const localHtml = map.localMap
+      ? `<h4>🍺 ${esc(map.localMap.title)}</h4>
+         <figure class="local-map-figure"><img src="${esc(map.localMap.image)}" alt="${esc(map.localMap.title)}: vista de cima com grade" class="local-map-img">
+         <figcaption>${esc(map.localMap.caption)}</figcaption></figure>`
+      : '';
+    if ($('#sceneLocalMap')) $('#sceneLocalMap').innerHTML = localHtml;
+    if ($('#tavernMapBox')) $('#tavernMapBox').innerHTML = localHtml;
   }
   $('#sceneTitle').textContent = state.scene?.title || 'Mesa de RPG';
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) =>

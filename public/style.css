@@ -89,3 +89,23 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .map-pin{border:1px solid #33486e;border-radius:999px;padding:.3rem .7rem;background:#0d1626;font-size:.88rem}
 .map-pin.current{border-color:var(--gold);color:var(--gold2);font-weight:800}
 .map-pin.undiscovered{opacity:.55}
+
+/* Mundo de Verkalis: mapa-múndi, marcador, reinos e planta da taverna */
+.scene-figure{border:2px solid var(--gold);box-shadow:0 0 0 4px rgba(217,169,44,.15),0 14px 40px rgba(0,0,0,.4)}
+.world-map-card h4{margin:1.1rem 0 .4rem;color:var(--gold2)}
+.world-map-figure{position:relative;margin:0;border:3px solid var(--gold);border-radius:18px;overflow:hidden;background:#0d1626;box-shadow:0 0 0 5px rgba(217,169,44,.14),0 18px 50px rgba(0,0,0,.45);cursor:zoom-in}
+.world-map-figure img{width:100%;display:block}
+.world-map-figure.zoomed{cursor:zoom-out;overflow:auto;max-height:85vh}
+.world-map-figure.zoomed img{width:220%;max-width:none}
+.world-map-figure figcaption{padding:.8rem 1rem;background:rgba(10,18,34,.92);color:var(--gold2);font-weight:700}
+.world-marker{position:absolute;transform:translate(-50%,-100%);font-size:1.7rem;filter:drop-shadow(0 2px 6px rgba(0,0,0,.8));animation:markerPulse 1.6s ease-in-out infinite;pointer-events:none;z-index:2}
+.world-marker em{display:block;font-style:normal;font-size:.72rem;font-weight:900;color:#1a1405;background:var(--gold2);border-radius:999px;padding:.12rem .5rem;white-space:nowrap;transform:translateX(-18%)}
+@keyframes markerPulse{0%,100%{transform:translate(-50%,-100%) scale(1)}50%{transform:translate(-50%,-112%) scale(1.12)}}
+.world-regions{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.6rem;margin-top:1rem}
+.region-card{border:1px solid #33486e;border-radius:12px;padding:.6rem .85rem;background:rgba(10,18,34,.55)}
+.region-card.current{border-color:var(--gold);background:rgba(29,42,24,.65)}
+.region-card summary{cursor:pointer;color:var(--gold2)}
+.region-card p{margin:.5rem 0 .2rem;color:#d7e0ee;font-size:.92rem;line-height:1.45}
+.local-map-figure{margin:.4rem 0 0;border:2px solid var(--gold);border-radius:16px;overflow:hidden;background:#0d1626;box-shadow:0 0 0 4px rgba(217,169,44,.12)}
+.local-map-img{width:100%;max-height:560px;object-fit:contain;display:block;background:#12263c}
+.local-map-figure figcaption{padding:.75rem 1rem;background:rgba(10,18,34,.9);color:#d7e0ee;font-size:.92rem}
