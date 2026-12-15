@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mesa de RPG — Multiplayer</title>
-<link rel="icon" href="/daichi.svg" type="image/svg+xml">
-<link rel="preload" href="/hero-floresta.svg" as="image" type="image/svg+xml">
+<link rel="icon" href="/daichi.jpg" type="image/jpeg">
+<link rel="preload" href="/hero-floresta.jpg" as="image" type="image/jpeg">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -24,6 +24,15 @@
     <fieldset>
       <legend>Seu personagem</legend>
       <div id="charChoices" class="char-choices"></div>
+      <div class="photo-picker">
+        <img id="loginPhotoPreview" class="photo-preview" src="/daichi.jpg" alt="Prévia da foto do seu personagem">
+        <div>
+          <button id="loginPhotoBtn" class="btn gold" type="button">📷 Colocar minha foto</button>
+          <button id="loginPhotoRemove" class="btn dark" type="button" hidden>Usar retrato padrão</button>
+          <p class="muted small" id="loginPhotoStatus">Opcional: sua foto substitui o retrato do personagem e aparece para todos na sala.</p>
+        </div>
+        <input id="loginPhoto" type="file" accept="image/*" hidden>
+      </div>
       <label class="check"><input type="checkbox" id="newCharToggle"> Adicionar personagem novo com ficha</label>
       <div id="newCharForm" hidden>
         <div class="grid2">
@@ -41,7 +50,7 @@
         </div>
         <div class="grid3" id="ncAttrs"></div>
         <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar até o nível 10?"></label>
-        <label>Foto do personagem (opcional) <input id="ncPhoto" type="file" accept="image/*"></label>
+        <p class="muted small">Foto do personagem: use o botão “Colocar minha foto” acima.</p>
         <label>Importar ficha por texto (opcional — cole e toque em preencher)
           <textarea id="ncImport" rows="3" placeholder="Ex.: Nome: Luna Classe: Maga PV: 8 CA: 12"></textarea></label>
         <button id="ncImportBtn" class="btn dark" type="button">Preencher a partir do texto</button>
@@ -126,6 +135,7 @@
   <section data-panel="levelup" hidden><div id="levelCards" class="cards"></div></section>
 </main>
 
+<input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
 <script src="/app.js"></script>

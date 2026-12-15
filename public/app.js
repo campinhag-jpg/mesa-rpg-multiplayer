@@ -4,8 +4,13 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':
 let ws = null, me = null, state = null, mode = 'create', selectedChar = 'daichi', myPhoto = '';
 let audioEl = null, speaking = false, currentNarrationId = null;
 
-// Artes padrão LOCAIS (public/*.svg): nenhuma imagem essencial depende de site externo.
+// Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
 const DEFAULT_ART = {
+  daichi: '/daichi.jpg',
+  destruidor: '/destruidor.jpg',
+  vayl: '/vayl.jpg',
+};
+const FALLBACK_ART = {
   daichi: '/daichi.svg',
   destruidor: '/destruidor.svg',
   vayl: '/vayl.svg',
@@ -17,13 +22,63 @@ const SEED = [
   { id:'destruidor', name:'O Destruidor de Éons', cls:'Druida', hp:10, ac:10 },
   { id:'vayl', name:'Vayl, o levantador de mortos', cls:'Bruxo', hp:10, ac:12 },
 ];
-$('#charChoices').innerHTML = SEED.map((c) =>
-  `<button type="button" class="char-choice ${c.id===selectedChar?'selected':''}" data-char="${c.id}">
-     <img class="char-thumb" src="${DEFAULT_ART[c.id]}" alt="Retrato de ${esc(c.name)}">
-     <span><strong>${esc(c.name)}</strong> · ${esc(c.cls)} nível 1 · ${c.hp} PV · CA ${c.ac}</span></button>`).join('');
-document.querySelectorAll('[data-char]').forEach((b) => b.onclick = () => {
-  selectedChar = b.dataset.char;
-  document.querySelectorAll('[data-char]').forEach((x) => x.classList.toggle('selected', x === b));
+function renderCharChoices() {
+  $('#charChoices').innerHTML = SEED.map((c) =>
+    `<button type="button" class="char-choice ${c.id===selectedChar?'selected':''}" data-char="${c.id}">
+       <img class="char-thumb" src="${c.id===selectedChar && myPhoto ? myPhoto : DEFAULT_ART[c.id]}"
+         onerror="this.onerror=null;this.src='${FALLBACK_ART[c.id]}'" alt="Retrato de ${esc(c.name)}">
+       <span><strong>${esc(c.name)}</strong> · ${esc(c.cls)} nível 1 · ${c.hp} PV · CA ${c.ac}</span></button>`).join('');
+  document.querySelectorAll('[data-char]').forEach((b) => b.onclick = () => {
+    selectedChar = b.dataset.char;
+    renderCharChoices();
+    if (!myPhoto) $('#loginPhotoPreview').src = DEFAULT_ART[selectedChar];
+  });
+}
+renderCharChoices();
+// Foto própria: reduz no aparelho (quadrado, até 512px) para caber na sala e
+// aparecer rápido para todos; prévia imediata no login e na ficha.
+async function compressPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url;
+    });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    const size = Math.min(512, side);
+    const canvas = document.createElement('canvas'); canvas.width = size; canvas.height = size;
+    canvas.getContext('2d').drawImage(img,
+      (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function pickPhoto(file, onDone) {
+  if (!file) return;
+  if (!file.type.startsWith('image/')) { toast('Escolha um arquivo de imagem para a foto.'); return; }
+  try { onDone(await compressPhoto(file)); }
+  catch { toast('Não consegui ler essa foto. Tente outra imagem.'); }
+}
+$('#loginPhotoBtn').onclick = () => $('#loginPhoto').click();
+$('#loginPhoto').onchange = (e) => pickPhoto(e.target.files[0], (photo) => {
+  myPhoto = photo;
+  $('#loginPhotoPreview').src = photo;
+  $('#loginPhotoRemove').hidden = false;
+  $('#loginPhotoStatus').textContent = 'Foto pronta! Ela entra com você e aparece para todos na sala.';
+  renderCharChoices();
+});
+$('#loginPhotoRemove').onclick = () => {
+  myPhoto = '';
+  $('#loginPhoto').value = '';
+  $('#loginPhotoPreview').src = DEFAULT_ART[selectedChar];
+  $('#loginPhotoRemove').hidden = true;
+  $('#loginPhotoStatus').textContent = 'Opcional: sua foto substitui o retrato do personagem e aparece para todos na sala.';
+  renderCharChoices();
+};
+$('#myPhotoInput').onchange = (e) => pickPhoto(e.target.files[0], (photo) => {
+  const myChar = state?.characters[state.players[me.playerId]?.charId];
+  if (myChar) { myChar.photo = photo; render(); } // prévia imediata
+  send({ type:'set_photo', photo });
+  toast('Foto colocada! Ela já aparece para todos na sala.');
+  e.target.value = '';
 });
 $('#ncAttrs').innerHTML = ['FOR','DES','CON','INT','SAB','CAR'].map((k) =>
   `<label>${k} <input id="ncAttr${k}" type="number" min="3" max="20" value="10"></label>`).join('');
@@ -33,7 +88,6 @@ function setMode(m) { mode = m; $('#modeCreate').classList.toggle('active', m===
 const params = new URLSearchParams(location.search);
 if (params.get('sala')) { setMode('join'); $('#roomCode').value = params.get('sala').toUpperCase(); }
 $('#newCharToggle').onchange = (e) => { $('#newCharForm').hidden = !e.target.checked; };
-$('#ncPhoto').onchange = (e) => { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => myPhoto = r.result; r.readAsDataURL(f); };
 $('#ncImportBtn').onclick = () => {
   const t = $('#ncImport').value;
   const grab = (re) => (t.match(re) || [])[1];
@@ -55,7 +109,7 @@ $('#enterBtn').onclick = () => {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => {
-    const base = { playerName };
+    const base = { playerName, photo: myPhoto || undefined };
     if ($('#newCharToggle').checked) {
       base.newCharacter = { name: $('#ncName').value, cls: $('#ncCls').value, level: +$('#ncLevel').value,
         hp: +$('#ncHp').value, ac: +$('#ncAc').value, init: +$('#ncInit').value,
@@ -187,8 +241,15 @@ function animateDice(dice) {
 // ---------- Render ----------
 // Foto própria enviada pelo jogador vence; sem foto, retrato local padrão do personagem
 // (funciona também em salas antigas salvas com photo vazio).
-function charArt(c) { return c.photo || DEFAULT_ART[c.id] || GENERIC_ART; }
-function avatar(c, cls = '') { return `<img class="${cls}" src="${charArt(c)}" alt="Retrato de ${esc(c.name)}">`; }
+function charArt(c) {
+  if (c.photo?.startsWith('data:image/')) return c.photo; // foto própria vence
+  if (DEFAULT_ART[c.id]) return DEFAULT_ART[c.id]; // realista; ignora SVG salvo em sala antiga
+  return c.photo || GENERIC_ART;
+}
+function avatar(c, cls = '') {
+  const fallback = FALLBACK_ART[c.id] || GENERIC_ART;
+  return `<img class="${cls}" src="${charArt(c)}" onerror="this.onerror=null;this.src='${fallback}'" alt="Retrato de ${esc(c.name)}">`;
+}
 function currentCharId() {
   if (!state) return null;
   return state.combat ? state.combat.order[state.combat.idx]?.charId : state.turnOrder[state.turnIdx];
@@ -246,7 +307,18 @@ function render() {
     <p>${esc(c.cls)} · nível ${c.level} · ${c.hp}/${c.maxHp} PV · CA ${c.ac}</p>
     <p class="muted">${Object.entries(c.attrs).map(([k,v]) => `${k} ${v}`).join(' · ')}</p>
     <p>Ataque: ${esc(c.attack.name)} +${c.attack.bonus}, dano d${c.attack.dice}${c.attack.dmgBonus ? '+'+c.attack.dmgBonus : ''}</p>
-    <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || 'livre')}</p></div>`).join('');
+    <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || 'livre')}</p>
+    ${c.ownerId === me.playerId ? `<div class="photo-actions">
+      <button class="btn gold" data-my-photo="1" type="button">📷 ${c.photo?.startsWith('data:image/') ? 'Trocar minha foto' : 'Colocar minha foto'}</button>
+      ${c.photo?.startsWith('data:image/') ? '<button class="btn dark" data-remove-photo="1" type="button">Usar retrato padrão</button>' : ''}
+    </div>` : ''}</div>`).join('');
+  document.querySelectorAll('[data-my-photo]').forEach((b) => b.onclick = () => $('#myPhotoInput').click());
+  document.querySelectorAll('[data-remove-photo]').forEach((b) => b.onclick = () => {
+    const myChar = state.characters[state.players[me.playerId]?.charId];
+    if (myChar) { myChar.photo = DEFAULT_ART[myChar.id] || ''; render(); }
+    send({ type:'set_photo', photo: '' });
+    toast('Retrato padrão restaurado.');
+  });
 
   renderCombat(myPlayer);
   $('#levelCards').innerHTML = Object.values(state.characters).filter((c) => c.ownerId).map((c) => `

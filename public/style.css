@@ -3,7 +3,7 @@
 .serif{font-family:Georgia,"Times New Roman",serif}.gold-text{color:var(--gold2)}.muted{color:var(--muted)}.small{font-size:.85rem}.error{color:var(--danger);min-height:1.2em}
 button{font:inherit;cursor:pointer}input,textarea,select{width:100%;padding:.65rem;border-radius:10px;border:1px solid #2b3c5c;background:#0d1626;color:var(--text);margin-top:.3rem}
 label{display:block;margin:.6rem 0}fieldset{border:1px solid #2b3c5c;border-radius:14px;margin:1rem 0}
-.login-wrap{min-height:100vh;display:grid;place-items:center;padding:1rem;background:linear-gradient(180deg,rgba(5,10,20,.55),rgba(5,10,20,.88)),url('/hero-floresta.svg') center/cover no-repeat,var(--bg)}
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:1rem;background:linear-gradient(180deg,rgba(5,10,20,.55),rgba(5,10,20,.88)),url('/hero-floresta.jpg') center/cover no-repeat,url('/hero-floresta.svg') center/cover no-repeat,var(--bg)}
 .login-card{max-width:640px;width:100%;background:rgba(16,26,46,.94);border:1px solid #2b3c5c;border-radius:20px;padding:1.5rem;box-shadow:0 24px 70px rgba(0,0,0,.45)}
 .login-card h1{font-size:2.6rem;margin:.2rem 0}
 .seal{color:var(--gold2);letter-spacing:.14em;font-size:.78rem;font-weight:700}
@@ -26,7 +26,7 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 .roomline{color:var(--muted)}
 .hero{border-radius:22px;padding:2rem 1.4rem;border:1px solid #2b3c5c;background:
  linear-gradient(180deg,rgba(6,12,24,.18),rgba(6,12,24,.82) 72%,rgba(6,12,24,.94)),
- url('/hero-floresta.svg') center 38%/cover no-repeat,
+ url('/hero-floresta.jpg') center 38%/cover no-repeat,url('/hero-floresta.svg') center 38%/cover no-repeat,
  linear-gradient(160deg,#274b63,#12263c 55%,#0a1a2c);
  box-shadow:0 18px 55px rgba(0,0,0,.35)}
 .hero h1{font-size:clamp(2rem,6vw,4.2rem);margin:.3rem 0;text-transform:uppercase;line-height:1.05}
@@ -50,3 +50,8 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 @keyframes tumble{0%{transform:rotate(0) scale(.6)}40%{transform:rotate(200deg) scale(1.15)}100%{transform:rotate(360deg) scale(1)}}
 #toast{position:fixed;left:50%;bottom:1.2rem;transform:translateX(-50%);background:#1d2a18;border:1px solid var(--gold);padding:.8rem 1.1rem;border-radius:14px;z-index:60;max-width:92vw}
 @media(max-width:640px){.tabs{flex-wrap:wrap}.tab{flex:1 1 30%}.grid2{grid-template-columns:1fr}}
+
+.photo-picker{display:flex;gap:1rem;align-items:center;margin:.8rem 0;padding:.8rem;border:1px solid #2b3c5c;border-radius:14px;background:rgba(10,18,34,.55)}
+.photo-preview{width:76px;height:76px;border-radius:50%;object-fit:cover;border:2px solid var(--gold);background:#31456b;flex:0 0 auto}
+.photo-picker .btn{margin:.15rem .25rem .15rem 0}
+.char-card .photo-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
