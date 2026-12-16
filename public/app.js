@@ -343,6 +343,7 @@ $('#interruptBtn').onclick = () => {
 };
 $('#cancelCorrectionBtn').onclick = () => { $('#correctBox').hidden = true; };
 $('#sendCorrectionBtn').onclick = () => {
+  voiceCorrect?.stop();
   const t = $('#correctText').value.trim();
   if (!t) { toast('Escreva a correção para o Mestre.'); return; }
   send({ type:'correct_dm', text: t });
@@ -350,8 +351,88 @@ $('#sendCorrectionBtn').onclick = () => {
   $('#correctBox').hidden = true;
   toast('✋ Correção enviada: o Mestre vai reconhecer, refazer e aprender.');
 };
-$('#askBtn').onclick = () => { const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
-$('#sendActionBtn').onclick = () => { send({ type:'action', text: $('#actionText').value }); $('#actionText').value = ''; };
+
+// ---------- Entrada por voz (microfone) ----------
+// Reconhecimento de voz DO NAVEGADOR em pt-BR: a fala vira texto na caixa,
+// o jogador revisa e envia. Nenhum áudio é gravado nem enviado ao servidor
+// — só o texto final entra no jogo, igual a digitar.
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+let activeRecognition = null;
+function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, sendBtnId = null } = {}) {
+  const btn = document.getElementById(btnId);
+  const box = document.getElementById(textId);
+  const status = document.getElementById(statusId);
+  if (!btn || !box) return;
+  const setStatus = (t) => { if (status) status.textContent = t; };
+  if (!SpeechRecognitionCtor) {
+    btn.disabled = true;
+    btn.title = 'Microfone não suportado neste navegador';
+    setStatus('🎤 Este navegador não suporta falar com o Mestre por voz — sem problema: digite na caixa acima. (No Chrome/Edge costuma funcionar.)');
+    return;
+  }
+  let recognition = null;
+  let listening = false;
+  let baseText = '';
+  const stop = () => { try { recognition?.stop(); } catch {} };
+  btn.onclick = () => {
+    if (listening) { stop(); return; }
+    if (activeRecognition && activeRecognition !== recognition) { try { activeRecognition.stop(); } catch {} }
+    recognition = new SpeechRecognitionCtor();
+    recognition.lang = 'pt-BR';
+    recognition.interimResults = true; // transcrição ao vivo, palavra por palavra
+    recognition.continuous = true;
+    baseText = box.value.trim() ? box.value.trim() + ' ' : '';
+    let finalText = '';
+    recognition.onstart = () => {
+      listening = true; activeRecognition = recognition;
+      btn.classList.add('recording'); btn.textContent = '⏹️ Parar';
+      setStatus('🎤 Ouvindo… fale agora. O texto aparece na caixa; toque em Parar e revise antes de enviar.');
+      if (typeof stopVoice === 'function') stopVoice(); // não captar a narração do Mestre
+    };
+    recognition.onresult = (ev) => {
+      let interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const transcript = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) finalText += transcript.trim() + ' ';
+        else interim += transcript;
+      }
+      box.value = (baseText + finalText + interim).replace(/\s+/g, ' ').trimStart();
+      box.focus();
+    };
+    recognition.onerror = (ev) => {
+      const messages = {
+        'not-allowed': '🎤 Permissão do microfone negada. Libere o microfone nas configurações do navegador (cadeado ao lado do endereço) ou digite na caixa.',
+        'service-not-allowed': '🎤 O navegador bloqueou o reconhecimento de voz aqui. Libere o microfone ou digite na caixa.',
+        'audio-capture': '🎤 Nenhum microfone encontrado neste aparelho. Conecte um microfone ou digite na caixa.',
+        'no-speech': '🎤 Não ouvi nada. Toque em Falar e tente de novo, ou digite na caixa.',
+        'network': '🎤 O reconhecimento de voz precisa de internet e falhou agora. Tente de novo ou digite na caixa.',
+      };
+      if (messages[ev.error]) { setStatus(messages[ev.error]); toast(messages[ev.error]); }
+    };
+    recognition.onend = () => {
+      const wasListening = listening;
+      listening = false;
+      if (activeRecognition === recognition) activeRecognition = null;
+      btn.classList.remove('recording'); btn.textContent = '🎤 Falar';
+      if (wasListening) setStatus(box.value.trim()
+        ? '🎤 Pronto! Revise o texto na caixa e toque em enviar.'
+        : '🎤 Nada foi transcrito. Toque em Falar para tentar de novo, ou digite.');
+      const autoSend = autoSendCheckboxId && document.getElementById(autoSendCheckboxId)?.checked;
+      if (wasListening && autoSend && box.value.trim() && sendBtnId)
+        document.getElementById(sendBtnId)?.click();
+    };
+    try { recognition.start(); }
+    catch { setStatus('🎤 Não consegui ligar o microfone agora. Tente de novo ou digite na caixa.'); }
+  };
+  return { stop: () => { if (listening) stop(); } };
+}
+const voiceAction = setupVoiceInput('micActionBtn', 'actionText', 'micActionStatus',
+  { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendActionBtn' });
+const voiceAsk = setupVoiceInput('micAskBtn', 'askText', 'micAskStatus');
+const voiceCorrect = setupVoiceInput('micCorrectBtn', 'correctText', 'micCorrectStatus');
+
+$('#askBtn').onclick = () => { voiceAsk?.stop(); const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
+$('#sendActionBtn').onclick = () => { voiceAction?.stop(); const t = $('#actionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação primeiro.'); return; } send({ type:'action', text: t }); $('#actionText').value = ''; };
 $('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? Vocês também podem tentar conversar, intimidar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
 $('#copyInvite').onclick = async () => {
   const link = `${location.origin}${location.pathname}?sala=${me.code}`;

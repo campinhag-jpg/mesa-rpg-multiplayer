@@ -164,9 +164,11 @@
         <label>O que o Mestre entendeu errado? Como é o certo?
           <textarea id="correctText" rows="2" placeholder="Ex.: Não foi isso — eu intimidei o grupo da taverna, não agarrei a Marta."></textarea></label>
         <div class="row wrap">
+          <button id="micCorrectBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
           <button id="sendCorrectionBtn" class="btn gold" type="button">Enviar correção (o Mestre aprende)</button>
           <button id="cancelCorrectionBtn" class="btn dark" type="button">Cancelar</button>
         </div>
+        <p id="micCorrectStatus" class="muted small voice-status" aria-live="polite"></p>
         <p class="muted small">A narração já parou. O Mestre reconhece, refaz a cena corrigida e guarda a correção na memória da campanha para não repetir o erro.</p>
       </div>
     </div>
@@ -174,16 +176,23 @@
       <h3>✍️ Sua ação (liberdade total)</h3>
       <textarea id="actionText" rows="3" placeholder="Escreva o que SEU personagem faz — qualquer coisa: conversar, intimidar, lutar, chutar um goblin... O Mestre reage e pede o teste certo."></textarea>
       <div class="row wrap">
+        <button id="micActionBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
         <button id="sendActionBtn" class="btn gold">Enviar ação</button>
         <button id="startCombatBtn" class="btn dark">⚔️ Entrar em combate</button>
       </div>
-      <p class="muted small">Sugestões do Mestre são só sugestões — quem decide é você.</p>
+      <p id="micActionStatus" class="muted small voice-status" aria-live="polite"></p>
+      <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
+      <p class="muted small">🎤 Fale e o texto aparece na caixa para você revisar antes de enviar — o áudio não é gravado nem enviado, só o texto entra no jogo. Sugestões do Mestre são só sugestões — quem decide é você.</p>
     </div>
     <div class="card">
       <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
       <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
       <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
-      <div class="row wrap"><button id="askBtn" class="btn gold">Perguntar ao Mestre</button></div>
+      <div class="row wrap">
+        <button id="micAskBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
+        <button id="askBtn" class="btn gold">Perguntar ao Mestre</button>
+      </div>
+      <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
       <div id="dmAnswerBox" class="dm-answer"></div>
     </div>
     <div class="card"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
