@@ -34,8 +34,11 @@ const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || 'meta-llama/llama-4-s
 const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
 // Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o próximo
 // provedor (ou o roteirizado) assume na hora. (Testes encurtam via ambiente.)
-const GROQ_TIMEOUT_MS = Math.max(200, Number(process.env.GROQ_TIMEOUT_MS || 8000));
-const GEMINI_TIMEOUT_MS = Math.max(200, Number(process.env.GEMINI_TIMEOUT_MS || Math.max(GROQ_TIMEOUT_MS, 15000)));
+const GROQ_TIMEOUT_MS = Math.max(200, Number(process.env.GROQ_TIMEOUT_MS || 6000));
+const GEMINI_TIMEOUT_MS = Math.max(200, Number(process.env.GEMINI_TIMEOUT_MS || 10000));
+// Teto TOTAL da cadeia Gemini->Groq numa resposta: passou disso, o
+// roteirizado assume na hora. O jogador nunca fica esperando a IA.
+const AI_TOTAL_TIMEOUT_MS = Math.max(500, Number(process.env.AI_TOTAL_TIMEOUT_MS || 15000));
 const AI_PROVIDERS = [
   { id: 'gemini', label: 'Gemini', key: GEMINI_KEY, model: GEMINI_MODEL, base: GEMINI_BASE,
     timeoutMs: GEMINI_TIMEOUT_MS, reasoning: false, cooldownUntil: 0, lastError: null },
@@ -44,8 +47,9 @@ const AI_PROVIDERS = [
 ];
 const aiProviders = () => AI_PROVIDERS.filter((p) => p.key);
 const aiProviderById = (id) => AI_PROVIDERS.find((p) => p.id === id);
-// Status visível da autonomia: o anfitrião vê QUAL IA está ativa (Gemini,
-// Groq reserva ou roteirizado) e por quê. Nada de fallback em silêncio.
+// Status discreto da autonomia: só o anfitrião vê em Configurações QUAL IA
+// está ativa e por quê. Para o jogador, fallback é silencioso: a narração
+// continua sem aviso de erro no registro.
 const aiStatus = (() => {
   const first = aiProviders()[0];
   return { source: first ? first.id : 'scripted',
@@ -3765,7 +3769,7 @@ async function azureSynthesize(text) {
       method: 'POST',
       headers: { 'Ocp-Apim-Subscription-Key': AZURE_KEY, 'content-type': 'application/ssml+xml',
         'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'mesa-rpg-multiplayer' },
-      body: ssml, signal: AbortSignal.timeout(15000),
+      body: ssml, signal: AbortSignal.timeout(8000), // voz nunca segura a mesa: falhou/demorou, voz do aparelho assume
     });
   } catch (e) { throw new Error(`Azure Speech não respondeu na região ${AZURE_REGION} (${e.name === 'TimeoutError' ? 'tempo esgotado' : 'falha de rede'}). Confira AZURE_SPEECH_REGION.`); }
   if (!res.ok) {
@@ -3938,19 +3942,14 @@ function chatHistoryMessages(room, { excludeText = '', limit = 10 } = {}) {
     turns.pop();
   return turns.slice(-limit);
 }
-// Fallback nunca em silêncio: se o roteirizado assumir uma resposta, a mesa
-// vê o aviso no registro (uma vez por motivo, sem spam) e o cartão do
-// anfitrião mostra a fonte/motivo.
+// Fallback SILENCIOSO para o jogador: se o roteirizado assumir uma
+// resposta, nenhum aviso de erro entra no registro nem na narração — a
+// história continua. O motivo fica só no status discreto do anfitrião
+// (Configurações) e no log do servidor.
 let lastAiSuccessAt = 0;
 function noteScriptedFallback(room) {
   if (aiStatus.source !== 'scripted') return;
-  // Um aviso por QUEDA: enquanto a IA não voltar a responder, não repete
-  // no registro (o motivo muda a cada tentativa — "volta em 5s" etc. — e
-  // era isso que enchia o log). O cartão do anfitrião mostra o motivo vivo.
-  if (room.lastFallbackNote && room.lastFallbackNote.at > lastAiSuccessAt
-      && Date.now() - room.lastFallbackNote.at < 10 * 60 * 1000) return;
   room.lastFallbackNote = { reason: aiStatus.reason || 'IA indisponível', at: Date.now() };
-  log(room, '⚠️ A IA deu uma pausa e o Mestre roteirizado assumiu por enquanto — assim que ela voltar, retoma a conversa.');
 }
 function groqContext(room, { actor, action, dice, engine } = {}) {
   const story = ensureStory(room), stage = stageOf(room);
@@ -4079,9 +4078,17 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
     return { ok: false, reason };
   }
   const failures = [];
+  const deadline = Date.now() + AI_TOTAL_TIMEOUT_MS;
   for (const provider of configured) {
     if (exclude.includes(provider.id)) continue;
-    const result = await providerChat(provider, messages, { temperature, maxTokens });
+    const remaining = deadline - Date.now();
+    if (remaining <= 250) { failures.push('tempo total da IA esgotado'); break; }
+    // Corrida contra o relógio: mesmo se o provedor pendurar além do seu
+    // timeout, a cadeia segue para o próximo/roteirizado sem travar.
+    const result = await Promise.race([
+      providerChat(provider, messages, { temperature, maxTokens }),
+      sleep(remaining).then(() => ({ ok: false, provider: provider.id, reason: `${provider.label} demorou demais` })),
+    ]);
     if (result.ok) {
       lastAiSuccessAt = Date.now();
       const reserve = configured.find((p) => p.id !== provider.id);
