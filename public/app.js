@@ -449,9 +449,13 @@ const voiceAction = setupVoiceInput('micActionBtn', 'actionText', 'micActionStat
   { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendActionBtn' });
 const voiceAsk = setupVoiceInput('micAskBtn', 'askText', 'micAskStatus');
 const voiceCorrect = setupVoiceInput('micCorrectBtn', 'correctText', 'micCorrectStatus');
+const voiceCombat = setupVoiceInput('micCombatBtn', 'combatActionText', 'micCombatStatus',
+  { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendCombatActionBtn' });
 
 $('#askBtn').onclick = () => { voiceAsk?.stop(); const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
 $('#sendActionBtn').onclick = () => { voiceAction?.stop(); const t = $('#actionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação primeiro.'); return; } send({ type:'action', text: t }); $('#actionText').value = ''; };
+const sendCombatBtn = document.getElementById('sendCombatActionBtn');
+if (sendCombatBtn) sendCombatBtn.onclick = () => { voiceCombat?.stop(); const t = $('#combatActionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação de combate primeiro.'); return; } send({ type:'action', text: t }); $('#combatActionText').value = ''; };
 $('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? Vocês também podem tentar conversar, intimidar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
 $('#copyInvite').onclick = async () => {
   const link = `${location.origin}${location.pathname}?sala=${me.code}`;
@@ -620,6 +624,15 @@ function render() {
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
     : `⏳ Aguardando o turno de ${cur?.name || state.combat?.order[state.combat.idx]?.label || '…'}.`;
   $('#sendActionBtn').disabled = !myTurn || !!state.pendingTest;
+  const combatSend = document.getElementById('sendCombatActionBtn');
+  if (combatSend) combatSend.disabled = !myTurn || !!state.pendingTest;
+  const combatBanner = document.getElementById('combatTurnBanner');
+  if (combatBanner) combatBanner.textContent = state.combat
+    ? (myTurn ? `🎯 Sua vez no combate, ${myChar.name}! Escolha um cartão do guia ou escreva/fale sua ação aqui embaixo.`
+      : `⏳ Combate: aguardando o turno de ${cur?.name || state.combat.order[state.combat.idx]?.label || '…'}. Veja os inimigos e prepare sua ação.`)
+    : '⚔️ Sem combate agora — quando a luta começar, tudo acontece nesta aba: inimigos, guia de habilidades, sua ação e o registro.';
+  const combatNarr = document.getElementById('combatNarrationText');
+  if (combatNarr && state.narration) combatNarr.textContent = '🎙️ ' + state.narration.text;
 
   $('#pendingTestBox').innerHTML = state.pendingTest ? `
     <p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc})</p>
@@ -627,19 +640,25 @@ function render() {
       ? '<button class="btn gold" id="rollTestBtn">🎲 Rolar d20</button>'
       : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar o dado…</p>`}` : '';
   const rb = $('#rollTestBtn'); if (rb) rb.onclick = () => send({ type:'roll_test' });
+  const cpt = document.getElementById('combatPendingTestBox');
+  if (cpt) {
+    cpt.innerHTML = state.pendingTest ? `<p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc})</p>${state.pendingTest.charId === myPlayer.charId ? '<button class="btn gold" id="rollTestBtnCombat" type="button">🎲 Rolar d20</button>' : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar…</p>`}` : '';
+    const rbc = document.getElementById('rollTestBtnCombat'); if (rbc) rbc.onclick = () => send({ type:'roll_test' });
+  }
 
   if (state.lastDmAnswer) $('#dmAnswerBox').innerHTML =
     `<p class="muted small">❓ ${esc(state.lastDmAnswer.playerName)} (${esc(state.lastDmAnswer.charName)}): ${esc(state.lastDmAnswer.question)}</p>
      <p>🎓 <strong>Mestre:</strong> ${esc(state.lastDmAnswer.answer)}</p>`;
   const logHtml = state.log.slice(-60).map((l) => `<p>${esc(l.text)}</p>`).join('');
   $('#log').innerHTML = logHtml; $('#combatLog').innerHTML = logHtml;
-  $('#log').scrollTop = 1e9;
+  $('#log').scrollTop = 1e9; const clog = $('#combatLog'); if (clog) clog.scrollTop = 1e9;
 
   renderLibraryBox();
   // Personagens: anfitrião vê a lista compacta de todas as fichas (setinha ▼
   // expande); jogador comum vê APENAS a própria ficha, completa e editável.
   if (!editingSheetId) renderCharList(myPlayer);
   renderCombat(myPlayer);
+  renderCombatGuide(myPlayer);
   renderLevelCards(myPlayer);
 }
 // ---------- Escolher campanha + salvar/continuar ----------
@@ -1168,15 +1187,89 @@ function hostConfigHtml() {
     <p class="muted"><strong>Gemini (principal):</strong> entre em <strong>aistudio.google.com/apikey</strong> com sua conta Google, clique em <strong>Create API key</strong>, copie a chave e cole só no <strong>Render → seu serviço → Environment</strong>: <code>GEMINI_API_KEY</code> = sua chave, <code>GEMINI_MODEL</code> = <code>gemini-3.5-flash-lite</code>. <strong>Groq (reserva):</strong> conta grátis em <strong>console.groq.com</strong>, <strong>API Keys → Create API Key</strong>, e no Render: <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole chave nesta página, no código ou no chat. Salve no Render e aguarde republicar.</p>
   </div>`;
 }
+
+// ---------- Guia de combate por classe/jogador ----------
+// Cartões clicáveis com as habilidades reais do personagem: o que faz,
+// quando usar e texto pronto para a caixa de ação (o jogador ajusta o alvo).
+function combatGuideCards(c) {
+  if (!c) return [];
+  const cls = (c.cls || '').toLowerCase(), lvl = c.level || 1;
+  const cards = [];
+  const add = (icon, title, kind, desc, text) => cards.push({ icon, title, kind, desc, text });
+  const atkName = c.attack?.name || c.attackName || 'ataque principal';
+  add('⚔️', `Atacar — ${atkName}`, 'Ação', 'Seu ataque básico. Toque em Atacar no inimigo ou escreva o alvo (ex.: Goblin 2).', `Ataco o inimigo mais perto com ${atkName}`);
+  if (/monge|monk/.test(cls)) {
+    add('👊', 'Golpe duplo (Artes Marciais)', 'Ação + ação bônus', 'Dois golpes desarmados no mesmo turno: mão espalmada, chute, cotovelada. Seu dano principal.', 'Uso golpe duplo de mão espalmada e chute no inimigo mais perto');
+    if (lvl >= 2) add('🌪️', 'Rajada de Golpes', 'Ação bônus · 1 Foco', 'Dois golpes extras (3 no nível 10). Use para finalizar um inimigo ferido.', 'Uso Rajada de Golpes no inimigo mais ferido');
+    if (lvl >= 2) add('🌀', 'Defesa Paciente / Passo do Vento', 'Ação bônus · 1 Foco', 'Defesa Paciente: inimigos têm desvantagem contra você. Passo do Vento: correr/desengajar sem provocar ataque.', 'Uso Defesa Paciente e fico em guarda');
+    if (lvl >= 3) add('🪨', 'Sintonia Elemental', 'Ação bônus', 'Seus golpes ganham alcance e dano elemental (narre como pedra/terra) e podem empurrar o alvo.', 'Ativo minha Sintonia Elemental da terra e ataco empurrando o inimigo');
+    if (lvl >= 5) add('💥', 'Golpe Atordoante', 'Ao acertar · 1 Foco', 'O alvo faz salvaguarda de Constituição ou fica atordoado. Guarde para o chefe.', 'Ataco e uso Golpe Atordoante no chefe');
+    add('💚', 'Curar Ferimentos (talento)', 'Ação · 1×/descanso longo', 'Se sua ficha tem o talento, cura um aliado tocado. Escreva quem.', 'Uso Curar Ferimentos em mim');
+  } else if (/druida|druid/.test(cls)) {
+    add('🔥', 'Truques de ataque', 'Ação', 'Dano sem gastar espaço: Raio de Fogo, Chama Sagrada etc. da sua ficha.', 'Conjuro Raio de Fogo no inimigo mais perto');
+    add('🌿', 'Enredar / Fogo das Fadas', 'Ação · espaço de magia', 'Enredar prende inimigos no chão; Fogo das Fadas dá vantagem nos ataques do grupo.', 'Conjuro Enredar nos inimigos agrupados');
+    add('💚', 'Curar Ferimentos / Palavra Curativa', 'Ação ou bônus', 'Palavra Curativa é ação bônus à distância: cure e ainda ataque no turno.', 'Uso Palavra Curativa no aliado mais ferido');
+    add('🐺', 'Sopro de dragão (se tiver)', 'Ação', 'Dano em área à frente — bom contra inimigos agrupados.', 'Uso meu sopro de dragão nos inimigos agrupados');
+    if (lvl >= 2) add('🐻', 'Forma Selvagem', 'Ação bônus', 'Vire um animal: PV extras e ataques naturais. Ótimo para segurar a linha de frente.', 'Uso Forma Selvagem e viro um urso para proteger o grupo');
+  } else if (/bruxo|warlock/.test(cls)) {
+    add('🟣', 'Rajada Mística (se tiver)', 'Ação · truque', 'Seu tiro principal à distância, sem gastar espaço. Fique atrás dos aliados.', 'Conjuro Rajada Mística no inimigo mais perto');
+    add('👁️', 'Maldição / Proteção', 'Ação bônus ou ação', 'Amaldiçoe o alvo para dano extra ou proteja-se antes de avançar.', 'Amaldiçoo o chefe e me preparo para atacar');
+    add('💀', 'Magias de pacto', 'Ação · espaço de pacto', 'Poucos espaços, mas voltam no descanso curto. Use nos momentos decisivos.', 'Conjuro minha magia de pacto mais forte no chefe');
+    add('🗣️', 'Intimidar / Enganar', 'Ação', 'Seu Carisma é alto: às vezes assustar ou blefar evita a luta inteira.', 'Intimido os inimigos exigindo que recuem');
+  } else if (/bardo|bard/.test(cls)) {
+    add('🎵', 'Inspiração de Bardo', 'Ação bônus', 'Dê um dado de Inspiração a um aliado: ele soma num teste/ataque importante.', 'Dou Inspiração de Bardo ao aliado que vai atacar');
+    add('😈', 'Zombaria Viciosa', 'Ação · truque', 'Dano psíquico e o alvo tem desvantagem no próximo ataque. Perfeito contra o chefe.', 'Conjuro Zombaria Viciosa no chefe');
+    add('💚', 'Palavra Curativa', 'Ação bônus', 'Levante um aliado caído à distância e ainda faça sua ação.', 'Uso Palavra Curativa no aliado caído');
+    add('🗣️', 'Persuadir / Enganar', 'Ação', 'Seu Carisma resolve lutas: blefe, negocie, distraia.', 'Tento enganar os inimigos para recuarem');
+  } else {
+    add('🛡️', 'Defender', 'Ação', 'Inimigos têm mais dificuldade para te acertar até seu próximo turno.', 'Fico em defesa total, protegendo o grupo');
+    add('🏃', 'Correr / Desengajar', 'Ação', 'Reposicione-se, fuja ou alcance um aliado caído sem provocar ataque.', 'Desengajo e me afasto para uma posição segura');
+    add('🧪', 'Poção / item', 'Ação bônus (mesa)', 'Beber poção ou usar item do equipamento. Escreva qual.', 'Bebo uma poção de cura');
+    add('🤝', 'Ajudar aliado', 'Ação', 'Dê vantagem ao próximo ataque de um aliado contra um inimigo.', 'Ajudo meu aliado a acertar o inimigo mais perto');
+  }
+  // Magias e habilidades reais da ficha viram cartões também.
+  for (const sp of (c.spells || []).slice(0, 6))
+    if (!cards.some((k) => k.title.toLowerCase().includes(String(sp).toLowerCase().slice(0, 8))))
+      add('✨', String(sp), 'Magia da ficha', 'Magia preparada na sua ficha. Escreva o alvo antes de enviar.', `Conjuro ${sp} no inimigo mais perto`);
+  add('🛡️', 'Defender', 'Ação', '−2 no próximo ataque contra você nesta mesa. Bom com PV baixo.', 'Fico em defesa, protegendo-me');
+  add('🏃', 'Fugir / recuar', 'Ação', 'Tente sair do combate (teste). Só você foge; quem ficar continua lutando.', 'Tento fugir do combate');
+  add('🗣️', 'Falar / intimidar', 'Ação', 'Combate também se resolve conversando: ameace, negocie, renda-se ou peça rendição.', 'Paro e tento intimidar os inimigos para recuarem');
+  return cards;
+}
+function renderCombatGuide(myPlayer) {
+  const box = document.getElementById('combatGuideBox'); if (!box) return;
+  const myChar = state.characters[myPlayer?.charId];
+  const entry = state.combat?.order[state.combat.idx];
+  const turnChar = entry?.kind === 'player' ? state.characters[entry.charId] : null;
+  const showTurn = turnChar && turnChar.id !== myChar?.id && (turnChar.spells || turnChar.features || isHost());
+  const section = (c, label) => {
+    const res = (c.resources || []).map((r) => `${esc(r.name)}: ${esc(r.value)}`).join(' · ');
+    return `<h4>${label} — ${esc(c.name)} · ${esc(c.cls)} nível ${c.level} · ${c.hp}/${c.maxHp} PV · CA ${c.ac}${res ? `<br><span class="muted small">Recursos: ${res}</span>` : ''}</h4>
+    <div class="guide-grid">${combatGuideCards(c).map((k) =>
+      `<button class="guide-card" type="button" data-guide-text="${esc(k.text)}">
+        <strong>${k.icon} ${esc(k.title)}</strong><span class="guide-kind">${esc(k.kind)}</span>
+        <span>${esc(k.desc)}</span><em>Toque para preencher a ação ↓</em></button>`).join('')}</div>`;
+  };
+  box.innerHTML = `<h3>🧭 Guia de combate <span class="muted small">suas habilidades, o que fazem e quando usar — sem sair desta aba</span></h3>
+    <p class="muted small">No seu turno você tem: <strong>movimento + 1 ação + 1 ação bônus</strong> (se tiver) e <strong>1 reação</strong> por rodada. Na dúvida, toque num cartão, ajuste o alvo na caixa abaixo e envie — o Mestre interpreta e pede o dado certo.</p>`
+    + (myChar ? section(myChar, '🙋 Suas habilidades') : '')
+    + (showTurn ? section(turnChar, '🎯 Vez agora de') : '');
+  box.querySelectorAll('[data-guide-text]').forEach((b) => b.onclick = () => {
+    const t = document.getElementById('combatActionText');
+    if (t) { t.value = b.dataset.guideText; t.focus(); t.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    const a = document.getElementById('actionText'); if (a) a.value = b.dataset.guideText;
+  });
+}
 function renderCombat(myPlayer) {
   const box = $('#combatBox');
   if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">Sem combate agora. Antes de lutar, o Mestre contextualiza: vocês podem conversar, se esconder, fugir — ou tocar em "Entrar em combate" na aba Campanha.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
   const entry = state.combat.order[state.combat.idx];
   const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId;
   box.innerHTML = `<h3>⚔️ Combate — vez de ${esc(entry.label)}</h3>
-    <p class="muted">Iniciativa: ${state.combat.order.map((o) => `${esc(o.label)} (${o.init})`).join(' → ')}</p>` +
-    state.combat.monsters.map((m) => `<div class="monster"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
-      <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp}/${m.maxHp} PV${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
+    <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => i === state.combat.idx ? `<span class="init-current">▶ ${esc(o.label)} (${o.init})</span>` : `${esc(o.label)} (${o.init})`).join(' → ')}</p>
+    <h4>👹 Inimigos nesta luta</h4>` +
+    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
+      <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
     (myTurn && (state.characters[myPlayer.charId]?.hp ?? 1) <= 0
       ? `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV: 10+ sucesso, 3 sucessos estabiliza, 3 falhas morre, 20 natural levanta com 1 PV.</p>`

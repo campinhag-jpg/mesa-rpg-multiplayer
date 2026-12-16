@@ -233,3 +233,18 @@ legend{color:var(--gold2);font-family:Georgia,serif;padding:0 .4rem}
 .mic-btn.recording{background:linear-gradient(180deg,#7a1f1f,#541313);border-color:#e06c5a;color:#ffe9e2;animation:micPulse 1.1s ease-in-out infinite}
 @keyframes micPulse{0%,100%{box-shadow:0 0 0 0 rgba(224,108,90,.55)}50%{box-shadow:0 0 0 7px rgba(224,108,90,0)}}
 .voice-status{min-height:1em;margin:.35rem 0 0}
+
+/* Combate sem trocar de aba + guia de habilidades por classe */
+.guide-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.6rem;margin:.6rem 0 1rem}
+.guide-card{display:flex;flex-direction:column;gap:.3rem;text-align:left;padding:.75rem .85rem;border-radius:12px;
+  border:1px solid #6b4a26;background:linear-gradient(165deg,#332416,#21150c);color:var(--parchment);cursor:pointer}
+.guide-card:hover{border-color:var(--gold)}
+.guide-card strong{color:var(--gold2)}
+.guide-card span{font-size:.9rem;line-height:1.4}
+.guide-card em{font-size:.78rem;color:var(--muted)}
+.guide-kind{align-self:flex-start;border:1px solid #8a6428;border-radius:999px;padding:.05rem .5rem;font-size:.75rem!important;font-weight:800;color:var(--gold2)}
+.monster.defeated{opacity:.55}
+.monster.current-target{border-color:var(--gold)}
+#combatActionCard{border:2px solid var(--gold)}
+#combatNarrationText:empty{display:none}
+.init-current{color:var(--gold2);font-weight:900}

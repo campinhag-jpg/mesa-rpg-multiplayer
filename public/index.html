@@ -220,7 +220,21 @@
   </section>
 
   <section data-panel="combate" hidden>
+    <div id="combatTurnBanner" class="turn-banner">⚔️ Combate</div>
     <div id="combatBox" class="card"></div>
+    <div id="combatGuideBox" class="card"></div>
+    <div class="card" id="combatActionCard">
+      <h3>✍️ Sua ação no combate <span class="muted small">(sem trocar de aba — escreva ou fale aqui)</span></h3>
+      <p id="combatNarrationText" class="narration"></p>
+      <div id="combatPendingTestBox"></div>
+      <textarea id="combatActionText" rows="3" placeholder="Ex.: golpe duplo no Goblin 1 / uso Curar Ferimentos no aliado / tento intimidar o chefe / bebo uma poção..."></textarea>
+      <div class="row wrap">
+        <button id="micCombatBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
+        <button id="sendCombatActionBtn" class="btn gold" type="button">Enviar ação</button>
+      </div>
+      <p id="micCombatStatus" class="muted small voice-status" aria-live="polite"></p>
+      <p class="muted small">Toque num cartão do guia acima para preencher a ação, ajuste o alvo e envie. Inimigos, PV e registro ficam nesta mesma tela.</p>
+    </div>
     <div class="card"><h3>📜 Registro do combate</h3><div id="combatLog" class="log"></div></div>
   </section>
 
