@@ -1030,6 +1030,13 @@ function adultModeHtml() {
 }
 function hostConfigHtml() {
   const ai = state.ai || {};
+  const activeProvider = ai.active && ['gemini', 'groq'].includes(ai.provider || ai.source)
+    ? (ai.provider || ai.source) : null;
+  const providerTitle = ai.gemini && ai.groq
+    ? 'Gemini principal + Groq reserva'
+    : ai.gemini ? 'Gemini principal (Groq reserva opcional)'
+      : ai.groq ? 'Groq principal (Gemini opcional)'
+        : 'Gemini principal + Groq reserva';
   return `<div class="card" style="margin:.8rem 0 0">
     <h3>🔑 Configuração do anfitrião — voz e IA do Mestre</h3>
     <p><strong>Azure Speech (grátis):</strong> ${state.voice?.azure
@@ -1038,9 +1045,9 @@ function hostConfigHtml() {
     <p><a id="azurePortalLink" href="https://portal.azure.com" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Abrir o portal do Azure ↗</a></p>
     <p class="muted">Passo a passo: no portal, <strong>Criar um recurso → Speech</strong>, nível de preços <strong>Free F0</strong> (se Brazil South só mostrar Standard, use <strong>East US 2</strong>). Depois, em <strong>Chaves e ponto de extremidade</strong>, copie a <strong>Chave 1</strong> e a região. Cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>AZURE_SPEECH_KEY</code> = Chave 1, <code>AZURE_SPEECH_REGION</code> = <code>eastus2</code>, <code>AZURE_SPEECH_VOICE</code> = <code>pt-BR-AntonioNeural</code> (ou <code>pt-BR-FranciscaNeural</code>). Nunca cole a chave nesta página, no código ou no chat. Salve, reinicie o serviço e teste abaixo.</p>
     <p><button id="testServerVoiceBtn" class="btn gold" type="button">Testar a voz do servidor</button></p>
-    <p><strong>Mestre IA — Gemini principal + Groq reserva (grátis, sem cartão):</strong> ${(ai.gemini || ai.groq)
-      ? ((ai.active || ['gemini', 'groq'].includes(ai.source))
-        ? `✅ <strong>IA ATIVA e autônoma</strong> — <strong>${ai.source === 'gemini' ? 'Gemini' : 'Groq'}</strong> no comando, modelo <code>${esc(ai.model || '')}</code>${ai.gemini && ai.groq ? ` · cadeia: Gemini → Groq (reserva) → roteirizado` : ''}${ai.reason ? ` · ${esc(ai.reason)}` : ''}`
+    <p><strong>Mestre IA — ${providerTitle} (grátis, sem cartão):</strong> ${(ai.gemini || ai.groq)
+      ? (activeProvider
+        ? `✅ <strong>IA ATIVA e autônoma</strong> — <strong>${activeProvider === 'gemini' ? 'Gemini' : 'Groq'}</strong> no comando, modelo <code>${esc(ai.model || '')}</code>${ai.gemini && ai.groq ? ` · cadeia: Gemini → Groq (reserva) → roteirizado` : ''}${ai.reason ? ` · ${esc(ai.reason)}` : ''}`
         : `⚠️ <strong>EM FALLBACK (roteirizado)</strong>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
       : '⚪ desligado (Mestre roteirizado narrando — configure GEMINI_API_KEY e/ou GROQ_API_KEY para a IA autônoma)'}</p>
     <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-2.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. O Gemini decide primeiro (melhor interpretação); se ele falhar ou bater o limite grátis, a Groq assume sozinha; o roteirizado só entra se os dois falharem.</p>
