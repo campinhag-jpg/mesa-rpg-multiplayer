@@ -107,21 +107,237 @@ const forcedOrderRolls = String(process.env.FORCE_ORDER_ROLLS || '').split(',').
 const orderD20 = () => forcedOrderRolls.length ? forcedOrderRolls.shift() : 1 + crypto.randomInt(20);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+// ---------- Características físicas da ficha ----------
+// Idade, altura, peso, olhos, cabelo, pele, porte e marcas/cicatrizes:
+// texto livre curto (com opções sugeridas na tela), salvo na ficha, visível
+// para a mesa e conhecido pelo Mestre IA para narrar a aparência.
+const APPEARANCE_FIELDS = ['age', 'height', 'weight', 'eyes', 'hair', 'skin', 'build', 'marks'];
+const SEED_APPEARANCE = {
+  daichi: { age: '25 anos', height: '1,85 m', weight: '', eyes: '', hair: '', skin: '', build: 'atlético', marks: '' },
+  destruidor: { age: '237 anos', height: '', weight: '', eyes: '', hair: '', skin: 'escamas verdes', build: 'robusto', marks: '' },
+  vayl: { age: '85 anos', height: '', weight: '', eyes: 'pretos', hair: 'preto', skin: 'acinzentada', build: 'esguio', marks: '' },
+};
+function sanitizeAppearance(raw, seedId) {
+  const seed = SEED_APPEARANCE[seedId] || {};
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const k of APPEARANCE_FIELDS) {
+    const v = src[k];
+    out[k] = typeof v === 'string' ? v.trim().slice(0, k === 'marks' ? 200 : 60)
+      : (typeof v === 'number' && Number.isFinite(v) ? String(v).slice(0, 60) : (seed[k] || ''));
+  }
+  return out;
+}
+// Resumo legível para ficha, abertura e contexto do Mestre IA.
+function appearanceText(c) {
+  const a = sanitizeAppearance(c?.appearance, c?.id);
+  const parts = [
+    a.age && `idade ${a.age}`, a.height && `altura ${a.height}`, a.weight && `peso ${a.weight}`,
+    a.build && `porte ${a.build}`, a.eyes && `olhos ${a.eyes}`, a.hair && `cabelo ${a.hair}`,
+    a.skin && `pele ${a.skin}`, a.marks && `marcas: ${a.marks}`,
+  ].filter(Boolean);
+  return parts.join(', ');
+}
+
+
+// ---------- Detalhes completos da ficha (estrutura tipo D&D Beyond) ----------
+// Além do núcleo jogável, a ficha guarda: antecedente/alinhamento/fé/gênero/
+// tamanho, PV temporários, Inspiração Heroica, resistências proficientes,
+// defesas, sentidos, proficiências (armaduras/armas/ferramentas/idiomas),
+// ataques, inventário com quantidade/peso/notas/itens mágicos sintonizados,
+// moedas CP/SP/EP/GP/PP, personalidade/ideais/vínculos/fraquezas, aliados,
+// notas e conjuração detalhada. Campos antigos (equipment/spells/gold)
+// continuam sincronizados para o motor e fichas salvas não quebram.
+const ATTR_KEYS = ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'];
+const sheetText = (v, n = 200) => typeof v === 'string' ? v.trim().slice(0, n) : '';
+const sheetList = (v, n = 40, len = 160) => {
+  const arr = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\n;]+/) : [];
+  return [...new Set(arr.map((x) => String(x).trim().slice(0, len)).filter(Boolean))].slice(0, n);
+};
+function parseInventoryItem(raw) {
+  if (raw && typeof raw === 'object') {
+    const name = sheetText(raw.name, 120);
+    if (!name) return null;
+    const weight = Number(String(raw.weight ?? '').replace(',', '.').replace(/[^0-9.]/g, ''));
+    return { name, qty: clamp(Math.round(Number(raw.qty) || 1), 1, 9999),
+      weight: Number.isFinite(weight) ? Math.round(weight * 100) / 100 : 0,
+      notes: sheetText(raw.notes, 200), attuned: !!raw.attuned, magic: !!raw.magic || !!raw.attuned };
+  }
+  let text = String(raw || '').trim();
+  if (!text) return null;
+  let qty = 1, weight = 0, notes = '', attuned = false, magic = false;
+  const parts = text.split(/\s*[|—–]\s*/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length > 1) {
+    text = parts[0];
+    for (const part of parts.slice(1)) {
+      const q = part.match(/^(?:qtd\.?|qty|quantidade)?\s*(\d+)$/i);
+      const w = part.match(/^(\d+(?:[.,]\d+)?)\s*(lb|lbs|kg)?$/i);
+      if (/sintoniz|attuned/i.test(part)) { attuned = true; magic = true; }
+      else if (/mágic|magic/i.test(part)) magic = true;
+      else if (q && /qtd|qty|quantidade/i.test(part)) qty = +q[1];
+      else if (w && /lb|kg/i.test(part)) weight = Number(w[1].replace(',', '.')) * (/kg/i.test(part) ? 2.20462 : 1);
+      else notes = notes ? `${notes}; ${part}` : part;
+    }
+  }
+  let m = text.match(/^(\d+)\s*x\s+(.+)$/i) || text.match(/^(.+?)\s*\((\d+)\)$/);
+  if (m) { qty = clamp(+(m[1].match(/^\d+$/) ? m[1] : m[2]), 1, 9999); text = (m[1].match(/^\d+$/) ? m[2] : m[1]).trim(); }
+  m = text.match(/^(.+?)\s*[-–]\s*(\d+(?:[.,]\d+)?)\s*(lb|lbs|kg)$/i);
+  if (m) { text = m[1].trim(); weight = Number(m[2].replace(',', '.')) * (/kg/i.test(m[3]) ? 2.20462 : 1); }
+  if (/\(sintonizado\)|\(attuned\)/i.test(text)) { attuned = true; magic = true; text = text.replace(/\s*\((sintonizado|attuned)\)/i, '').trim(); }
+  return text ? { name: text.slice(0, 120), qty, weight: Math.round(weight * 100) / 100,
+    notes: notes.slice(0, 200), attuned, magic } : null;
+}
+const sanitizeInventory = (raw, equipmentFallback = []) => {
+  const src = Array.isArray(raw) && raw.length ? raw : equipmentFallback;
+  const out = [];
+  for (const item of Array.isArray(src) ? src : []) {
+    const parsed = parseInventoryItem(item);
+    if (!parsed) continue;
+    const found = out.find((x) => x.name.toLowerCase() === parsed.name.toLowerCase()
+      && x.attuned === parsed.attuned && x.magic === parsed.magic);
+    if (found) { found.qty = clamp(found.qty + parsed.qty, 1, 9999);
+      if (!found.weight) found.weight = parsed.weight;
+      if (!found.notes) found.notes = parsed.notes; }
+    else out.push(parsed);
+    if (out.length >= 80) break;
+  }
+  return out;
+};
+const inventoryDisplay = (inventory) => (inventory || []).map((x) =>
+  x.qty > 1 ? `${x.name} (${x.qty})` : x.name);
+const sanitizeCoins = (raw, gold = 15) => {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const n = (v, def = 0) => clamp(Math.round(Number(v) || def), 0, 1000000);
+  return { cp: n(src.cp), sp: n(src.sp), ep: n(src.ep),
+    gp: src.gp === undefined ? n(gold, 15) : n(src.gp), pp: n(src.pp) };
+};
+const sanitizeProficiencies = (raw) => {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return { armor: sheetList(src.armor, 20), weapons: sheetList(src.weapons, 30),
+    tools: sheetList(src.tools, 30), languages: sheetList(src.languages, 30) };
+};
+const sanitizeAttacks = (raw, mainAttack) => {
+  const out = [];
+  for (const rawAttack of Array.isArray(raw) ? raw : []) {
+    let a = rawAttack;
+    if (typeof a === 'string') {
+      const parts = a.split(/\s*[|—–]\s*/).map((x) => x.trim());
+      a = { name: parts[0], hit: parts[1] || '', damage: parts[2] || '', notes: parts.slice(3).join(' — ') };
+    }
+    if (!a || typeof a !== 'object' || !sheetText(a.name, 80)) continue;
+    out.push({ name: sheetText(a.name, 80),
+      hit: sheetText(a.hit ?? (a.bonus !== undefined ? `${Number(a.bonus) >= 0 ? '+' : ''}${Number(a.bonus) || 0}` : ''), 30),
+      damage: sheetText(a.damage ?? (a.dice ? `1d${a.dice}${a.dmgBonus ? (Number(a.dmgBonus) > 0 ? '+' : '') + a.dmgBonus : ''}` : ''), 60),
+      notes: sheetText(a.notes, 200) });
+    if (out.length >= 30) break;
+  }
+  if (mainAttack?.name && !out.some((a) => a.name.toLowerCase() === mainAttack.name.toLowerCase()))
+    out.unshift({ name: mainAttack.name,
+      hit: `${Number(mainAttack.bonus) >= 0 ? '+' : ''}${Number(mainAttack.bonus) || 0}`,
+      damage: `1d${mainAttack.dice || 8}${mainAttack.dmgBonus ? (mainAttack.dmgBonus > 0 ? '+' : '') + mainAttack.dmgBonus : ''}`,
+      notes: 'Ataque principal' });
+  return out;
+};
+const sanitizeSpellDetails = (raw, spellsFallback = []) => {
+  const src = Array.isArray(raw) && raw.length ? raw : spellsFallback;
+  const out = [];
+  for (const sp of Array.isArray(src) ? src : []) {
+    let item = sp;
+    if (typeof sp === 'string' && sp.includes('|')) {
+      const parts = sp.split(/\s*\|\s*/).map((x) => x.trim());
+      item = { name: parts[0], source: parts[1] || '', saveAtk: parts[2] || '',
+        time: parts[3] || '', range: parts[4] || '', components: parts[5] || '',
+        duration: parts[6] || '', page: parts[7] || '', notes: parts.slice(8).join(' | ') };
+    } else if (typeof sp === 'string') item = { name: sp };
+    if (!item || typeof item !== 'object' || !sheetText(item.name, 100)) continue;
+    const clean = { name: sheetText(item.name, 100), source: sheetText(item.source, 80),
+      prepared: item.prepared !== false, saveAtk: sheetText(item.saveAtk, 40),
+      time: sheetText(item.time, 40), range: sheetText(item.range, 60),
+      components: sheetText(item.components, 40), duration: sheetText(item.duration, 80),
+      page: sheetText(item.page, 40), notes: sheetText(item.notes, 200) };
+    if (!out.some((x) => x.name.toLowerCase() === clean.name.toLowerCase())) out.push(clean);
+    if (out.length >= 60) break;
+  }
+  return out;
+};
+const sanitizePersonality = (raw) => {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return { traits: sheetText(src.traits, 1200), ideals: sheetText(src.ideals, 1200),
+    bonds: sheetText(src.bonds, 1600), flaws: sheetText(src.flaws, 1200) };
+};
+const sanitizeSpellcasting = (raw) => {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const numOrNull = (v) => Number.isFinite(Number(v)) && v !== '' && v != null
+    ? clamp(Math.round(Number(v)), -5, 40) : null;
+  return { class: sheetText(src.class, 60), ability: sheetText(src.ability, 30),
+    saveDc: numOrNull(src.saveDc), attackBonus: numOrNull(src.attackBonus) };
+};
+function normalizeSheetDetails(c) {
+  c.backgroundName = sheetText(c.backgroundName, 80);
+  c.alignment = sheetText(c.alignment, 60);
+  c.faith = sheetText(c.faith, 80);
+  c.gender = sheetText(c.gender, 60);
+  c.size = sheetText(c.size, 40);
+  c.tempHp = clamp(Math.round(Number(c.tempHp) || 0), 0, 300);
+  c.heroicInspiration = !!c.heroicInspiration;
+  c.savingThrowsProficient = sheetList(c.savingThrowsProficient, 6)
+    .map((x) => x.toUpperCase()).filter((x) => ATTR_KEYS.includes(x));
+  c.defenses = sheetList(c.defenses, 30);
+  c.senses = sheetList(c.senses, 30);
+  c.proficiencies = sanitizeProficiencies(c.proficiencies);
+  c.inventory = sanitizeInventory(c.inventory, c.equipment || []);
+  c.equipment = inventoryDisplay(c.inventory);
+  c.coins = sanitizeCoins(c.coins, c.gold);
+  c.coins.gp = clamp(Math.round(Number(c.gold) || 0), 0, 1000000); // gold do motor manda
+  c.attacks = sanitizeAttacks(c.attacks, c.attack);
+  c.spellDetails = sanitizeSpellDetails(c.spellDetails, c.spells || []);
+  if (c.spellDetails.length) c.spells = [...new Set([...(c.spells || []), ...c.spellDetails.map((x) => x.name)])];
+  c.personality = sanitizePersonality(c.personality);
+  c.allies = sheetText(c.allies, 1600);
+  c.notes = sheetText(c.notes, 2400);
+  c.spellcasting = sanitizeSpellcasting(c.spellcasting);
+  return c;
+}
+function addInventoryItem(c, rawItem, qty = 1) {
+  ensureCharacter(c);
+  const parsed = parseInventoryItem(rawItem);
+  if (!parsed) return null;
+  parsed.qty = clamp((parsed.qty || 1) * (Math.round(qty) || 1), 1, 9999); // Tochas (5) x1 = 5
+  const found = c.inventory.find((x) => x.name.toLowerCase() === parsed.name.toLowerCase()
+    && x.attuned === parsed.attuned && x.magic === parsed.magic);
+  if (found) found.qty = clamp(found.qty + parsed.qty, 1, 9999);
+  else c.inventory.push(parsed);
+  c.equipment = inventoryDisplay(c.inventory);
+  return found || parsed;
+}
+function removeInventoryItem(c, match) {
+  ensureCharacter(c);
+  const idx = typeof match === 'function'
+    ? c.inventory.findIndex((x) => match(x.name, x))
+    : c.inventory.findIndex((x) => x.name === match);
+  if (idx < 0) return null;
+  const item = c.inventory[idx];
+  const removed = { ...item, qty: 1 };
+  if (item.qty > 1) item.qty -= 1; else c.inventory.splice(idx, 1);
+  c.equipment = inventoryDisplay(c.inventory);
+  return removed;
+}
+
 // ---------- Personagens iniciais (fichas reais do grupo) ----------
 function seedCharacters() {
   return {
     daichi: { id: 'daichi', name: 'Daichi no Ikari', species: 'Humano', cls: 'Monge', level: 1, hp: 9, maxHp: 9, ac: 14, init: 2,
       attrs: { FOR: 13, DES: 15, CON: 12, INT: 10, SAB: 15, CAR: 10 },
       attack: { name: 'Golpe desarmado', bonus: 4, dice: 6, dmgBonus: 2 }, photo: '/daichi.jpg', ownerId: null,
-      objective: 'Poder elemental da terra (Guerreiro dos Elementos)' },
+      objective: 'Poder elemental da terra (Guerreiro dos Elementos)', appearance: { ...SEED_APPEARANCE.daichi } },
     destruidor: { id: 'destruidor', name: 'O Destruidor de Éons', species: 'Dragonborn verde', cls: 'Druida', level: 1, hp: 10, maxHp: 10, ac: 10, init: 0,
       attrs: { FOR: 15, DES: 11, CON: 14, INT: 15, SAB: 11, CAR: 9 },
       attack: { name: 'Raio de fogo', bonus: 2, dice: 10, dmgBonus: 0 }, photo: '/destruidor.jpg', ownerId: null,
-      objective: 'Equilíbrio entre caos e ordem' },
+      objective: 'Equilíbrio entre caos e ordem', appearance: { ...SEED_APPEARANCE.destruidor } },
     vayl: { id: 'vayl', name: 'Vayl, o levantador de mortos', species: 'Elfo drow', cls: 'Bruxo', level: 1, hp: 10, maxHp: 10, ac: 12, init: 2,
       attrs: { FOR: 8, DES: 14, CON: 14, INT: 10, SAB: 12, CAR: 16 },
       attack: { name: 'Foice', bonus: 1, dice: 4, dmgBonus: 0 }, photo: '/vayl.jpg', ownerId: null,
-      objective: 'Servir a Myrkul' },
+      objective: 'Servir a Myrkul', appearance: { ...SEED_APPEARANCE.vayl } },
   };
 }
 
@@ -130,6 +346,14 @@ const DEFAULT_PHOTOS = { daichi: '/daichi.jpg', destruidor: '/destruidor.jpg', v
 function validPhoto(value) {
   return typeof value === 'string' && value.length <= 450000
     && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : '';
+}
+// Ponto focal do rosto (detectado no navegador do jogador): centra as
+// miniaturas circulares no rosto. Sem detecção, topo/centro seguro.
+function sanitizePhotoFocus(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const x = Number(raw.x), y = Number(raw.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x: clamp(Math.round(x), 0, 100), y: clamp(Math.round(y), 0, 100) };
 }
 function normalizePhotos(room) {
   for (const c of Object.values(room.characters || {})) {
@@ -308,11 +532,14 @@ function ensureCharacter(c) {
   c.equipment ??= [...(seed.equipment || [])];
   c.spells ??= [...(seed.spells || [])];
   c.background ??= BACKGROUNDS[c.id] || '';
+  c.appearance = sanitizeAppearance(c.appearance, c.id);
+  c.photoFocus = sanitizePhotoFocus(c.photoFocus);
   c.extraFeatures ??= []; c.choicesTaken ??= []; c.conditions ??= []; c.nextTestBonus ??= 0;
   c.dead = !!c.dead; c.stable = !!c.stable && !c.dead;
   c.deathSaves = { s: clamp(Math.round(Number(c.deathSaves?.s) || 0), 0, 3),
     f: clamp(Math.round(Number(c.deathSaves?.f) || 0), 0, 3) };
   c.hitDiceUsed = clamp(Math.round(Number(c.hitDiceUsed) || 0), 0, Math.max(1, c.level || 1));
+  normalizeSheetDetails(c);
   return c;
 }
 // Levantar/curar de verdade: limpa morte, estabilização, testes de morte e
@@ -383,7 +610,7 @@ function performAllyHelp(room, actor, target, mode, rawText = '') {
   if (mode === 'potion') {
     const idx = actor.equipment.findIndex((x) => /poção de cura/i.test(x));
     if (idx < 0) return { error: `${actor.name} não tem poção de cura na ficha para dar a ${target.name}. Estabilize o amigo ou peça ao anfitrião em Configurações.` };
-    actor.equipment.splice(idx, 1);
+    removeInventoryItem(actor, (name) => /poção de cura/i.test(name));
     const before = target.hp, healed = healCharacter(target, d(4) + d(4) + 2);
     return { text: `${actor.name} levanta a cabeça de ${target.name} e despeja a poção de cura entre os lábios: recupera ${healed} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e abre os olhos, de volta!' : ''}. A poção sai da ficha de ${actor.name}.` };
   }
@@ -426,10 +653,32 @@ function derivedCharacter(c) {
   const prof = profBonusFor(c.level), info = xpInfo(c);
   const nextLevel = c.level < 10 ? c.level + 1 : null;
   const { passwordHash, accountName, ...safe } = c; // hash de senha nunca vai para a tela
+  const passive = (skill) => 10 + attrMod(c.attrs[ALL_SKILLS[skill]])
+    + (c.skillsProficient.includes(skill) ? prof : 0);
+  const weightCarriedLb = Math.round((c.inventory || [])
+    .reduce((sum, x) => sum + (Number(x.weight) || 0) * (x.qty || 1), 0) * 100) / 100;
+  const spellAbilityKey = { SAB: 'SAB', WIS: 'SAB', INT: 'INT', CAR: 'CAR', CHA: 'CAR' }[
+    String(c.spellcasting?.ability || '').toUpperCase().slice(0, 3)]
+    || ({ Druida: 'SAB', Clérigo: 'SAB', Patrulheiro: 'SAB', Mago: 'INT', Artífice: 'INT',
+      Bardo: 'CAR', Bruxo: 'CAR', Feiticeiro: 'CAR', Paladino: 'CAR' })[c.cls] || null;
   return { ...safe, profBonus: prof, xpInfo: info, canLevelUp: info.canLevelUp,
     skills: Object.entries(ALL_SKILLS).map(([name, attr]) => ({
       name, attr, proficient: c.skillsProficient.includes(name),
       bonus: attrMod(c.attrs[attr]) + (c.skillsProficient.includes(name) ? prof : 0) })),
+    savingThrows: ATTR_KEYS.map((attr) => ({ attr,
+      proficient: (c.savingThrowsProficient || []).includes(attr),
+      bonus: attrMod(c.attrs[attr]) + ((c.savingThrowsProficient || []).includes(attr) ? prof : 0) })),
+    passives: { perception: passive('Percepção'), insight: passive('Intuição'),
+      investigation: passive('Investigação') },
+    hitDice: { total: c.level, die: hitDieFor(c), used: c.hitDiceUsed || 0,
+      remaining: Math.max(0, c.level - (c.hitDiceUsed || 0)) },
+    carry: { weightLb: weightCarriedLb,
+      weightKg: Math.round(weightCarriedLb * 0.453592 * 10) / 10,
+      encumberedLb: c.attrs.FOR * 15, pushDragLiftLb: c.attrs.FOR * 30 },
+    spellcastingDerived: { class: c.spellcasting?.class || (spellAbilityKey ? c.cls : ''),
+      ability: c.spellcasting?.ability || spellAbilityKey || '',
+      saveDc: c.spellcasting?.saveDc ?? (spellAbilityKey ? 8 + prof + attrMod(c.attrs[spellAbilityKey]) : null),
+      attackBonus: c.spellcasting?.attackBonus ?? (spellAbilityKey ? prof + attrMod(c.attrs[spellAbilityKey]) : null) },
     features: featuresFor(c), resources: resourcesFor(c),
     nextLevelPreview: nextLevel ? {
       level: nextLevel, hpGain: hpGainFor(c), profBonus: profBonusFor(nextLevel),
@@ -526,10 +775,12 @@ const BACKGROUNDS = {
   vayl: 'Vayl, o levantador de mortos, elfo drow e bruxo de Myrkul, vindo de Notória; os mortos sussurraram que goblins roubaram um medalhão de Myrkul do cemitério, e ele veio cobrar.',
 };
 const NPCS = [
-  { id: 'marta', name: 'Marta, a taverneira', short: 'Marta', gender: 'f', pronoun: 'ela', place: 'taverna', match: /(marta|taverneira|garçom|garcom|balcão|balcao)/ },
+  { id: 'marta', name: 'Marta, a taverneira', short: 'Marta', gender: 'f', pronoun: 'ela', place: 'taverna', match: /(marta|taverneira|garçom|garcom|balcão|balcao)/,
+    role: 'Taverneira do Javali Dourado', art: '/npc-marta.jpg', artFocus: { x: 50, y: 18 } },
   { id: 'tomas', name: 'o prefeito Tomás', short: 'Tomás', gender: 'm', pronoun: 'ele', place: 'vila', match: /(tomás|tomas|prefeito)/ },
   { id: 'bruna', name: 'Bruna, a ferreira', short: 'Bruna', gender: 'f', pronoun: 'ela', place: 'vila', match: /(bruna|ferreira|ferreiro)/ },
-  { id: 'elio', name: 'Élio, o caçador', short: 'Élio', gender: 'm', pronoun: 'ele', place: 'vila', match: /(élio|elio|caçador|cacador)/ },
+  { id: 'elio', name: 'Élio, o caçador', short: 'Élio', gender: 'm', pronoun: 'ele', place: 'vila', match: /(élio|elio|caçador|cacador)/,
+    role: 'Caçador que viu os rastros dos goblins', art: '/npc-elio.jpg', artFocus: { x: 57, y: 20 } },
   { id: 'rak', name: 'Rak, o chefe goblin', short: 'Rak', gender: 'm', pronoun: 'ele', place: 'chefe', match: /(rak|chefe goblin|chefe dos goblins)/ },
   { id: 'pipo', name: 'Pipo, o aprendiz', short: 'Pipo', gender: 'm', pronoun: 'ele', place: 'interior', match: /(pipo|aprendiz|prisioneiro|refém|refem)/ },
 ];
@@ -1144,7 +1395,8 @@ function outcomeTier(roll, total, target, { attack = false } = {}) {
   else { id = 'sucesso'; label = 'sucesso'; }
   return { id, label, roll, total, target, margin, ok };
 }
-const TIER_INSTRUCTION = 'ESCALA DO DADO (regra da mesa): quanto maior o resultado, mais exagerada e extravagante a ação, mais poder o personagem demonstra e mais detalhes ele enxerga/percebe. 1 natural = punição contextual narrada (tropeço, arma cai, vergonha, informação errada) sem travar a história; falha por pouco = só erra, sem punição extra; sucesso raspando = funciona no limite, com custo pequeno e poucos detalhes; sucesso normal = funciona bem; sucesso alto = feito impressionante, detalhes extras, informação bônus e vantagem narrativa; 20 natural = momento lendário, todos percebem. Em combate contra inimigos, descreva o impacto com física e gore proporcional ao dano/morte (soco fortíssimo no peito afunda costelas e pode atravessar as costas num crítico mortal); fora de combate, sem gore gratuito. O motor registra condições/efeitos — não invente números além dos fatos recebidos.';
+const ATTACK_NARRATION = 'DESCRIÇÃO DETALHADA DE TODO ATAQUE (não só do crítico): em TODO golpe — erro, raspão, acerto comum, forte ou crítico, de jogador ou monstro — descreva em sequência: (1) o MOVIMENTO de quem ataca (avanço, giro, mira, conjuração, gesto), (2) a ARMA/MAGIA e sua trajetória (flecha assobiando, lâmina cortando o ar, chamas se formando), (3) a FÍSICA do impacto pelo tipo de dano, (4) a REAÇÃO do alvo (grito, recuo, olhar, tentativa de se defender, dor no rosto/corpo), e (5) o DESFECHO (ferimento, posição, condição, PV). Varie vocabulário, ângulo e detalhes a cada ataque para nunca repetir a mesma frase — mesmo golpe duas vezes é narrado de jeitos diferentes.';
+const TIER_INSTRUCTION = 'ESCALA DO DADO (regra da mesa): quanto maior o resultado, mais exagerada e extravagante a ação, mais poder o personagem demonstra e mais detalhes ele enxerga/percebe. 1 natural = punição contextual narrada (tropeço, arma cai, vergonha, informação errada) sem travar a história; falha por pouco = só erra, sem punição extra; sucesso raspando = funciona no limite, com custo pequeno e poucos detalhes; sucesso normal = funciona bem; sucesso alto = feito impressionante, detalhes extras, informação bônus e vantagem narrativa; 20 natural = momento lendário, todos percebem. Em combate contra inimigos, descreva o impacto com física e gore proporcional ao dano/morte E AO TIPO DE DANO: flecha/projétil PERFURA e atravessa (nunca afunda peito), lâmina CORTA e abre, soco/impacto AFUNDA e quebra costelas, fogo queima, gelo congela, raio eletrocuta, ácido corrói, veneno envenena, necrótico murcha/apodrece, radiante incinera com luz, psíquico destrói a mente, trovejante esmaga com pressão, força arrebenta; fora de combate, sem gore gratuito. ' + ATTACK_NARRATION + ' O motor registra condições/efeitos — não invente números além dos fatos recebidos.';
 function addCondition(entity, name) {
   entity.conditions ??= [];
   if (!entity.conditions.includes(name)) entity.conditions.push(name);
@@ -1337,59 +1589,172 @@ function describeWrittenAttack(ch, text, mon, monkPlan) {
   if (weapon) return `${ch.name} ataca ${mon.name} com ${['foice', 'adaga', 'cimitarra', 'lança', 'lanca', 'besta', 'clava'].includes(weapon) ? 'a' : 'o'} ${weapon}`;
   return `${ch.name} parte para cima de ${mon.name} com ${ch.attack.name}`;
 }
-function attackKind(attackName = '', actionText = '') {
-  const t = normalizeText(`${attackName} ${actionText}`);
-  if (/(soco|punho|chute|joelhada|cotovelada|golpe desarmado|palma|peito)/.test(t)) return 'impacto';
-  if (/(raio de fogo|fogo|chamas|inciner)/.test(t)) return 'fogo';
-  if (/(explosao mistica|forca|energia|magia|truque)/.test(t)) return 'magia';
-  if (/(morder|mordida|presa|garra)/.test(t)) return 'mordida';
-  if (/(cimitarra|foice|adaga|espada|lanca|machado|lamina|corte)/.test(t)) return 'lamina';
-  return 'impacto';
+// Tipo de dano pela arma/magia/ação — a física da descrição segue o tipo:
+// flecha PERFURA e atravessa (não afunda peito), corte ABRE, impacto
+// AFUNDA/quebra, fogo queima, gelo congela, raio eletrocuta etc.
+function damageTypeOf(attackName = '', actionText = '', attacker = null) {
+  const sheetDamage = (attacker?.attacks || [])
+    .find((a) => normalizeText(a.name) === normalizeText(attackName))?.damage || '';
+  const t = normalizeText(`${attackName} ${actionText} ${sheetDamage}`);
+  if (/\b(perfurante|piercing)\b/.test(t)) return 'perfurante';
+  if (/\b(cortante|slashing)\b/.test(t)) return 'cortante';
+  if (/\b(contundente|bludgeoning)\b/.test(t)) return 'contundente';
+  const rules = [
+    ['fogo', /(raio de fogo|bola de fogo|maos flamejantes|chama|fogo|inciner|queim|dragao vermelho|sopro de fogo)/],
+    ['gelo', /(raio de gelo|cone de frio|gelo|frio|congel|nevasca|dragao branco)/],
+    ['raio', /(relampago|raio eletrico|choque|eletric|descarga|dragao azul|dragao de bronze)/],
+    ['acido', /(acido|respingo acido|corroi|corros|dragao negro|dragao de cobre)/],
+    ['veneno', /(veneno|nuvem de veneno|envenen|toxina|dragao verde)/],
+    ['necrotico', /(necrotico|toque vampirico|drenar vida|energia da morte|murchar)/],
+    ['radiante', /(radiante|chama sagrada|golpe divino|punicao divina|luz sagrada)/],
+    ['psiquico', /(psiquico|zombaria|mente|pesadelo|dissonancia)/],
+    ['trovejante', /(trovejante|estrondo|onda de trovao|trovao|onda sonora)/],
+    ['forca', /(explosao mistica|missil magico|misseis magicos|forca arcana|energia arcana|rajada mistica)/],
+    ['agua', /(jato de agua|onda de agua|agua|tsunami|geiser|esfera de agua)/],
+    ['terra', /(moldar terra|pedra|rocha|terremoto|deslizamento|punho de pedra|espinho de pedra)/],
+    ['ar', /(rajada de vento|vento|furacao|tornado|ar cortante|lamina de ar|onda de ar)/],
+    ['perfurante', /(arco|flecha|besta|virote|adaga|lanca|pique|rapieira|florete|tridente|dardo|mordida|presa|ferrao|chifre|picareta|arremesso de lanca)/],
+    ['cortante', /(espada|cimitarra|machado|foice|lamina|corte|talho|garra|garras|alabarda|gladio|katana|machadinha)/],
+    ['contundente', /(soco|punho|chute|joelhada|cotovelada|golpe desarmado|palma|martelo|clava|macete|cajado|bordao|cauda|pancada|impacto|pedrada|funda)/],
+  ];
+  for (const [type, re] of rules) if (re.test(t)) return type;
+  return 'contundente';
 }
-// Gore com física, proporcional: raspão < golpe sólido < golpe brutal <
-// crítico/morte. Só chamado em combate (contra inimigos; monstros contra
-// jogadores recebem descrição física mais contida).
+function attackKind(attackName = '', actionText = '') {
+  const type = damageTypeOf(attackName, actionText);
+  return { perfurante: 'lamina', cortante: 'lamina', contundente: 'impacto',
+    fogo: 'fogo' }[type] || 'magia';
+}
+// Física por tipo de dano, proporcional: raspão < forte < brutal < mortal.
+// Vale para jogador e monstro; contra jogador a descrição é mais contida,
+// mas o TIPO continua certo (flecha perfura, fogo queima...).
+const DAMAGE_PHYSICS = {
+  perfurante: {
+    leve: (n) => `A ponta perfura a carne de ${n} e fica cravada, um fio de sangue escorrendo em volta da haste.`,
+    forte: (n, pr) => `A perfuração é funda: entra rasgando músculo e ${pr} grita, sangue pulsando pelo furo a cada batida do coração.`,
+    brutal: (n, pr) => `Atravessa ${n} de um lado ao outro: a ponta sai pelas costas pingando sangue, ${pr} fica um instante no projétil, tossindo sangue.`,
+    mortal: (n, pr, morto) => `O projétil perfura o peito de ${n}, atravessa coração e pulmão e sai pelas costas cravando no que houver atrás; ${pr} olha para a haste tremendo, cospe sangue e desaba ${morto}.`,
+  },
+  cortante: {
+    leve: (n) => `O corte abre um talho raso em ${n}, sangue escorrendo em fio pelo fio da lâmina.`,
+    forte: (n, pr) => `O corte é fundo e feio: a carne se abre, sangue escorre sem parar e ${pr} recua segurando o lado cortado.`,
+    brutal: (n, pr) => `A lâmina abre um talho profundo em ${n}, sangue espirrando em arco; ${pr} grita com a carne exposta, quase sem conseguir se manter de pé.`,
+    mortal: (n, pr, morto) => `O corte abre ${n} de um lado ao outro; ${pr} tenta segurar as próprias entranhas, cambaleia e cai ${morto} numa poça de sangue.`,
+  },
+  contundente: {
+    leve: (n) => `O impacto pega ${n} com um baque seco, deixando um hematoma escuro se formando na hora.`,
+    forte: (n, pr) => `O impacto faz ${n} perder o ar e cuspir sangue; uma costela quebra com um estalo audível e ${pr} cambaleia.`,
+    brutal: (n, pr) => `O golpe afunda o peito de ${n}: costelas quebram com estalos secos, ${pr} cospe sangue e voa para trás, o corpo dobrado em volta do impacto.`,
+    mortal: (n, pr, morto) => `O impacto é absurdo: o peito de ${n} afunda para dentro com o estalo das costelas, a força atravessa o corpo e abre um buraco nas costas, espirrando sangue e fragmentos de osso. ${n} cai ${morto} antes de entender o que aconteceu.`,
+  },
+  fogo: {
+    leve: (n) => `As chamas lambem ${n} e deixam a pele avermelhada e bolhando, com cheiro de pelo queimado.`,
+    forte: (n, pr) => `O fogo pega em ${n} e queima roupa e pele num chiado horrível; ${pr} bate nas chamas, gritando.`,
+    brutal: (n, pr) => `As chamas grudam em ${n}: pele borbulhando e estourando, roupa e cabelo em fogo, ${pr} se debate enquanto a carne queima.`,
+    mortal: (n, pr, morto) => `${n} vira uma tocha viva: pele estourando, gordura chiando e o cheiro de carne queimada tomando o ar até o corpo carbonizado desabar ${morto}.`,
+  },
+  gelo: {
+    leve: (n) => `O frio morde a pele de ${n}, deixando uma mancha branca de geada que arde como queimadura.`,
+    forte: (n, pr) => `O gelo se espalha pelo corpo de ${n}: a pele racha, os músculos travam de frio e ${pr} treme sem controle.`,
+    brutal: (n, pr) => `Uma crosta de gelo cobre ${n}, a carne congelando e enegrecendo por baixo; cada movimento estala como vidro quebrando.`,
+    mortal: (n, pr, morto) => `${n} congela por dentro: o sangue vira gelo nas veias, o corpo endurece numa estátua rachada e tomba ${morto}, partindo em pedaços.`,
+  },
+  raio: {
+    leve: (n) => `A descarga estala em ${n}, deixando uma marca de queimadura em forma de raiz e o cabelo em pé.`,
+    forte: (n, pr) => `O raio atravessa ${n} num clarão: os músculos contraem de uma vez, ${pr} cai de joelhos fumegando.`,
+    brutal: (n, pr) => `A eletricidade cozinha ${n} por dentro: pele fumegando, espasmos violentos e cheiro de ozônio e carne queimada.`,
+    mortal: (n, pr, morto) => `O raio frita ${n} instantaneamente: o corpo convulsiona, os olhos estouram de luz e o cadáver cai fumegando, ${morto}, com marcas de raio pela pele.`,
+  },
+  acido: {
+    leve: (n) => `O ácido respinga em ${n} e começa a borbulhar, comendo a pele em pontinhos fumegantes.`,
+    forte: (n, pr) => `O ácido corrói a carne de ${n} num chiado contínuo, abrindo feridas que fumegam e não param de queimar.`,
+    brutal: (n, pr) => `A carne de ${n} derrete sob o ácido: pele e músculo escorrem, expondo osso, enquanto ${pr} grita se debatendo.`,
+    mortal: (n, pr, morto) => `${n} se dissolve: o ácido come rosto, peito e entranhas até restar uma massa fumegante no chão — ${morto}, irreconhecível.`,
+  },
+  veneno: {
+    leve: (n) => `O veneno arde nas veias de ${n}, deixando a pele em volta do ferimento roxa e inchada.`,
+    forte: (n, pr) => `O veneno se espalha: veias escuras sobem pelo corpo de ${n}, ${pr} sua frio e cospe espuma.`,
+    brutal: (n, pr) => `O corpo de ${n} entra em colapso pelo veneno: convulsões, sangue saindo pelos olhos e pela boca, a pele manchada de roxo.`,
+    mortal: (n, pr, morto) => `O veneno para o coração de ${n}: ${pr} convulsiona uma última vez, espuma e sangue na boca, e apaga ${morto} com as veias pretas pelo corpo.`,
+  },
+  necrotico: {
+    leve: (n) => `A energia necrótica murcha a pele de ${n} onde toca, deixando uma mancha cinzenta e fria.`,
+    forte: (n, pr) => `A vida é drenada de ${n}: a carne murcha e enegrece, ${pr} envelhece anos em segundos, cambaleando.`,
+    brutal: (n, pr) => `O necrose se espalha por ${n}: pele apodrecendo e caindo, músculos secando, o cheiro de morte tomando o ar.`,
+    mortal: (n, pr, morto) => `${n} apodrece em pé: a carne murcha, cai dos ossos e o corpo desaba ${morto} como um cadáver de semanas.`,
+  },
+  radiante: {
+    leve: (n) => `A luz sagrada queima ${n} como sol concentrado, deixando a pele marcada e fumegante.`,
+    forte: (n, pr) => `O fulgor radiante cega e queima ${n}: a pele borbulha onde a luz toca e ${pr} recua cobrindo os olhos.`,
+    brutal: (n, pr) => `A luz atravessa ${n} como lanças de sol: carne cauterizada, olhos queimados e o corpo fumegando por dentro.`,
+    mortal: (n, pr, morto) => `${n} é consumido pela luz: o corpo incandesce, racha em fissuras brilhantes e desaba ${morto} em cinzas luminosas.`,
+  },
+  psiquico: {
+    leve: (n) => `A dor explode dentro da cabeça de ${n}: visão turva, zumbido nos ouvidos e sangue escorrendo pelo nariz.`,
+    forte: (n, pr) => `A mente de ${n} é rasgada por dentro: ${pr} grita segurando a cabeça, sangue saindo pelos ouvidos.`,
+    brutal: (n, pr) => `O ataque psíquico frita o cérebro de ${n}: convulsões, olhos virando e sangue jorrando de nariz e ouvidos.`,
+    mortal: (n, pr, morto) => `A mente de ${n} se apaga de uma vez: os olhos ficam vazios, o corpo tomba ${morto} sem um arranhão por fora — por dentro, nada restou.`,
+  },
+  trovejante: {
+    leve: (n) => `A onda sonora bate em ${n} como um soco no peito, deixando os ouvidos zunindo.`,
+    forte: (n, pr) => `O estrondo arrebenta os tímpanos de ${n} e joga ${pr} para trás, sangue escorrendo pelos ouvidos.`,
+    brutal: (n, pr) => `A pressão do trovão esmaga ${n} por dentro: costelas trincam, órgãos sangram e ${pr} cospe sangue atordoado.`,
+    mortal: (n, pr, morto) => `A onda trovejante estoura ${n} por dentro: o peito colapsa, sangue jorra por boca e ouvidos e o corpo cai ${morto} antes do eco acabar.`,
+  },
+  agua: {
+    leve: (n) => `O jato de água bate em ${n} e o encharca, tirando o fôlego por um instante.`,
+    forte: (n, pr) => `A onda acerta ${n} em cheio: ${pr} é arrastado alguns passos, tossindo água e sem ar.`,
+    brutal: (n, pr) => `A água esmaga ${n} contra o chão como uma parede líquida; ${pr} se levanta cuspindo água e sangue.`,
+    mortal: (n, pr, morto) => `A onda engole ${n}: o corpo é lançado, bate e fica imóvel na poça, ${morto}, afogado em terra firme.`,
+  },
+  terra: {
+    leve: (n) => `A pedra raspa em ${n} e levanta poeira, deixando um corte sujo de terra.`,
+    forte: (n, pr) => `O impacto de pedra quebra o equilíbrio de ${n}: ${pr} cambaleia coberto de poeira e sangue.`,
+    brutal: (n, pr) => `A rocha acerta ${n} como um aríete: ossos trincam, o chão treme e ${pr} cospe sangue e terra.`,
+    mortal: (n, pr, morto) => `A terra se fecha sobre ${n}: a pedra esmaga o corpo contra o chão e ${pr} não se levanta mais, ${morto} sob os escombros.`,
+  },
+  ar: {
+    leve: (n) => `A rajada de ar corta o rosto de ${n} como papel, deixando linhas finas de sangue.`,
+    forte: (n, pr) => `O vento acerta ${n} como uma parede invisível e joga ${pr} para trás, sem ar nos pulmões.`,
+    brutal: (n, pr) => `As lâminas de ar rasgam ${n} em vários cortes de uma vez; ${pr} gira no redemoinho sangrando.`,
+    mortal: (n, pr, morto) => `O furacão despedaça ${n}: o corpo é lançado longe, quebrado, e cai ${morto} no silêncio depois do vento.`,
+  },
+  forca: {
+    leve: (n) => `A energia de força bate em ${n} como um aríete invisível, deixando um hematoma profundo.`,
+    forte: (n, pr) => `A rajada de força joga ${n} para trás com um baque que trinca osso e tira todo o ar dos pulmões.`,
+    brutal: (n, pr) => `A energia arrebenta ${n}: o corpo é lançado longe, ossos quebrando no impacto e sangue saindo pela boca.`,
+    mortal: (n, pr, morto) => `A força detona dentro de ${n}: o corpo estoura por dentro, sangue e vísceras espalhados, e o que sobra cai ${morto} em pedaços.`,
+  },
+};
 function goreDescription({ attacker, target, attackName = '', actionText = '', dmg = 0, before = 0, tier, killed = false, againstEnemy = true }) {
-  const kind = attackKind(attackName, actionText);
-  const pr = entityPronoun(target); // ela/dela ou ele/dele, conforme quem apanha
+  const type = damageTypeOf(attackName, actionText, attacker);
+  const physics = DAMAGE_PHYSICS[type] || DAMAGE_PHYSICS.contundente;
+  const pr = entityPronoun(target);
   const morto = adjGender(target, 'morto', 'morta');
   const ratio = target.maxHp ? dmg / target.maxHp : 0;
   const brutal = tier?.id === 'critico' || ratio >= 0.6;
   const forte = tier?.id === 'sucesso-alto' || ratio >= 0.35;
   if (!againstEnemy) {
-    if (killed) return `${target.name} desaba, fora de combate.`;
-    if (brutal) return `O golpe pega ${target.name} em cheio: o impacto dobra o corpo, o ar sai dos pulmões e o sangue escorre pelo ferimento aberto.`;
-    if (forte) return `O impacto sacode ${target.name} ${adjGender(target, 'inteiro', 'inteira')} e abre um ferimento feio, sangrando.`;
-    if (tier?.id === 'sucesso-raspando') return `Raspa de leve: um corte superficial em ${target.name}, mais susto e ardor do que dano sério.`;
-    return `O golpe acerta ${target.name} com um baque seco e um fio de sangue.`;
+    if (killed) return `${target.name} desaba, fora de combate. ${physics.forte(target.name, pr)}`;
+    if (brutal) return physics.brutal(target.name, pr);
+    if (forte) return physics.forte(target.name, pr);
+    if (tier?.id === 'sucesso-raspando') return `Raspa de leve: ${physics.leve(target.name, pr)}`;
+    return physics.leve(target.name, pr);
   }
-  if (killed && brutal) {
-    if (kind === 'impacto') return `O impacto é absurdo: o peito de ${target.name} afunda para dentro com o estalo das costelas, a força atravessa o corpo e abre um buraco nas costas, espirrando sangue e fragmentos de osso. ${target.name} cai ${morto} antes de entender o que aconteceu.`;
-    if (kind === 'lamina') return `A lâmina entra fundo e sai do outro lado: ${target.name} fica ${adjGender(target, 'preso', 'presa')} um instante no aço, sangue jorrando pela boca e pelo corte, até escorregar ${morto} para o chão.`;
-    if (kind === 'fogo') return `${target.name} vira uma tocha viva: pele estourando, gordura chiando e o cheiro de carne queimada tomando o ar até o corpo carbonizado desabar.`;
-    if (kind === 'magia') return `A energia detona dentro de ${target.name}: o corpo estoura por dentro, sangue e vísceras espalhados pela parede, e o que sobra cai em pedaços.`;
-    if (kind === 'mordida') return `As presas rasgam a garganta de ${target.name} e arrancam um pedaço inteiro; o sangue jorra em arco enquanto o corpo convulsiona e apaga.`;
-  }
-  if (killed) {
-    if (kind === 'lamina') return `O corte abre ${target.name} de um lado ao outro; ${pr} tenta segurar as próprias entranhas, cambaleia e cai ${morto} numa poça de sangue.`;
-    if (kind === 'fogo') return `${target.name} cai queimando, rolando no chão até parar de se mexer, a pele enegrecida e fumegante.`;
-    return `O golpe final quebra ${target.name} por dentro — ossos estalam, sangue sai pela boca e o corpo desaba sem vida.`;
-  }
-  if (brutal) {
-    if (kind === 'impacto') return `O golpe afunda o peito de ${target.name}: costelas quebram com estalos secos, ${pr} cospe sangue e voa para trás, o corpo dobrado em volta do impacto.`;
-    if (kind === 'lamina') return `A lâmina abre um talho profundo em ${target.name}, sangue espirrando em arco; ${pr} grita segurando o corte, com a carne exposta.`;
-    if (kind === 'fogo') return `As chamas grudam em ${target.name}: pele borbulhando, roupa e cabelo em fogo, ${pr} se debate gritando enquanto a carne queima.`;
-    if (kind === 'magia') return `A energia arrebenta ${target.name} por dentro: ${pr} é ${adjGender(target, 'lançado', 'lançada')} para trás cuspindo sangue, com o corpo fumegando pelo impacto.`;
-    return `As presas afundam fundo e rasgam ao sair, levando um naco de carne; o sangue escorre grosso pelo ferimento de ${target.name}.`;
-  }
-  if (forte) {
-    if (kind === 'impacto') return `O impacto faz ${target.name} perder o ar e cuspir sangue; uma costela quebra com um estalo audível e ${pr} cambaleia, ${adjGender(target, 'pálido', 'pálida')}.`;
-    if (kind === 'lamina') return `O corte é fundo e feio: sangue escorre sem parar pelo ferimento de ${target.name}, que recua segurando o lado cortado.`;
-    if (kind === 'fogo') return `O fogo pega em ${target.name} e queima roupa e pele num chiado horrível; ${pr} bate nas chamas, gritando.`;
-    return `O golpe abre um ferimento sério em ${target.name}, sangue escorrendo e o corpo tremendo com o choque.`;
-  }
-  if (tier?.id === 'sucesso-raspando') return `Acerta raspando: um corte superficial em ${target.name}, um fio de sangue e mais raiva do que dano — mas acertou.`;
-  return `O golpe pega ${target.name} com um baque úmido e abre um ferimento que sangra; ${pr} rosna e continua de pé, com ${target.hp} PV.`;
+  if (killed) return physics.mortal(target.name, pr, morto);
+  if (brutal) return physics.brutal(target.name, pr);
+  if (forte) return physics.forte(target.name, pr);
+  const reactions = [
+    `${target.name} rosna de dor e se recompõe, de olho em quem atacou.`,
+    `${target.name} cambaleia dois passos, balança a cabeça e volta à guarda.`,
+    `Um grito escapa de ${target.name}, que aperta o ferimento e não recua.`,
+    `${target.name} cospe no chão, furioso, e procura uma abertura para revidar.`,
+    `Os olhos de ${target.name} se arregalam com o impacto antes de estreitarem de raiva.`,
+  ];
+  const reaction = reactions[Math.abs(dmg * 7 + before * 3 + target.hp) % reactions.length];
+  if (tier?.id === 'sucesso-raspando')
+    return `Acerta raspando: ${physics.leve(target.name, pr)} Mais raiva do que dano — mas acertou. ${reaction} Continua de pé com ${target.hp} PV.`;
+  return `${physics.leve(target.name, pr)} ${reaction} Continua de pé com ${target.hp} PV.`;
 }
 // Registra e narra a consequência escalonada de um ataque (jogador ou monstro).
 // O dano principal já foi aplicado pelo chamador; aqui entram condição,
@@ -1426,6 +1791,17 @@ function applyCombatOutcome(room, { attacker, target, roll, total, ac, dmg = 0, 
     effect = 'Erra por pouco — sem punição, só o vento do golpe e o inimigo de olhos arregalados.';
   }
   const gore = tier.ok ? goreDescription({ attacker, target, attackName, actionText, dmg, before, tier, killed, againstEnemy }) : '';
+  if (room.combat) {
+    const prev = room.combat.lastClash || {};
+    room.combat.lastClash = { ...prev,
+      attackerKind: prev.attackerKind || (againstEnemy ? 'player' : 'monster'),
+      attackerId: prev.attackerId || attacker.id,
+      targetKind: prev.targetKind || (againstEnemy ? 'monster' : 'player'),
+      targetId: prev.targetId || target.id,
+      effectType: damageTypeOf(attackName, actionText, attacker),
+      hit: !!tier.ok, crit: tier.id === 'critico', killed: !!killed,
+      healed: false, dmg, at: Date.now() };
+  }
   const story = ensureStory(room);
   story.lastOutcome = { kind: 'attack', tier: tier.id, label: tier.label, roll, total, target: ac, actor: attacker.name, targetName: target.name, dmg, effect: effect || gore };
   remember(room, `Ataque de ${attacker.name} contra ${target.name}: ${tier.label} (d20=${roll}, total ${total} vs CA ${ac}, ${dmg} de dano)${effect ? ` — ${effect}` : ''}`);
@@ -1551,11 +1927,19 @@ function sceneSituation(room) {
 // gerado por IA sai deformado ("medonha", nas palavras do Gabriel) — então
 // pessoas só longe, de costas ou em silhueta, sem rosto visível.
 const SCENE_IMAGE_STYLE = 'wide cinematic establishing shot, environment and architecture as the main subject, '
-  + 'any people are tiny in the background, seen from behind or as silhouettes, faces not visible, '
-  + 'no close-up faces, no portraits, no deformed faces, no deformed hands, natural human proportions, '
-  + 'photorealistic, ultra detailed, atmospheric depth, dramatic natural light, rich textures, '
-  + 'no text, no watermark, no logo, no cartoon, no illustration';
-const SCENE_IMAGE_VERSION = 'v2-sem-rostos';
+  + 'layered composition with storytelling foreground props, richly detailed midground and atmospheric background, '
+  + 'specific lived-in details: worn wood grain, chipped stone, moss and cracks, hanging herbs, candles and lanterns, '
+  + 'scattered everyday objects, footprints, drag marks and traces of recent activity, '
+  + 'individual materials readable at a glance: rough timber, hammered iron, wet leather, coarse cloth, tarnished brass, '
+  + 'volumetric light rays through dust or fog, warm practical light sources against cool shadows, '
+  + 'weather, season and time of day clearly readable, wet or dusty surfaces with realistic reflections, '
+  + 'sense of scale and depth, distant landmarks and layered silhouettes on the horizon, '
+  + 'any people or creatures are small in the background, seen from behind or as silhouettes, faces not visible, '
+  + 'no close-up faces, no portraits, no deformed faces, no deformed hands, natural proportions, '
+  + 'photorealistic, ultra detailed, 35mm cinematic lens, deep depth of field, atmospheric depth, '
+  + 'dramatic natural light, rich textures, muted medieval color palette with golden highlights, '
+  + 'no text, no watermark, no logo, no cartoon, no illustration, no modern objects';
+const SCENE_IMAGE_VERSION = 'v4-cenario-detalhado-realista';
 function sceneImageFor(room) {
   const story = ensureStory(room), stage = stageOf(room);
   const situation = sceneSituation(room);
@@ -1564,16 +1948,233 @@ function sceneImageFor(room) {
   const key = `${stage.id}:${situation}:${SCENE_IMAGE_VERSION}`;
   if (story.sceneImage?.key === key && story.sceneImage.url) return story.sceneImage;
   const situationPrompt = {
-    calm: '', celebration: 'festival lanterns and long feast tables, crowd as distant silhouettes seen from behind',
-    'knows-dungeon': 'a rough hand-drawn map, mugs and a candle on a wooden table seen from above, empty chairs',
-    'prisoner-free': 'an open iron cage with broken chains, warm light from the doorway, no people in foreground',
-  }[situation] || (situation.startsWith('combat') ? 'battle aftermath tension, drawn weapons and shields in the foreground, fighters as distant silhouettes in dust and torchlight'
-    : situation.startsWith('encounter') ? 'tense empty trail, fog and long shadows, danger approaching unseen' : '');
+    calm: 'quiet moment before the adventure, everyday life details, smoke curling from chimneys or candles',
+    celebration: 'festival lanterns and long feast tables full of food and mugs, banners, musicians as distant silhouettes seen from behind, confetti of flower petals in golden light',
+    'knows-dungeon': 'a rough hand-drawn map, mugs, a dagger pinning the parchment and a candle on a scarred wooden table seen from above, empty chairs pushed back',
+    'prisoner-free': 'an open iron cage with broken chains and a dropped key, warm light flooding from the doorway, straw and footprints on the stone floor, no people in foreground',
+  }[situation] || (situation.startsWith('combat') ? 'tense battle scene, detailed drawn weapons, shields, armor and creature silhouettes in the midground, kicked-up dust, sparks, splintered wood and torchlight, fighters and monsters as distant dynamic silhouettes mid-motion with readable poses, overturned furniture, scattered debris and dramatic rim light'
+    : situation.startsWith('encounter') ? 'tense trail or threshold, fog and long shadows, broken branches, fresh tracks and claw marks in the mud, crows taking flight, a detailed creature silhouette barely visible between trees or stone arches, danger approaching unseen' : '');
   const prompt = `${stage.prompt}${situationPrompt ? ', ' + situationPrompt : ''}, ${SCENE_IMAGE_STYLE}`;
   let seed = 0; for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000;
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1280&height=720&seed=${seed}&model=flux&nologo=true`;
   story.sceneImage = { key, url, prompt, fallback: stage.image, generatedAt: Date.now() };
   return story.sceneImage;
+}
+// Retratos no quadro de cena: QUALQUER NPC ou criatura falando/mencionado
+// na narração atual aparece com imagem e nome. Marta, Élio e goblin usam os
+// retratos oficiais locais; os demais ganham retrato gerado detalhado e
+// realista (URL determinística, com arte local de reserva se a geração
+// falhar/demorar). Na narração seguinte, sem menção, scene.portraits volta
+// vazio e o cliente restaura a imagem normal do cenário.
+const PORTRAIT_DESCRIPTIONS = {
+  marta: 'Marta, a taverneira ruiva do Javali Dourado, atrás do balcão com uma caneca de ferro',
+  elio: 'Élio, o caçador de manto verde com arco, aljava e olhar cansado de quem viu rastros na mata',
+  tomas: 'Tomás, prefeito medieval medroso mas honesto, roupas simples de vila, mãos torcidas de preocupação, pergaminho e chave da vila',
+  bruna: 'Bruna, ferreira forte e mãe preocupada, avental de couro chamuscado, martelo de forja, fuligem nas mãos e olhar determinado',
+  rak: 'Rak, chefe goblin vaidoso com medalhão sagrado roubado, coroa de sucata, dentes tortos e sorriso covarde',
+  pipo: 'Pipo, jovem aprendiz de ferreiro assustado mas corajoso, rosto sujo de fuligem, camisa rasgada e chave pesada na mão',
+  iara: 'Iara, druida jovem de cabelos trançados com folhas, manto de couro e tecido verde, cajado de madeira viva e olhar teimoso',
+  breno: 'Breno, capataz lenhador rude e honesto, barba espessa, camisa de lã, machado de lenha no ombro e mãos calejadas',
+  coruja: 'Coruja Velha, anciã meio-elfa de cabelos prateados, penas e contas no manto, olhos sábios e um pequeno pássaro no ombro',
+  'espirito-seiva': 'Espírito da Seiva, presença antiga de raízes retorcidas, casca rachada e seiva negra brilhante escorrendo como veias',
+  thrain: 'Thrain, patriarca anão de barba trançada com anéis de ferro, armadura cerimonial do clã e martelo ancestral',
+  dagna: 'Dagna, engenheira anã de óculos de latão, avental de ferramentas, mapa de túneis e chave inglesa pesada',
+  pip: 'Pip, kobold pequeno e covarde de escamas enferrujadas, picaretinha, capacete de mineiro torto e olhos arregalados',
+  sefira: 'Sefira, guia de cidade sombria com véu fino, lanterna velada, olhar triste e corajoso',
+  'mercador-nomes': 'Mercador de Nomes, figura elegante e sinistra com livro enorme de nomes, pena negra, anéis e sorriso de quem vende segredos',
+  'madre-veu': 'Madre Véu, sacerdotisa de véu roxo e sinos pequenos, antiga aventureira com olhar hesitante e símbolos de culto',
+  'capita-mare': 'Capitã Maré, pirata experiente de casaco gasto pelo sal, sabre, chapéu de capitã e olhar de tempestade',
+  'tomas-mar': 'Tomás do Mar, faroleiro idoso de barba grisalha, casaco encerado, lanterna de farol e chapéu torcido nas mãos',
+  lirien: 'Lirien, embaixadora élfica elegante de cabelos claros, manto azul-prateado, joia élfica e postura serena',
+  'espirito-da-seiva': 'Espírito da Seiva, presença antiga de raízes retorcidas, casca rachada e seiva negra brilhante escorrendo como veias',
+  'coruja-velha': 'Coruja Velha, anciã meio-elfa de cabelos prateados, penas e contas no manto, olhos sábios e um pequeno pássaro no ombro',
+  'mercador-de-nomes': 'Mercador de Nomes, figura elegante e sinistra com livro enorme de nomes, pena negra, anéis e sorriso de quem vende segredos',
+  'capita-mare': 'Capitã Maré, pirata experiente de casaco gasto pelo sal, sabre, chapéu de capitã e olhar de tempestade',
+  'tomas-do-mar': 'Tomás do Mar, faroleiro idoso de barba grisalha, casaco encerado, lanterna de farol e chapéu torcido nas mãos',
+  goblin: 'goblin batedor de pele verde detalhada, orelhas longas, olhos âmbar, dentes tortos, capuz de couro gasto e cimitarra',
+  kobold: 'kobold mineiro de escamas enferrujadas, focinho estreito, olhos grandes, picareta e armadura de sucata',
+  wolf: 'lobo faminto de pelagem cinzenta molhada, olhos inteligentes, presas à mostra e cicatrizes no focinho',
+  dragon: 'dragão antigo majestoso de escamas detalhadas, chifres, olhos incandescentes e fumaça saindo das narinas',
+  ogre: 'ogro enorme de pele grossa, mandíbula pesada, clava de tronco e roupas de couro remendado',
+  orc: 'orc guerreiro de presas inferiores, pele verde-acinzentada, cicatrizes de batalha e armadura de couro e ferro',
+  troll: 'troll alto de pele verrugosa, braços longos, garras e olhar faminto sob uma ponte de pedra',
+  giant: 'gigante colossal de barba e peles, pele curtida pelo vento, machado enorme e olhar antigo',
+  undead: 'morto-vivo de armadura antiga corroída, olhos vazios brilhando e tecido funerário rasgado',
+  elemental: 'elemental primordial de pedra, magma, vento e energia arcana girando em forma humanoide',
+  cultist: 'cultista de véu roxo com sino ritual, adaga curva, símbolos bordados e olhar fanático',
+  pirate: 'pirata da névoa com sabre, casaco molhado, lenço na cabeça e cicatriz de batalha naval',
+  guard: 'guarda de vila medieval com lança, elmo simples, tabardo gasto e expressão tensa',
+  spider: 'aranha gigante de carapaça detalhada, olhos múltiplos, presas com veneno e teias na escuridão',
+  bear: 'urso pardo enorme de pelagem espessa, cicatrizes, garras longas e fôlego visível no frio',
+  boar: 'javali selvagem de presas curvas, cerdas duras, lama no focinho e olhos furiosos',
+  snake: 'serpente gigante de escamas iridescentes, língua bifurcada e olhos hipnóticos',
+  minotaur: 'minotauro musculoso de chifres enormes, anel no focinho, machado de batalha e pele marcada',
+  witch: 'bruxa de chalé na mata com manto escuro, ervas, amuletos de osso e olhar penetrante',
+};
+const CREATURE_PORTRAITS = [
+  { id: 'rak', name: 'Rak, o chefe goblin', short: 'Rak', role: 'Chefe goblin', pattern: /\b(rak|chefe goblin|chefe dos goblins)\b/i },
+  { id: 'goblin', name: 'Goblin', short: 'Goblin', role: 'Criatura goblin', pattern: /\bgoblins?\b|\bgoblina\b/i },
+  { id: 'kobold', name: 'Kobold', short: 'Kobold', role: 'Criatura kobold', pattern: /\bkobolds?\b/i },
+  { id: 'wolf', name: 'Lobo', short: 'Lobo', role: 'Fera da floresta', pattern: /\blobos?\b/i },
+  { id: 'dragon', name: 'Dragão', short: 'Dragão', role: 'Dragão antigo', pattern: /\bdrag(?:ão|ões|ao|oes|oa)\b/i },
+  { id: 'ogre', name: 'Ogro', short: 'Ogro', role: 'Gigante ogro', pattern: /\bogr[oa]s?\b/i },
+  { id: 'orc', name: 'Orc', short: 'Orc', role: 'Guerreiro orc', pattern: /\borcs?\b|\borca\b/i },
+  { id: 'troll', name: 'Troll', short: 'Troll', role: 'Troll faminto', pattern: /\btrolls?\b|\btrasgos?\b/i },
+  { id: 'giant', name: 'Gigante', short: 'Gigante', role: 'Gigante colossal', pattern: /\bgigantes?\b/i },
+  { id: 'undead', name: 'Morto-vivo', short: 'Morto-vivo', role: 'Morto-vivo', pattern: /\b(esqueletos?|zumbis?|vampiros?|mortos?-vivos?|mortas?-vivas?|lich|fantasmas?|apariç(?:ão|ões)|aparic(?:ao|oes))\b/i },
+  { id: 'elemental', name: 'Elemental', short: 'Elemental', role: 'Elemental primordial', pattern: /\b(elementais|elemental|demônios?|demonios?|diab[oa]s?)\b/i },
+  { id: 'cultist', name: 'Cultista', short: 'Cultista', role: 'Cultista do véu roxo', pattern: /\bcultistas?\b/i },
+  { id: 'pirate', name: 'Pirata', short: 'Pirata', role: 'Pirata da névoa', pattern: /\bpiratas?\b/i },
+  { id: 'guard', name: 'Guarda', short: 'Guarda', role: 'Guarda da vila', pattern: /\bguardas?\b/i },
+  { id: 'spider', name: 'Aranha gigante', short: 'Aranha gigante', role: 'Aranha gigante', pattern: /\baranhas?(?:\s+gigantes?)?\b/i },
+  { id: 'bear', name: 'Urso', short: 'Urso', role: 'Fera da mata', pattern: /\burs[oa]s?\b/i },
+  { id: 'boar', name: 'Javali', short: 'Javali', role: 'Fera selvagem', pattern: /\bjava(?:li|lis)\b/i },
+  { id: 'snake', name: 'Serpente', short: 'Serpente', role: 'Serpente gigante', pattern: /\b(serpentes?|cobras?)\b/i },
+  { id: 'minotaur', name: 'Minotauro', short: 'Minotauro', role: 'Minotauro', pattern: /\bminotauros?\b/i },
+  { id: 'witch', name: 'Bruxa', short: 'Bruxa', role: 'Bruxa da mata', pattern: /\bbrux[oa]s?\b/i },
+];
+const escapeRegExp = (value) => String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const portraitSlug = (value) => String(value || 'npc').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'npc';
+function generatedPortraitUrl(entity, campaignId = '') {
+  const subject = PORTRAIT_DESCRIPTIONS[entity.id]
+    || `${entity.name}${entity.role ? `, ${entity.role}` : ''}, personagem de fantasia medieval com roupas, equipamento e expressão próprios`;
+  const prompt = `photorealistic cinematic fantasy portrait of ${subject}, head and shoulders, face clearly visible and centered, `
+    + 'expressive eyes, detailed skin, hair, fabric, leather and metal textures, characterful natural anatomy, '
+    + 'torchlit medieval environment softly blurred in the background, warm golden practical light against cool shadows, '
+    + 'muted medieval color palette, ultra detailed, 85mm portrait lens, shallow depth of field, '
+    + 'no deformed face, no extra fingers, no text, no watermark, no logo, no cartoon, no illustration, no modern objects';
+  const key = `${campaignId}:${entity.id}:${entity.name}:retrato-v1`;
+  let seed = 0; for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000;
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&seed=${seed}&model=flux&nologo=true`;
+}
+function entityPortrait(entity, campaignId = '') {
+  const official = entity.id === 'marta' ? '/npc-marta.jpg'
+    : entity.id === 'elio' ? '/npc-elio.jpg'
+    : ['goblin', 'rak'].includes(entity.id) ? '/goblin.jpg' : null;
+  const localArt = typeof entity.art === 'string' && entity.art.startsWith('/') ? entity.art : null;
+  const generated = !official && !(localArt && /\.(jpg|jpeg|png)$/i.test(localArt));
+  const art = official || (generated ? generatedPortraitUrl(entity, campaignId) : localArt);
+  const artFallback = official ? (entity.id === 'goblin' || entity.id === 'rak' ? '/goblin.svg' : '/aventureiro.svg')
+    : localArt || (entity.kind === 'creature' ? '/goblin.svg' : '/aventureiro.svg');
+  return { id: entity.id, name: entity.name, short: entity.short || entity.name,
+    role: entity.role || '', kind: entity.kind || 'npc', art, artFallback,
+    artFocus: entity.artFocus || { x: 50, y: entity.id === 'goblin' || entity.id === 'rak' ? 28 : 20 },
+    generated, official: !!official,
+    alt: `${official ? 'Retrato oficial' : 'Retrato'} de ${entity.name}` };
+}
+function npcPortrait(npc, campaignId = '') { return entityPortrait({ ...npc, kind: 'npc' }, campaignId); }
+function portraitRoleFromName(name, fallback = '') {
+  const parts = String(name || '').split(',');
+  return fallback || (parts.length > 1 ? parts.slice(1).join(',').trim() : '');
+}
+function portraitCandidates(room) {
+  const campaign = campaignOf(room);
+  const named = [
+    ...(campaign.id === DEFAULT_CAMPAIGN_ID ? NPCS : []),
+    ...(campaign.npcDefs || []),
+    ...ensureStory(room).customNpcs.map((n) => ({ ...n, short: n.name.split(' ')[0] })),
+  ].map((npc) => ({ ...npc, kind: 'npc', role: npc.role || portraitRoleFromName(npc.name),
+    aliases: [...new Set([npc.short, npc.name, String(npc.name || '').split(',')[0],
+      npc.id === 'marta' ? 'taverneira' : '', npc.id === 'elio' ? 'caçador' : '',
+      npc.id === 'tomas' ? 'prefeito' : '', npc.id === 'bruna' ? 'ferreira' : '',
+      npc.id === 'capita-mare' ? 'Capitã Maré' : '', npc.id === 'mercador-nomes' ? 'Mercador de Nomes' : '']
+      .filter(Boolean))] }));
+  const combat = (room.combat?.monsters || []).map((monster) => {
+    const known = named.find((n) => n.id === monster.npcId);
+    const creature = CREATURE_PORTRAITS.find((c) => c.pattern.test(monster.name || ''));
+    return { ...(known || {}), id: monster.npcId || creature?.id || portraitSlug(monster.name),
+      name: monster.name, short: monster.short || known?.short || monster.name,
+      role: monster.hp <= 0 ? 'Derrotado em combate' : (known?.role || creature?.role || 'Em combate'),
+      kind: known ? 'npc' : 'creature', art: monster.art, artFocus: monster.artFocus,
+      aliases: [...new Set([monster.name, monster.short, known?.short].filter(Boolean))],
+      monsterId: monster.id, hp: monster.hp };
+  });
+  const creatures = CREATURE_PORTRAITS.map((c) => ({ ...c, kind: 'creature', aliases: [c.short, c.name] }));
+  return [...combat, ...named, ...creatures];
+}
+function mentionedNpcPortraits(room) {
+  const text = String(room.narration?.text || '');
+  if (!text && !room.narration?.voiceSegments?.length) return [];
+  // Abertura da campanha principal: o quadro apresenta quem está na taverna
+  // (Marta e Élio), não criaturas citadas só no background/objetivo.
+  if (room.narration?.kind === 'opening' && campaignOf(room).id === DEFAULT_CAMPAIGN_ID)
+    return ['marta', 'elio'].filter((id) => !deadNpcById(room, id))
+      .map((id) => npcPortrait(NPCS.find((n) => n.id === id), campaignOf(room).id));
+  const campaign = campaignOf(room);
+  const candidates = portraitCandidates(room);
+  const found = [];
+  const add = (candidate, at, span = 1, speaking = false) => {
+    if (!candidate || deadNpcById(room, candidate.id)) return;
+    found.push({ candidate, at, span, speaking,
+      specificity: Math.max(...(candidate.aliases || [candidate.name]).map((a) => String(a).length)) });
+  };
+  // Falando manda: segmentos de voz já atribuem a fala (inclusive marcação
+  // [voz:Nome] da IA), mesmo quando o nome não aparece fora das aspas.
+  for (const [index, segment] of (room.narration?.voiceSegments || []).entries()) {
+    if (!segment || segment.voice === 'narrator') continue;
+    const speaker = String(segment.speaker || '').trim();
+    const profile = String(segment.profile || '').trim();
+    let candidate = candidates.find((c) => speaker && (c.aliases || []).some((a) =>
+      new RegExp(`(?<![A-Za-zÀ-ÿ])${escapeRegExp(a)}(?![A-Za-zÀ-ÿ])`, 'i').test(speaker)))
+      || candidates.find((c) => profile && (c.id === profile || c.id === profile.replace('-chief', '')));
+    if (!candidate && speaker) candidate = { id: portraitSlug(speaker), name: speaker, short: speaker,
+      role: segment.voice === 'monster' ? 'Criatura falando na cena' : 'NPC falando na cena',
+      kind: segment.voice === 'monster' ? 'creature' : 'npc', aliases: [speaker] };
+    if (!candidate && profile) candidate = CREATURE_PORTRAITS.find((c) => c.id === profile)
+      ? { ...CREATURE_PORTRAITS.find((c) => c.id === profile), kind: 'creature' } : null;
+    add(candidate, -1000 + index, 1, true);
+  }
+  const excludedMention = (candidate, match) => {
+    const context = text.slice(Math.max(0, match.index - 45), match.index + match[0].length + 45);
+    // Nome de lugar/brasão e background não são criatura presente na cena:
+    // "Taverna do Javali Dourado" não invoca um javali; "criado por lobos"
+    // não coloca um lobo no quadro.
+    if (candidate.id === 'boar' && /javali dourado|brasão do javali|brasao do javali/i.test(context)) return true;
+    if (candidate.id === 'wolf' && /criado por lobos|intimidade com lobos|língua dos lobos|lingua dos lobos/i.test(context)) return true;
+    if (candidate.id === 'goblin' && /os goblins de pedra alta/i.test(context)) return true;
+    return false;
+  };
+  for (const candidate of candidates) {
+    if (candidate.pattern) {
+      const re = new RegExp(candidate.pattern.source, candidate.pattern.flags.includes('g') ? candidate.pattern.flags : candidate.pattern.flags + 'g');
+      for (const match of text.matchAll(re)) {
+        if (excludedMention(candidate, match)) continue;
+        add(candidate, match.index, match[0].length); break;
+      }
+      continue;
+    }
+    for (const alias of candidate.aliases || [candidate.name]) {
+      if (!alias || String(alias).length < 3) continue;
+      const match = new RegExp(`(?<![A-Za-zÀ-ÿ])${escapeRegExp(alias)}(?![A-Za-zÀ-ÿ])`, 'i').exec(text);
+      if (match) { add(candidate, match.index, match[0].length); break; }
+    }
+  }
+  const accepted = [], usedIds = new Set(), spans = [];
+  for (const item of found.sort((a, b) => a.at - b.at || b.specificity - a.specificity)) {
+    const key = item.candidate.id || portraitSlug(item.candidate.name);
+    if (usedIds.has(key)) continue;
+    if (!item.speaking && spans.some(([start, end]) => item.at < end && item.at + item.span > start)) continue;
+    usedIds.add(key); spans.push([item.at, item.at + item.span]);
+    accepted.push(entityPortrait(item.candidate, campaign.id));
+    if (accepted.length >= 3) break;
+  }
+  return accepted;
+}
+function presentNpcPortraits(room) {
+  const campaign = campaignOf(room);
+  const mentioned = mentionedNpcPortraits(room);
+  const byId = new Map(mentioned.map((p) => [p.id, p]));
+  if (campaign.id === DEFAULT_CAMPAIGN_ID) {
+    const stageId = stageOf(room).id;
+    if (['taverna', 'retorno'].includes(stageId) && !deadNpcById(room, 'marta'))
+      byId.set('marta', npcPortrait(NPCS.find((n) => n.id === 'marta'), campaign.id));
+    if (['taverna', 'vila'].includes(stageId) && !deadNpcById(room, 'elio'))
+      byId.set('elio', npcPortrait(NPCS.find((n) => n.id === 'elio'), campaign.id));
+  }
+  for (const candidate of portraitCandidates(room).filter((c) => c.monsterId && c.hp > 0))
+    if (!byId.has(candidate.id)) byId.set(candidate.id, entityPortrait(candidate, campaign.id));
+  return [...byId.values()].slice(0, 6);
 }
 function sceneOf(room, viewerCharId = null) {
   const story = ensureStory(room), s = stageOf(room), img = sceneImageFor(room);
@@ -1587,8 +2188,11 @@ function sceneOf(room, viewerCharId = null) {
     ? (story.aiSuggestions?.length && story.aiSuggestionsFor === turnCharId
       ? story.aiSuggestions : s.suggestions)
     : [];
+  const mentionedPortraits = mentionedNpcPortraits(room);
   return { id: s.id, title: s.title, place: s.place, objective: soloText(room, objectiveOf(room)), text: soloText(room, s.desc[0]),
     description: soloText(room, s.desc[0]), suggestions,
+    npcs: presentNpcPortraits(room), portraits: mentionedPortraits,
+    portrait: mentionedPortraits[0] || null,
     image: img.url, fallbackImage: img.fallback, imagePrompt: img.prompt, imageKey: img.key,
     campaign: publicCampaign(campaign), campaigns: campaignCatalog(),
     map: { image: WORLD.mapImage, world: WORLD.name, region: campaign.region,
@@ -1751,7 +2355,7 @@ function openingIntro(c, campaign, variant) {
   const place = campaign.place;
   const templates = [
     () => `${c.name}, ${c.cls} de nível ${c.level}, chegou a ${place} em busca de aventura e respostas.`,
-    () => `Quem também pisa em ${place} é ${c.name}${species ? `, ${species}` : ''}, ${c.cls} de nível ${c.level}${goal ? `, com um objetivo claro: ${goal}` : ', de olho no que este lugar esconde'}.`,
+    () => `Quem também pisa em ${place} é ${c.name}${species ? `, ${species}` : ''}, ${c.cls} de nível ${c.level}${appearanceText(c) ? ` (${appearanceText(c)})` : ''}${goal ? `, com um objetivo claro: ${goal}` : ', de olho no que este lugar esconde'}.`,
     () => `De outro caminho vem ${c.name}: ${c.cls} de nível ${c.level}${subclass ? ` (${subclass})` : ''}, que acaba de chegar a ${place}${goal ? ` para ${goal}` : ' e já fareja problema no ar'}.`,
     () => `${c.name} traz para ${place} suas habilidades de ${c.cls} (nível ${c.level})${past ? ` — e um ${past}` : goal ? ` — e uma meta: ${goal}` : ' — e a certeza de que algo está errado por aqui'}.`,
     () => `Entre os recém-chegados a ${place} está ${c.name}, ${c.cls} de nível ${c.level}${species ? `, ${species}` : ''}, ${goal ? `com a meta de ${goal}` : past ? `carregando um ${past}` : 'de olho aberto para o perigo'}.`,
@@ -2013,10 +2617,10 @@ function coinOffer(text) {
 // A ficha de combate nasce do papel do NPC; o mundo reage (guardas,
 // reputação, gente fugindo ou ajudando).
 const NPC_COMBAT_STATS = {
-  marta: { hp: 9, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a caneca de ferro', art: '/aventureiro.svg' },
+  marta: { hp: 9, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a caneca de ferro', art: '/npc-marta.jpg', artFocus: { x: 50, y: 18 } },
   tomas: { hp: 6, ac: 10, bonus: 1, dice: 4, dmgBonus: 0, attackName: 'tentar empurrar', art: '/aventureiro.svg' },
   bruna: { hp: 16, ac: 13, bonus: 4, dice: 8, dmgBonus: 2, attackName: 'golpear com o martelo de forja', art: '/aventureiro.svg' },
-  elio: { hp: 16, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'atirar com o arco', art: '/aventureiro.svg' },
+  elio: { hp: 16, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'atirar com o arco', art: '/npc-elio.jpg', artFocus: { x: 57, y: 20 } },
   pipo: { hp: 5, ac: 11, bonus: 2, dice: 4, dmgBonus: 0, attackName: 'tentar fugir e se defender', art: '/aventureiro.svg' },
   mercador: { hp: 9, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a adaga', art: '/aventureiro.svg' },
   cliente: { hp: 7, ac: 10, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a garrafa', art: '/aventureiro.svg' },
@@ -2038,7 +2642,10 @@ function npcCombatSpec(room, npc) {
   const base = NPC_COMBAT_STATS[npc.id]
     || { hp: 12, ac: 12, bonus: 3, dice: 6, dmgBonus: 2, attackName: 'se defender e contra-atacar', art: '/aventureiro.svg' };
   const populated = ['taverna', 'vila', 'tronco-alto', 'portao-ferro', 'salao-cla', 'oasis', 'portoes-notoria', 'mercado-sombras', 'porto-alandor'].includes(stageOf(room).id);
-  return { ...base, name: npc.name, short: npc.short || npc.name, pronoun: npc.pronoun || entityPronoun(npc), gender: npc.gender || (npc.pronoun === 'ela' ? 'f' : 'm'), npcId: npc.id, guardJoins: populated && !['rak', 'pipo'].includes(npc.id) };
+  const portrait = entityPortrait({ ...npc, kind: 'npc', art: base.art, artFocus: base.artFocus }, campaignOf(room).id);
+  return { ...base, art: portrait.art, artFallback: portrait.artFallback, artFocus: portrait.artFocus,
+    generatedArt: portrait.generated, officialArt: portrait.official,
+    name: npc.name, short: npc.short || npc.name, pronoun: npc.pronoun || entityPronoun(npc), gender: npc.gender || (npc.pronoun === 'ela' ? 'f' : 'm'), npcId: npc.id, guardJoins: populated && !['rak', 'pipo'].includes(npc.id) };
 }
 // Fala social bem-intencionada NUNCA é ataque: "só quero ajudar", "vim para
 // acabar com o sofrimento da cidade", "acabar com o problema/medo/a ameaça
@@ -2804,7 +3411,7 @@ function interpretActionInner(room, char, rawText) {
     if (char.gold < total)
       return { kind: 'narrate', advance: true, text: `${char.name} conta as moedas na frente de quem vende: ${char.gold} po — não basta para ${items.map(([n]) => n).join(' e ')} (${total} po). Quem vende cruza os braços: "Sem ouro, sem mercadoria. Mas aceito troca ou um favor em troca."` };
     char.gold -= total;
-    for (const [item, , q] of items) for (let i = 0; i < (q || 1); i++) char.equipment.push(item);
+    for (const [item, , q] of items) addInventoryItem(char, item, q || 1);
     remember(room, `${char.name} comprou ${items.map(([n]) => n).join(', ')} por ${total} po em ${s.place}; já está na ficha.`);
     return { kind: 'narrate', advance: true, text: `${char.name} negocia, paga ${total} po (restam ${char.gold} po) e sai de ${s.place} com ${items.map(([n]) => n).join(' e ')} — já anotado na ficha, pronto para usar. Quem vendeu ainda joga um conselho de graça: "Voltem vivos, ouviram?"` };
   }
@@ -2816,8 +3423,8 @@ function interpretActionInner(room, char, rawText) {
     const item = char.equipment.find((x) => x.toLowerCase().split(/[^a-zà-ÿ]+/)
       .filter((w) => w.length > 3).some((w) => t.includes(w)));
     if (ally && item) {
-      char.equipment.splice(char.equipment.indexOf(item), 1);
-      ensureCharacter(ally); ally.equipment.push(item);
+      const removedItem = removeInventoryItem(char, (name) => item.startsWith(name));
+      ensureCharacter(ally); if (removedItem) addInventoryItem(ally, removedItem, 1);
       remember(room, `${char.name} entregou ${item} para ${ally.name}.`);
       return { kind: 'narrate', advance: true, text: `${char.name} entrega ${item} para ${ally.name}, que guarda na própria mochila. O item sai da ficha de ${char.name} e entra na de ${ally.name}.` };
     }
@@ -2826,7 +3433,7 @@ function interpretActionInner(room, char, rawText) {
     // Entregar item da ficha para um NPC presente: sai da ficha de verdade.
     if (!ally && item && /(marta|taverneira|mercador|cliente|morador|prefeito|bruna|ferreira|élio|elio|caçador|cacador)/.test(tAddr)) {
       const recipient = npcFor(room, t);
-      char.equipment.splice(char.equipment.indexOf(item), 1);
+      removeInventoryItem(char, (name) => item.startsWith(name));
       remember(room, `${char.name} entregou ${item} para ${recipient.name}.`);
       return { kind: 'narrate', advance: true, text: `${char.name} entrega ${item} para ${recipient.name}, que pega o item com as duas mãos, ${recipient.pronoun === 'ela' ? 'surpresa' : 'surpreso'} com o gesto. O item sai da ficha de ${char.name}.` };
     }
@@ -2837,7 +3444,7 @@ function interpretActionInner(room, char, rawText) {
     const dropped = char.equipment.find((x) => x.toLowerCase().split(/[^a-zà-ÿ]+/)
       .filter((w) => w.length > 3).some((w) => t.includes(w)));
     if (dropped) {
-      char.equipment.splice(char.equipment.indexOf(dropped), 1);
+      removeInventoryItem(char, (name) => dropped.startsWith(name));
       remember(room, `${char.name} largou ${dropped} no chão em ${s.place}.`);
       return { kind: 'narrate', advance: true, text: `${char.name} joga ${dropped} no chão de ${s.place}, onde fica à vista de todo mundo. O item sai da ficha — pegar de volta depois é outra ação.` };
     }
@@ -2849,7 +3456,7 @@ function interpretActionInner(room, char, rawText) {
     const idx = char.equipment.findIndex((x) => /poção de cura/i.test(x));
     if (idx < 0)
       return { kind: 'answer', text: `Espera, ${char.name}: você não tem poção de cura na ficha. Dá para comprar com um mercador, pedir ajuda a quem cura, ou descansar. O que você prefere?` };
-    char.equipment.splice(idx, 1);
+    removeInventoryItem(char, (name) => /poção de cura/i.test(name));
     const before = char.hp, healed = healCharacter(char, d(4) + d(4) + 2);
     return { kind: 'narrate', advance: true, text: `${char.name} desarrolha a poção de cura e bebe de uma vez: gosto de cereja e ferro, calor subindo pelo peito. Recupera ${healed} PV (de ${before} para ${char.hp}/${char.maxHp}) e a poção sai da ficha.` };
   }
@@ -2865,7 +3472,7 @@ function interpretActionInner(room, char, rawText) {
       return { kind: 'answer', text: `Espera, ${char.name}: esse item não está na sua ficha (você tem: ${char.equipment.join(', ') || 'nada'}). Quer vender outra coisa, ou fazer outra ação?` };
     const asked = Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]) || 10;
     const price = clamp(Math.round(asked / 2), 1, /poção/i.test(item) ? 25 : 10);
-    char.equipment.splice(char.equipment.indexOf(item), 1);
+    removeInventoryItem(char, (name) => item.startsWith(name));
     char.gold += price;
     remember(room, `${char.name} vendeu ${item} por ${price} po em ${s.place}.`);
     return { kind: 'narrate', advance: true, text: `Quem compra examina ${item}, pechincha sem dó e fecha por ${price} po — metade do pedido, como manda o costume. ${char.name} entrega o item (sai da ficha) e guarda o ouro: agora tem ${char.gold} po.` };
@@ -3583,7 +4190,9 @@ for (const r of Object.values(rooms)) for (const c of Object.values(r.characters
 }
 for (const c of Object.values(characterLibrary)) { ensureCharacter(c); c.ownerId = null; }
 // ---------- Contas e senha por ficha (só hash, nunca senha pura) ----------
-// Cada ficha exige senha de 8 dígitos para ser escolhida/usada. Guardamos
+// Senha: 6 a 64 caracteres do teclado ABNT2 — letras (com acento e ç),
+// números e símbolos (@ # $ % & * ! ? etc.), sem espaços. Senhas antigas
+// de 8 dígitos continuam valendo. Guardamos
 // apenas SHA-256 com sal "mesa-rpg:<id>:" — a senha em texto puro não existe
 // no código, no log nem na interface. Fichas importadas/criadas ganham conta
 // (nome de jogador + senha) salva junto em accounts.json, também só com hash.
@@ -3613,7 +4222,26 @@ function writeAccounts() {
   try { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1, accounts: sheetAccounts }, null, 2)); }
   catch (e) { console.error('save contas falhou', e.message); }
 }
-const normalizePlayerName = (name) => String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+const normalizePlayerName = (name) => String(name || '').trim().toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && pw.length <= 64
+  && !/[\s\u0000-\u001f\u007f]/.test(pw);
+const PASSWORD_HINT = 'Crie uma senha de 6 a 64 caracteres: pode usar letras (com acento e ç), números e símbolos do teclado (@ # $ % & * ! ? etc.), sem espaços. Senhas antigas de 8 dígitos continuam valendo para entrar.';
+// Nome de login é único: conta existente, dono conhecido de ficha antiga
+// ou dono salvo na biblioteca bloqueiam o cadastro com esse nome.
+function playerNameTaken(playerName) {
+  if (accountByPlayerName(playerName)) return true;
+  const norm = normalizePlayerName(playerName);
+  if (Object.values(SEED_SHEET_OWNERS).some((aliases) => aliases.includes(norm))) return true;
+  return Object.values(characterLibrary).some((c) => c.ownerName
+    && normalizePlayerName(c.ownerName) === norm);
+}
+function suggestPlayerName(playerName) {
+  const base = String(playerName || 'jogador').trim().slice(0, 32);
+  for (const candidate of [`${base}2`, `${base}_rpg`, `${base}2026`, `${base}_mesa`, `${base}7`])
+    if (!playerNameTaken(candidate)) return candidate;
+  return `${base}${crypto.randomInt(100, 1000)}`;
+}
 function passwordRecordFor(charId) {
   const acc = sheetAccounts[charId];
   if (acc?.passwordHash) return acc;
@@ -3643,7 +4271,7 @@ function verifySheetPassword(charId, pin, origin) {
   if (att && att.until > now)
     return { ok: false, error: `Muitas tentativas de senha. Aguarde ${Math.ceil((att.until - now) / 60000)} minuto(s) e tente de novo.` };
   const given = String(pin || '');
-  const okPin = /^\d{8}$/.test(given)
+  const okPin = given.length >= 1 && given.length <= 128
     && crypto.timingSafeEqual(Buffer.from(sheetHash(record.saltId || charId, given)), Buffer.from(record.passwordHash));
   if (okPin) { passwordAttempts.delete(key); return { ok: true, record }; }
   const fails = (att && now - att.first < 600000 ? att.fails : 0) + 1;
@@ -3651,7 +4279,7 @@ function verifySheetPassword(charId, pin, origin) {
     until: fails >= 5 ? now + 600000 : 0 });
   return { ok: false, error: fails >= 5
     ? 'Senha incorreta. Muitas tentativas: esta ficha ficou bloqueada por 10 minutos.'
-    : 'Senha da ficha incorreta. Confira os 8 dígitos e tente de novo.' };
+    : 'Senha da ficha incorreta. Confira a senha (letras, números e símbolos, do jeitinho que foi criada) e tente de novo.' };
 }
 
 // O nome de jogador corresponde ao dono conhecido desta ficha antiga?
@@ -3679,7 +4307,7 @@ function bindingIsValid(charId, record) {
 // senha igual à de outro jogador joga a pessoa na ficha dele.
 function resolveAccountLogin(playerName, pin, origin, confirmBind) {
   const given = String(pin || '');
-  if (!/^\d{8}$/.test(given)) return { ok: false, error: 'Digite a senha de 8 dígitos da sua conta.' };
+  if (!given || given.length > 128) return { ok: false, error: 'Digite a senha da sua conta.' };
   const byName = accountByPlayerName(playerName);
   if (byName && bindingIsValid(byName[0], byName[1])) {
     const check = verifySheetPassword(byName[0], given, origin);
@@ -3717,7 +4345,7 @@ function resolveAccountLogin(playerName, pin, origin, confirmBind) {
     until: fails >= 5 ? now + 600000 : 0 });
   return { ok: false, error: fails >= 5
     ? 'Nome ou senha não conferem. Muitas tentativas: aguarde 10 minutos.'
-    : 'Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e os 8 dígitos; se é novo, use “Importar ficha nova”.' };
+    : 'Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e a senha; se é novo, use “Importar ficha nova”.' };
 }
 
 function libraryCopy(c, room) {
@@ -3834,6 +4462,25 @@ function sanitizeStory(raw) {
       : { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 },
     lastOutcome: null };
 }
+// Saves/salas antigos guardavam SVG genérico: ao restaurar ou publicar o
+// estado, Marta, Élio e goblins ganham retratos oficiais; qualquer outro
+// NPC/monstro ganha retrato gerado detalhado, com a arte local de reserva.
+function officialMonsterArt(monster = {}, campaignId = '') {
+  const knownNpc = [...NPCS, ...CAMPAIGNS.flatMap((c) => c.npcDefs || [])]
+    .find((n) => n.id === monster.npcId);
+  const creature = CREATURE_PORTRAITS.find((c) => c.pattern.test(monster.name || ''));
+  const portrait = entityPortrait({
+    ...(knownNpc || {}),
+    id: monster.npcId || creature?.id || portraitSlug(monster.name),
+    name: monster.name || knownNpc?.name || creature?.name || 'Criatura',
+    short: monster.short || knownNpc?.short || creature?.short,
+    role: knownNpc?.role || portraitRoleFromName(monster.name, creature?.role || 'Em combate'),
+    kind: knownNpc ? 'npc' : 'creature',
+    art: monster.art, artFocus: monster.artFocus,
+  }, campaignId);
+  return { art: portrait.art, artFallback: portrait.artFallback,
+    artFocus: portrait.artFocus, generatedArt: portrait.generated, officialArt: portrait.official };
+}
 function sanitizeCombat(raw, characters = {}) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.monsters) || !Array.isArray(raw.order)) return null;
   const monsters = raw.monsters.slice(0, 12).filter((m) => m && typeof m.name === 'string').map((m, i) => ({
@@ -3851,7 +4498,7 @@ function sanitizeCombat(raw, characters = {}) {
     pronoun: m.pronoun === 'ela' ? 'ela' : 'ele', gender: m.gender === 'f' ? 'f' : m.gender === 'm' ? 'm' : null,
     npcId: typeof m.npcId === 'string' ? m.npcId.slice(0, 40) : null,
     short: String(m.short || m.name).slice(0, 80),
-    art: /^\/(img\/)?[A-Za-z0-9_-]+\.(jpg|jpeg|png|svg)$/.test(String(m.art || '')) ? m.art : '/goblin.svg',
+    ...officialMonsterArt(m),
     conditions: Array.isArray(m.conditions) ? m.conditions.filter((x) => typeof x === 'string').map((x) => x.slice(0, 40)).slice(0, 10) : [],
   }));
   if (!monsters.length) return null;
@@ -3872,7 +4519,18 @@ function sanitizeCombat(raw, characters = {}) {
     noticedIds: Array.isArray(rawAmbush.noticedIds) ? rawAmbush.noticedIds.filter((x) => typeof x === 'string').map((x) => x.slice(0, 40)).slice(0, 20) : [],
     advantagePending: !!rawAmbush.advantagePending, firstStrikeDone: !!rawAmbush.firstStrikeDone,
   } : null;
-  return { kind: String(raw.kind || 'goblins').slice(0, 40), monsters, order, ambush,
+  const rawClash = raw.lastClash && typeof raw.lastClash === 'object' ? raw.lastClash : null;
+  const clashId = (kind, id) => kind === 'player' && characters[id] ? id
+    : kind === 'monster' && monsters.some((m) => m.id === id) ? id : null;
+  const lastClash = rawClash && clashId(rawClash.attackerKind, rawClash.attackerId)
+    && clashId(rawClash.targetKind, rawClash.targetId) ? {
+      attackerKind: rawClash.attackerKind, attackerId: rawClash.attackerId,
+      targetKind: rawClash.targetKind, targetId: rawClash.targetId,
+      effectType: String(rawClash.effectType || '').slice(0, 20),
+      hit: !!rawClash.hit, crit: !!rawClash.crit, killed: !!rawClash.killed,
+      healed: !!rawClash.healed, dmg: clamp(Math.round(Number(rawClash.dmg) || 0), 0, 999),
+      at: clamp(Math.round(Number(rawClash.at) || 0), 0, Date.now() + 86400000) } : null;
+  return { kind: String(raw.kind || 'goblins').slice(0, 40), monsters, order, ambush, lastClash,
     idx: clamp(Math.round(Number(raw.idx) || 0), 0, order.length - 1) };
 }
 function sanitizePendingTest(raw, characters = {}) {
@@ -3899,7 +4557,7 @@ function campaignSaveData(room, name, auto = false) {
     turnOrder: [...(room.turnOrder || [])], turnIdx: room.turnIdx || 0,
     turnCharId: room.turnOrder?.[room.turnIdx] || null,
     turnCharName: room.characters[room.turnOrder?.[room.turnIdx]]?.name || null,
-    combat: clone(room.combat || null), pendingTest: clone(room.pendingTest || null), orderRoll: clone(room.orderRoll || null),
+    combat: (skipDefeatedCombatTurn(room), clone(room.combat || null)), pendingTest: clone(room.pendingTest || null), orderRoll: clone(room.orderRoll || null),
     narrationText: room.narration?.text || '' };
 }
 function upsertSnapshot(snap) {
@@ -4005,7 +4663,8 @@ function sanitizeCharacter(raw) {
     level: num(raw.level, seed?.level || 1, 1, 10),
     maxHp: num(raw.maxHp, seed?.maxHp || 10, 1, 300),
     ac: num(raw.ac, seed?.ac || 12, 5, 30), init: num(raw.init, seed?.init || 0, -5, 15),
-    speed: num(raw.speed, 9, 0, 30), xp: num(raw.xp, 0, 0, 1000000), gold: num(raw.gold, 15, 0, 1000000),
+    speed: num(raw.speed, 9, 0, 30), xp: num(raw.xp, 0, 0, 1000000),
+    gold: num(raw.gold ?? raw.coins?.gp, 15, 0, 1000000),
     attrs: Object.fromEntries(['FOR','DES','CON','INT','SAB','CAR'].map((k) =>
       [k, num(raw.attrs?.[k], seed?.attrs[k] || 10, 3, 24)])),
     attack: { name: text(raw.attack?.name, seed?.attack.name || 'Ataque', 40),
@@ -4021,6 +4680,7 @@ function sanitizeCharacter(raw) {
       ? raw.skillsProficient.filter((x) => ALL_SKILLS[x]).slice(0, 18) : [...(SEED_SHEETS[id]?.skillsProficient || [])],
     equipment: lines(raw.equipment), spells: lines(raw.spells),
     background: typeof raw.background === 'string' ? raw.background.trim().slice(0, 1200) : (BACKGROUNDS[id] || ''),
+    appearance: sanitizeAppearance(raw.appearance, id),
     extraFeatures: Array.isArray(raw.extraFeatures) ? raw.extraFeatures.slice(0, 30).map((f) => ({
       level: num(f?.level, 1, 1, 10), name: text(f?.name, 'Habilidade', 80),
       desc: typeof f?.desc === 'string' ? f.desc.trim().slice(0, 400) : '' })) : [],
@@ -4032,6 +4692,20 @@ function sanitizeCharacter(raw) {
     hitDiceUsed: num(raw.hitDiceUsed, 0, 0, 10), slotsUsed: num(raw.slotsUsed, 0, 0, 20),
     focusUsed: num(raw.focusUsed, 0, 0, 20), inspirationUsed: num(raw.inspirationUsed, 0, 0, 20),
     nextTestBonus: num(raw.nextTestBonus, 0, 0, 10),
+    backgroundName: sheetText(raw.backgroundName, 80),
+    alignment: sheetText(raw.alignment, 60), faith: sheetText(raw.faith, 80),
+    gender: sheetText(raw.gender, 60), size: sheetText(raw.size, 40),
+    tempHp: num(raw.tempHp, 0, 0, 300), heroicInspiration: !!raw.heroicInspiration,
+    savingThrowsProficient: sheetList(raw.savingThrowsProficient, 6),
+    defenses: sheetList(raw.defenses, 30), senses: sheetList(raw.senses, 30),
+    proficiencies: sanitizeProficiencies(raw.proficiencies),
+    inventory: sanitizeInventory(raw.inventory, lines(raw.equipment)),
+    coins: sanitizeCoins(raw.coins, raw.gold ?? raw.coins?.gp ?? 15),
+    attacks: sanitizeAttacks(raw.attacks, null),
+    spellDetails: sanitizeSpellDetails(raw.spellDetails, lines(raw.spells)),
+    personality: sanitizePersonality(raw.personality),
+    allies: sheetText(raw.allies, 1600), notes: sheetText(raw.notes, 2400),
+    spellcasting: sanitizeSpellcasting(raw.spellcasting),
     savedAt: Date.now(),
   };
   c.hp = clamp(num(raw.hp, c.maxHp, 0, 300), 0, c.maxHp);
@@ -4061,14 +4735,14 @@ function publicCharacterSummary(room, c) {
   ensureCharacter(c);
   return {
     id: c.id, name: c.name, cls: c.cls, level: c.level,
-    hp: c.hp, maxHp: c.maxHp, ac: c.ac, photo: c.photo || '',
+    hp: c.hp, maxHp: c.maxHp, ac: c.ac, photo: c.photo || '', photoFocus: c.photoFocus || null,
     ownerId: c.ownerId || null,
     ownerName: (c.ownerId && room.players[c.ownerId]?.name) || c.ownerName || null,
     present, absent: !present,
     conditions: [...(c.conditions || [])], dead: !!c.dead, stable: !!c.stable,
     deathSaves: { ...(c.deathSaves || { s: 0, f: 0 }) }, nextTestBonus: c.nextTestBonus || 0,
     inspirationDie: c.inspirationDie || 0, inspirationUsed: c.inspirationUsed || 0,
-    xp: c.xp || 0, canLevelUp: xpInfo(c).canLevelUp,
+    xp: c.xp || 0, canLevelUp: xpInfo(c).canLevelUp, appearance: sanitizeAppearance(c.appearance, c.id),
   };
 }
 function publicState(room, viewerPlayerId = null) {
@@ -4101,6 +4775,8 @@ function publicState(room, viewerPlayerId = null) {
     const { token, ...pub } = p; players[id] = pub;
   }
   ensureStory(room);
+  if (rest.combat?.monsters) rest.combat = { ...rest.combat,
+    monsters: rest.combat.monsters.map((m) => ({ ...m, ...officialMonsterArt(m, campaignOf(room).id) })) };
   // Sugestões da IA também não vazam pelo story bruto: só o dono do turno
   // atual as recebe (mesma regra do sceneOf); os outros veem lista vazia.
   const viewerCharId = viewerPlayerId ? room.players[viewerPlayerId]?.charId : null;
@@ -4531,8 +5207,7 @@ function noteScriptedFallback(room) {
 }
 function groqContext(room, { actor, action, dice, engine } = {}) {
   const story = ensureStory(room), stage = stageOf(room);
-  const chars = presentCharacters(room).map((c) =>
-    `- ${c.name} (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}) objetivo: ${trunc(c.objective, 60)} | background: ${trunc(BACKGROUNDS[c.id] || c.background || 'aventureiro', 120)}`).join('\n');
+  const chars = presentCharacters(room).map((c) => { ensureCharacter(c); return `- ${c.name} (${c.species || ''} ${c.cls}${c.subclass ? `/${c.subclass}` : ''} nível ${c.level}, ${c.hp}/${c.maxHp} PV${c.tempHp ? ` +${c.tempHp} temporários` : ''}, CA ${c.ac})${appearanceText(c) ? ` aparência: ${appearanceText(c)} |` : ''} inventário: ${trunc(inventoryDisplay(c.inventory).join(', '), 160) || 'vazio'} | moedas CP ${c.coins.cp}/SP ${c.coins.sp}/EP ${c.coins.ep}/GP ${c.gold}/PP ${c.coins.pp} | idiomas: ${trunc(c.proficiencies.languages.join(', '), 80) || '—'} | sentidos/defesas: ${trunc([...c.senses, ...c.defenses].join(', '), 100) || 'normais'} | personalidade: ${trunc([c.personality.traits, c.personality.ideals, c.personality.bonds, c.personality.flaws].filter(Boolean).join(' '), 180) || '—'} | objetivo: ${trunc(c.objective, 60)} | background: ${trunc(BACKGROUNDS[c.id] || c.background || 'aventureiro', 120)}`; }).join('\n');
   const discoveries = story.discoveries.length
     ? story.discoveries.map((x) => `${x.name}: ${trunc(x.detail, 80)}`).join('; ')
     : 'nenhuma ainda';
@@ -4685,7 +5360,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
 }
 // Briefing completo do papel do Mestre IA — vai no prompt de sistema de
 // TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
-const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de cada fala direta com [voz:Nome] imediatamente antes das aspas — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena.';
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de cada fala direta com [voz:Nome] imediatamente antes das aspas — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração.';
 // ABERTURA COMPLETA OBRIGATÓRIA: a primeira narração é a introdução da
 // campanha, não só a cena inicial. Sem isto a IA pula direto para a taverna
 // e o jogador não sabe quem é, por que está ali nem qual é o objetivo.
@@ -4805,9 +5480,9 @@ async function aiRewriteEngineNarration(room, fallback, actor, action) {
   // o motor já descreveu bem; a IA escreve quando há fala criativa de verdade.
   if (!action || String(action).trim().length < 25) return fallback;
   const text = await groqNarrate(room, {
-    event: 'o motor de regras já resolveu esta ação de combate; narre a cena com suas palavras, reagindo à fala exata do jogador e ao contexto da conversa, PRESERVANDO todos os números, nomes e resultados dos fatos (rolagens, dano, PV antes/depois)',
-    fallback, actor, action, engine: fallback, maxTokens: 240, maxChars: 780,
-    brevity: '2 a 4 frases curtas, no máximo 90 palavras' });
+    event: 'o motor de regras já resolveu esta ação de combate; narre a cena com suas palavras, reagindo à fala exata do jogador e ao contexto da conversa, PRESERVANDO todos os números, nomes e resultados dos fatos (rolagens, dano, PV antes/depois). ' + ATTACK_NARRATION,
+    fallback, actor, action, engine: fallback, maxTokens: 320, maxChars: 980,
+    brevity: '3 a 5 frases, no máximo 120 palavras, cobrindo movimento, arma/magia, física, reação do alvo e consequência' });
   const numbers = String(fallback).match(/\d+/g) || [];
   const kept = numbers.every((n) => new RegExp(`(^|\\D)${n}(\\D|$)`).test(text));
   if (/VANTAGEM DA EMBOSCADA/.test(fallback) && !/vantagem/i.test(text)) return fallback;
@@ -4999,6 +5674,22 @@ function sheetSummary(c) {
     `Habilidades: ${dch.features.map((f) => `${f.name} (nível ${f.level})`).join('; ')}.`,
     dch.resources.length ? `Recursos: ${dch.resources.map((r) => `${r.name}: ${r.value}`).join('; ')}.` : '',
     c.spells?.length ? `Magias: ${c.spells.join('; ')}.` : '',
+    c.spellDetails?.length ? `Detalhes de conjuração: ${c.spellDetails.map((x) =>
+      [x.name, x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.notes].filter(Boolean).join(' | ')).join('; ')}.` : '',
+    `Inventário: ${(c.inventory || []).map((x) => `${x.name} x${x.qty}${x.weight ? ` (${x.weight} lb cada)` : ''}${x.attuned ? ' [sintonizado]' : ''}${x.notes ? ` — ${x.notes}` : ''}`).join('; ') || 'vazio'}. Moedas: CP ${c.coins?.cp || 0}, SP ${c.coins?.sp || 0}, EP ${c.coins?.ep || 0}, GP ${c.gold || 0}, PP ${c.coins?.pp || 0}. Peso carregado ${dch.carry.weightLb} lb (${dch.carry.weightKg} kg); sobrecarga ${dch.carry.encumberedLb} lb; empurrar/arrastar/levantar ${dch.carry.pushDragLiftLb} lb.`,
+    `Resistências: ${dch.savingThrows.map((x) => `${x.attr} ${x.bonus >= 0 ? '+' : ''}${x.bonus}${x.proficient ? ' (proficiente)' : ''}`).join(', ')}. Passivos: Percepção ${dch.passives.perception}, Intuição ${dch.passives.insight}, Investigação ${dch.passives.investigation}. Dados de Vida: ${dch.hitDice.remaining}/${dch.hitDice.total} d${dch.hitDice.die}. PV temporários ${c.tempHp || 0}; Inspiração Heroica ${c.heroicInspiration ? 'disponível' : 'indisponível'}.`,
+    [c.backgroundName && `Antecedente: ${c.backgroundName}`, c.alignment && `alinhamento ${c.alignment}`,
+      c.faith && `fé ${c.faith}`, c.gender && `gênero ${c.gender}`, c.size && `tamanho ${c.size}`]
+      .filter(Boolean).join(', '),
+    `Proficiências — armaduras: ${c.proficiencies?.armor.join(', ') || 'nenhuma'}; armas: ${c.proficiencies?.weapons.join(', ') || 'nenhuma'}; ferramentas: ${c.proficiencies?.tools.join(', ') || 'nenhuma'}; idiomas: ${c.proficiencies?.languages.join(', ') || 'nenhum'}. Defesas: ${c.defenses?.join(', ') || 'nenhuma'}. Sentidos: ${c.senses?.join(', ') || 'normais'}.`,
+    c.attacks?.length ? `Ataques: ${c.attacks.map((a) => `${a.name} ${a.hit}, ${a.damage}${a.notes ? ` (${a.notes})` : ''}`).join('; ')}.` : '',
+    appearanceText(c) ? `Características físicas: ${appearanceText(c)}.` : '',
+    [c.personality?.traits && `Traços: ${trunc(c.personality.traits, 240)}`,
+      c.personality?.ideals && `Ideais: ${trunc(c.personality.ideals, 240)}`,
+      c.personality?.bonds && `Vínculos: ${trunc(c.personality.bonds, 300)}`,
+      c.personality?.flaws && `Fraquezas: ${trunc(c.personality.flaws, 240)}`,
+      c.allies && `Aliados/organizações: ${trunc(c.allies, 240)}`,
+      c.notes && `Notas: ${trunc(c.notes, 300)}`].filter(Boolean).join(' '),
     `Objetivo: ${c.objective || 'a definir'}. Background: ${trunc(c.background, 220)}`,
   ].filter(Boolean).join('\n');
 }
@@ -5119,6 +5810,21 @@ function currentCharId(room) {
   }
   return presentCharacters(room)[0]?.id || null;
 }
+// Derrotado/morto NUNCA segura o turno: se a iniciativa parar num inimigo
+// caído (morte por ação escrita, magia, save antigo), avança sozinho até o
+// próximo vivo. Era o bug "vez de Goblin 1" com o Goblin 1 já derrotado.
+function skipDefeatedCombatTurn(room) {
+  if (!room.combat?.order?.length) return;
+  for (let i = 0; i < room.combat.order.length; i++) {
+    const e = room.combat.order[room.combat.idx];
+    const defeated = e.kind === 'monster'
+      && !(room.combat.monsters.find((m) => m.id === e.monsterId)?.hp > 0);
+    const gonePlayer = e.kind === 'player'
+      && (!isPresent(room, e.charId) || room.characters[e.charId]?.dead || room.characters[e.charId]?.stable);
+    if (!defeated && !gonePlayer) return;
+    room.combat.idx = (room.combat.idx + 1) % room.combat.order.length;
+  }
+}
 function advanceTurn(room) {
   normalizePresence(room);
   // Sugestão da IA é do turno de quem agiu: quando a vez muda de jogador
@@ -5139,7 +5845,9 @@ function advanceTurn(room) {
     for (let i = 0; i < room.combat.order.length; i++) {
       room.combat.idx = (room.combat.idx + 1) % room.combat.order.length;
       const e = room.combat.order[room.combat.idx];
-      if (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable && !room.characters[e.charId]?.dead)) {
+      const monsterAlive = e.kind !== 'monster'
+        || room.combat.monsters.find((m) => m.id === e.monsterId)?.hp > 0;
+      if (monsterAlive && (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable && !room.characters[e.charId]?.dead))) {
         expireIfTurnChanged(); return;
       }
     }
@@ -5192,6 +5900,7 @@ async function monsterTurns(room) {
   } finally { room._monsterTurnsRunning = false; }
 }
 async function monsterTurnsInner(room) {
+  skipDefeatedCombatTurn(room);
   // Roda turnos de monstros (totalmente descritos) até voltar a um jogador ou o combate acabar.
   while (room.combat) {
     const entry = room.combat.order[room.combat.idx];
@@ -5253,6 +5962,8 @@ async function monsterTurnsInner(room) {
     const target = spread[crypto.randomInt(spread.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
     broadcastState(room); // painel mostra o turno do monstro já, sem esperar voz
+    room.combat.lastClash = { attackerKind: 'monster', attackerId: mon.id,
+      targetKind: 'player', targetId: target.id, at: Date.now() };
     await narrate(room, `Turno de ${mon.name}. ${entityPronoun(mon) === 'ela' ? 'Ela' : 'Ele'} avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois ${entityPronoun(mon) === 'ela' ? 'dela' : 'dele'}, é a vez de ${next.label}.`, 'combat');
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
@@ -5349,8 +6060,8 @@ async function monsterTurnsInner(room) {
 
 const MONSTER_KINDS = {
   wolves: { name: 'Lobo faminto', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', count: (n) => Math.max(1, n) },
-  goblins: { name: 'Goblin', art: '/goblin.svg', hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', count: (n) => Math.max(1, n) },
-  boss: { name: 'Rak, chefe goblin', art: '/goblin.svg', hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', count: () => 1 },
+  goblins: { name: 'Goblin', art: '/goblin.jpg', artFocus: { x: 50, y: 28 }, hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', count: (n) => Math.max(1, n) },
+  boss: { name: 'Rak, chefe goblin', art: '/goblin.jpg', artFocus: { x: 50, y: 28 }, hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', count: () => 1 },
   guards: { name: 'Guarda da vila', art: '/aventureiro.svg', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(1, n) },
 };
 
@@ -5392,15 +6103,18 @@ function startCombat(room, kind = 'goblins', opts = {}) {
     || MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
   const isBossKind = kind === 'boss' || kind === 'campaign-boss';
   const cfg = { ...cfgBase, ...scaledEnemy(cfgBase, players, isBossKind) };
+  const cfgArt = officialMonsterArt({ name: cfg.name, short: cfg.short, npcId: cfg.npcId,
+    art: cfg.art, artFocus: cfg.artFocus }, campaignOf(room).id);
   let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
-    art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
+    ...cfgArt, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
     dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2,
     stealth: monsterStealthBonus(kind, cfg), passivePerception: monsterPassivePerception(kind, cfg),
     pronoun: cfg.pronoun || entityPronoun(cfg), gender: cfg.gender || null, npcId: cfg.npcId || null, short: cfg.short || cfg.name }));
   if (kind === 'npc' && room.pendingNpcCombat?.guardJoins && players.length > 1) {
     const g = scaledEnemy(MONSTER_KINDS.guards, players, false);
-    monsters = monsters.concat([{ id: 'guarda-ajudando', name: 'Guarda da vila', art: g.art, hp: g.hp,
+    const guardArt = officialMonsterArt({ name: 'Guarda da vila', art: g.art, artFocus: g.artFocus }, campaignOf(room).id);
+    monsters = monsters.concat([{ id: 'guarda-ajudando', name: 'Guarda da vila', ...guardArt, hp: g.hp,
       maxHp: g.hp, ac: g.ac, bonus: g.bonus, dice: g.dice, dmgBonus: g.dmgBonus,
       attackName: g.attackName, conditions: [], init: d(20) + 2,
       stealth: monsterStealthBonus('guards', g), passivePerception: monsterPassivePerception('guards', g) }]);
@@ -5409,8 +6123,9 @@ function startCombat(room, kind = 'goblins', opts = {}) {
     const lacBase = kind === 'boss' ? MONSTER_KINDS.goblins
       : { ...(campaignOf(room).enemies?.common || MONSTER_KINDS.goblins) };
     const lac = scaledEnemy(lacBase, players, false);
+    const lacArt = officialMonsterArt({ name: lac.name, art: lac.art, artFocus: lac.artFocus }, campaignOf(room).id);
     monsters = monsters.concat(Array.from({ length: bossMinions(players) }, (_, k) => k + 1).map((i) => ({ id: `boss-lacaio${i}`, name: `${lac.name} ${i}`,
-      art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
+      ...lacArt, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
       dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2,
       stealth: monsterStealthBonus(kind === 'boss' ? 'goblins' : 'campaign', lac),
       passivePerception: monsterPassivePerception(kind === 'boss' ? 'goblins' : 'campaign', lac) })));
@@ -5457,7 +6172,7 @@ function startCombat(room, kind = 'goblins', opts = {}) {
     const at = order.findIndex((o) => o.kind === 'player' && o.charId === ambush.attackerId);
     if (at > 0) order.unshift(order.splice(at, 1)[0]);
   }
-  room.combat = { kind, monsters, order, idx: 0, ambush };
+  room.combat = { kind, monsters, order, idx: 0, ambush, lastClash: null };
   room.phase = 'combat';
   remember(room, `Combate começou contra ${monsters.map((m) => m.name).join(', ')}.${ambush ? ` Emboscada de ${ambush.side === 'players' ? 'jogador' : 'inimigos'}: Furtividade ${ambush.stealthTotal}, surpresos: ${ambush.surprisedIds.join(', ') || 'ninguém'}.` : ''}`);
   return order;
@@ -5622,10 +6337,9 @@ async function handle(client, raw) {
       const n = m.newCharacter;
       if (!String(n.name || '').trim()) return err('O personagem novo precisa de um nome.');
       const pin = String(m.accountPassword || '');
-      if (!/^\d{8}$/.test(pin))
-        return err('Crie uma senha de 8 dígitos (só números) para a sua conta: ela protege a ficha e você usa nome + senha para voltar.');
-      if (accountByPlayerName(playerName))
-        return err(`Já existe uma conta com o nome de jogador "${playerName}". Entre com sua ficha salva e sua senha, ou escolha outro nome.`);
+      if (!validPassword(pin)) return err(PASSWORD_HINT);
+      if (playerNameTaken(playerName))
+        return err(`O nome de jogador "${playerName}" já está em uso — nome de login não pode se repetir. Se essa conta é sua, entre em "Já tenho conta" com sua senha. Se não é, escolha uma variação, por exemplo "${suggestPlayerName(playerName)}".`);
       imported = sanitizeCharacter(normalizeNewCharacterInput(n));
       if (!imported) return err('Não consegui montar essa ficha. Confira a prévia e tente de novo.');
       imported.ownerName = playerName;
@@ -5654,7 +6368,7 @@ async function handle(client, raw) {
         // Ficha antiga sem vínculo válido: só com nome correspondente +
         // confirmação — senha igual à de outro jogador nunca entra nela.
         if (!nameCorrespondsToSheet(charId, playerName))
-          return err('Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e os 8 dígitos; se é novo, use “Importar ficha nova”.');
+          return err('Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e a senha; se é novo, use “Importar ficha nova”.');
         if (m.confirmBind !== charId)
           return client.sendObj({ type: 'login_confirm', charId,
             charName: characterLibrary[charId]?.name || charId,
@@ -5718,6 +6432,7 @@ async function handle(client, raw) {
       const own = validPhoto(m.photo);
       if (!own) return err('Não consegui usar essa foto. Tente outra imagem (JPG, PNG ou WebP).');
       ch.photo = own; // foto própria do login substitui o retrato padrão, visível para todos
+      ch.photoFocus = sanitizePhotoFocus(m.photoFocus);
     }
     // Reconexão: mesmo personagem voltando à mesma sala retoma a identidade
     // (e o posto de anfitrião), sem duplicar jogador desconectado.
@@ -5885,7 +6600,7 @@ async function handle(client, raw) {
           ensureCharacter(ch);
           const idx = ch.equipment.findIndex((x) => /poção de cura/i.test(x));
           if (idx < 0) return err(`${ch.name} não tem poção de cura na ficha.`);
-          ch.equipment.splice(idx, 1);
+          removeInventoryItem(ch, (name) => /poção de cura/i.test(name));
           const before = ch.hp, healed = healCharacter(ch, d(4) + d(4) + 2);
           await endCombatAction(`${ch.name} bebe a poção de cura no meio da luta: recupera ${healed} PV (${before} → ${ch.hp} PV). A poção sai da ficha.`);
           break;
@@ -6292,6 +7007,9 @@ async function handle(client, raw) {
         if (entry.surprised) return err(`${actor.name} foi pego pela emboscada e perde o primeiro turno.`);
         const helped = performAllyHelp(room, actor, target, mode, String(m.text || ''));
         if (helped.error) return err(helped.error);
+        room.combat.lastClash = { attackerKind: 'player', attackerId: actor.id,
+          targetKind: 'player', targetId: target.id, effectType: 'radiante',
+          hit: true, crit: false, killed: false, healed: true, dmg: 0, at: Date.now() };
         expireAmbushFirstStrike(room, actor.id);
         const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
         advanceTurn(room);
@@ -6322,6 +7040,8 @@ async function handle(client, raw) {
       if (m.type === 'attack') {
         const mon = room.combat.monsters.find((x) => x.id === m.targetId && x.hp > 0) || room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
+        room.combat.lastClash = { attackerKind: 'player', attackerId: ch.id,
+          targetKind: 'monster', targetId: mon.id, at: Date.now() };
         const plan = attackRollModifier(ch, mon, ch.attack.name, '');
         const atk = ch.attack;
         const advantage = consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised);
@@ -6382,7 +7102,7 @@ async function handle(client, raw) {
       const ch = room.characters[me.charId];
       if (!ch || (m.characterId && m.characterId !== me.charId)) return err('Você só pode trocar a foto do seu próprio personagem.');
       if (m.photo === '' || m.photo === null) {
-        ch.photo = DEFAULT_PHOTOS[ch.id] || '';
+        ch.photo = DEFAULT_PHOTOS[ch.id] || ''; ch.photoFocus = null;
         log(room, `📷 ${me.name} voltou ao retrato padrão de ${ch.name}.`);
       } else {
         const own = validPhoto(m.photo);
@@ -6604,10 +7324,42 @@ async function handle(client, raw) {
       }
       if (Array.isArray(f.skillsProficient))
         ch.skillsProficient = f.skillsProficient.filter((s) => ALL_SKILLS[s]).slice(0, 18);
-      ch.equipment = lines(f.equipment, ch.equipment);
-      ch.spells = lines(f.spells, ch.spells);
+      if (f.inventory !== undefined) ch.inventory = sanitizeInventory(
+        Array.isArray(f.inventory) ? f.inventory : lines(f.inventory, []), []);
+      else if (f.equipment !== undefined) ch.inventory = sanitizeInventory(lines(f.equipment, []), []);
+      if (f.spellDetails !== undefined) ch.spellDetails = sanitizeSpellDetails(
+        Array.isArray(f.spellDetails) ? f.spellDetails : lines(f.spellDetails, []), []);
+      else if (f.spells !== undefined) {
+        const previous = new Map((ch.spellDetails || []).map((x) => [x.name.toLowerCase(), x]));
+        ch.spellDetails = sanitizeSpellDetails(lines(f.spells, []).map((name) =>
+          previous.get(name.toLowerCase()) || name), []);
+      }
       ch.background = typeof f.background === 'string' ? f.background.trim().slice(0, 1200) : ch.background;
       ch.objective = typeof f.objective === 'string' ? f.objective.trim().slice(0, 160) : ch.objective;
+      if (f.appearance && typeof f.appearance === 'object') ch.appearance = sanitizeAppearance({ ...ch.appearance, ...f.appearance }, ch.id);
+      for (const [field, max] of [['backgroundName', 80], ['alignment', 60], ['faith', 80],
+        ['gender', 60], ['size', 40], ['allies', 1600], ['notes', 2400]])
+        if (typeof f[field] === 'string') ch[field] = f[field].trim().slice(0, max);
+      if (f.tempHp !== undefined) ch.tempHp = num(f.tempHp, ch.tempHp || 0, 0, 300);
+      if (f.heroicInspiration !== undefined) ch.heroicInspiration = !!f.heroicInspiration;
+      if (f.savingThrowsProficient !== undefined)
+        ch.savingThrowsProficient = lines(f.savingThrowsProficient, []);
+      if (f.defenses !== undefined) ch.defenses = lines(f.defenses, []);
+      if (f.senses !== undefined) ch.senses = lines(f.senses, []);
+      if (f.proficiencies && typeof f.proficiencies === 'object') ch.proficiencies = sanitizeProficiencies({
+        armor: lines(f.proficiencies.armor, []), weapons: lines(f.proficiencies.weapons, []),
+        tools: lines(f.proficiencies.tools, []), languages: lines(f.proficiencies.languages, []) });
+      if (f.coins && typeof f.coins === 'object') {
+        ch.coins = sanitizeCoins(f.coins, ch.gold);
+        if (f.gold === undefined) ch.gold = ch.coins.gp;
+      }
+      if (f.attacks !== undefined) ch.attacks = sanitizeAttacks(
+        Array.isArray(f.attacks) ? f.attacks : lines(f.attacks, []), ch.attack);
+      if (f.personality && typeof f.personality === 'object')
+        ch.personality = sanitizePersonality({ ...ch.personality, ...f.personality });
+      if (f.spellcasting && typeof f.spellcasting === 'object')
+        ch.spellcasting = sanitizeSpellcasting({ ...ch.spellcasting, ...f.spellcasting });
+      ensureCharacter(ch);
       log(room, `📝 ${me.name} atualizou a ficha de ${ch.name} (${ch.hp}/${ch.maxHp} PV, CA ${ch.ac}).`);
       broadcastState(room); // sincronizado para todos; combate/motor usam os valores novos
       break;
@@ -6939,7 +7691,11 @@ room.pendingTest = sanitizePendingTest(snap.pendingTest, room.characters);
       if (action === 'reset_password') {
         if (needTarget()) break;
         if (!m.confirm) return err(`Confirme para gerar uma senha temporária nova para a ficha de ${target.name}.`);
-        const tempPin = String(crypto.randomInt(10000000, 100000000));
+        const tempLetters = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ';
+        const tempLower = 'abcdefghjkmnpqrstuvwxyz';
+        const tempPin = 'Mesa#' + crypto.randomInt(1000, 10000)
+          + tempLetters[crypto.randomInt(tempLetters.length)]
+          + tempLower[crypto.randomInt(tempLower.length)] + '!';
         setSheetPassword(charId, tempPin, sheetAccounts[charId]?.playerName ?? null);
         client.sendObj({ type: 'host_password_reset', characterId: charId, name: target.name, tempPassword: tempPin });
         done(`🔐 O anfitrião gerou uma senha temporária nova para a ficha de ${target.name} (mostrada uma única vez, só para o anfitrião).`);
@@ -7008,10 +7764,23 @@ function normalizeNewCharacterInput(n) {
     id: 'c' + uid(4),
     name: n.name, cls: n.cls, species: n.species, subclass: n.subclass,
     level: n.level, hp: n.hp, maxHp: n.maxHp ?? n.hp, ac: n.ac, init: n.init,
-    speed: n.speed, xp: n.xp, gold: n.gold, attrs: n.attrs,
+    speed: n.speed, xp: n.xp, gold: n.gold ?? n.coins?.gp, attrs: n.attrs,
     attack: n.attack && typeof n.attack === 'object' ? n.attack
       : { name: n.attackName, bonus: n.attackBonus, dice: n.attackDice, dmgBonus: n.dmgBonus },
-    photo: n.photo, objective: n.objective, background: n.background,
+    photo: n.photo, objective: n.objective, background: n.background, appearance: n.appearance,
+    backgroundName: n.backgroundName, alignment: n.alignment, faith: n.faith,
+    gender: n.gender, size: n.size, tempHp: n.tempHp,
+    heroicInspiration: n.heroicInspiration,
+    savingThrowsProficient: lines(n.savingThrowsProficient),
+    defenses: lines(n.defenses), senses: lines(n.senses),
+    proficiencies: n.proficiencies && typeof n.proficiencies === 'object' ? {
+      armor: lines(n.proficiencies.armor), weapons: lines(n.proficiencies.weapons),
+      tools: lines(n.proficiencies.tools), languages: lines(n.proficiencies.languages) } : n.proficiencies,
+    inventory: Array.isArray(n.inventory) ? n.inventory : lines(n.inventory),
+    coins: n.coins, attacks: Array.isArray(n.attacks) ? n.attacks : lines(n.attacks),
+    spellDetails: Array.isArray(n.spellDetails) ? n.spellDetails : lines(n.spellDetails),
+    personality: n.personality, allies: n.allies, notes: n.notes,
+    spellcasting: n.spellcasting,
     skillsProficient: lines(n.skillsProficient),
     equipment: lines(n.equipment), spells: lines(n.spells),
     extraFeatures: Array.isArray(n.extraFeatures) ? n.extraFeatures
@@ -7054,21 +7823,117 @@ function parseDndBeyondSheet(text) {
   const skillOrder = ['Acrobatics', 'Animal Handling', 'Arcana', 'Athletics', 'Deception', 'History',
     'Insight', 'Intimidation', 'Investigation', 'Medicine', 'Nature', 'Perception', 'Performance',
     'Persuasion', 'Religion', 'Sleight of Hand', 'Stealth', 'Survival'];
+  // Depois dos atributos vêm 6 resistências (• = proficiente) e 18 perícias
+  // (P = proficiente), na ordem fixa da ficha impressa.
+  const savingThrowsProficient = [];
   const skillsProficient = [];
-  const skillStart = rest.search(/[+-]\d+\s*\n\s*DEX\s*\n/);
-  if (skillStart >= 0) {
-    const entries = [...rest.slice(skillStart).matchAll(/(P\s*\n\s*)?([+-]\d+)(?:\s*\n\s*(?:STR|DEX|CON|INT|WIS|CHA))?\s*(?=\n|$)/g)].slice(0, 18);
-    entries.forEach((e, i) => { if (e[1] && skillOrder[i]) skillsProficient.push(SKILL_EN[skillOrder[i]]); });
+  {
+    const lines = rest.split('\n').map((x) => x.trim()).filter(Boolean);
+    let idx = 12; // 6 atributos: valor + modificador
+    const entries = [];
+    while (entries.length < 24 && idx < lines.length) {
+      let marker = '';
+      if (/^[\u0080•●P]$/.test(lines[idx])) marker = lines[idx++];
+      if (!/^[+-]\d+$/.test(lines[idx] || '')) break;
+      const bonus = lines[idx++];
+      if (/^(STR|DEX|CON|INT|WIS|CHA)$/.test(lines[idx] || '')) idx++;
+      entries.push({ marker, bonus });
+    }
+    entries.slice(0, 6).forEach((e, i) => {
+      if (e.marker && e.marker !== 'P') savingThrowsProficient.push(ATTR_KEYS[i]);
+    });
+    entries.slice(6, 24).forEach((e, i) => {
+      if (e.marker === 'P' && skillOrder[i]) skillsProficient.push(SKILL_EN[skillOrder[i]]);
+    });
   }
-  const attackMatch = clean.match(/\n([A-Z][A-Za-z' ]{2,30}?)\s*\n\s*\+(\d+)\s*\n\s*(\d)d(4|6|8|10|12)(?:\+(\d+))?\s+(?:Piercing|Slashing|Bludgeoning|Fire|Cold|Lightning|Thunder|Acid|Poison|Necrotic|Radiant|Force|Psychic)/);
-  const spells = [...clean.matchAll(/\nO\s*\n([A-Z][A-Za-z' ]{2,40}?)\s*\n\s*(?:Bard|Wizard|Cleric|Druid|Warlock|Sorcerer|Paladin|Ranger|Artificer)\s*\n/g)]
-    .map((x) => x[1].trim());
-  const equipment = [...clean.matchAll(/\n([A-Z][A-Za-z' ]{2,35}?)\s*\n\s*(\d+)\s*\n\s*(?:\d+(?:\.\d+)? lb\.|--)/g)]
-    .map((x) => x[1].trim()).filter((x) => !/^(CP|SP|EP|GP|PP)$/.test(x));
-  const extraFeatures = [...clean.matchAll(/\*\s*([A-Z][A-Za-z' ]{2,45}?)\s*[•\u0080]\s*PHB-2024/g)]
-    .map((x) => ({ level: head ? +head[2] : 1, name: x[1].trim(), desc: '' }))
+  const attackRows = [...clean.matchAll(
+    /\n([A-Z][A-Za-z' ()-]{2,40}?)\s*\n\s*([+-]\d+)\s*\n\s*(\d+d(?:4|6|8|10|12)(?:[+-]\d+)?\s+(?:Piercing|Slashing|Bludgeoning|Fire|Cold|Lightning|Thunder|Acid|Poison|Necrotic|Radiant|Force|Psychic)[^\n]*)/g)]
+    .map((x) => ({ name: x[1].trim(), hit: x[2], damage: x[3].trim(), notes: '' }))
+    .filter((a, i, arr) => arr.findIndex((y) => y.name === a.name && y.hit === a.hit && y.damage === a.damage) === i);
+  const attackMatch = attackRows[0]
+    ? [null, attackRows[0].name, attackRows[0].hit.replace('+', ''),
+       attackRows[0].damage.match(/(\d+)d/)[1], attackRows[0].damage.match(/d(4|6|8|10|12)/)[1],
+       (attackRows[0].damage.match(/d(?:4|6|8|10|12)([+-]\d+)/) || [])[1]]
+    : null;
+  const profSection = (label) => {
+    const m = clean.match(new RegExp(`=== ${label} ===\\s*\\n([\\s\\S]*?)(?=\\n===|\\nINT\\s*\\n|\\nDEX\\s*\\n|$)`, 'i'));
+    return m ? m[1].replace(/\n/g, ' ').replace(/Crossbow,\s*Hand/g, 'Crossbow (Hand)')
+      .split(',').map((x) => x.trim()).filter(Boolean) : [];
+  };
+  const proficiencies = {
+    armor: profSection('ARMOR'),
+    weapons: profSection('WEAPONS'),
+    tools: profSection('TOOLS'),
+    languages: profSection('LANGUAGES'),
+  };
+  const defenses = profSection('DEFENSES');
+  const senses = [...profSection('SENSES'),
+    ...[...clean.matchAll(/\b(Darkvision|Blindsight|Truesight|Tremorsense)\s+(\d+)\s*ft\.?/gi)]
+      .map((x) => `${x[1]} ${x[2]} ft`)];
+  // Moedas: valores saem em CP, SP, EP, GP, PP antes do peso carregado.
+  const coinMatch = clean.match(/\n(\d+)\s*\n(\d+)\s*\n(\d+)\s*\n(\d+)\s*\n(\d+)\s*\n\d+(?:\.\d+)? lb\.\s*\n\d+(?:\.\d+)? lb\.\s*\n\d+(?:\.\d+)? lb\./);
+  const coins = coinMatch
+    ? { cp: +coinMatch[1], sp: +coinMatch[2], ep: +coinMatch[3], gp: +coinMatch[4], pp: +coinMatch[5] }
+    : { cp: 0, sp: 0, ep: 0, gp: 15, pp: 0 };
+  // Inventário: nome, quantidade e peso; itens sintonizados podem vir com
+  // marcador/nota. Linhas de moedas e pesos totais ficam fora.
+  const inventory = [...clean.matchAll(
+    /\n([A-Z][A-Za-zÀ-ÿ' ()-]{2,60}?)\s*\n\s*(\d+)\s*\n\s*(\d+(?:\.\d+)? lb\.|--)([^\n]*)/g)]
+    .map((x) => ({ name: x[1].trim(), qty: +x[2],
+      weight: x[3] === '--' ? 0 : parseFloat(x[3]),
+      notes: (x[4] || '').trim(), attuned: /attuned|sintoniz/i.test(x[4] || ''),
+      magic: /attuned|sintoniz|magic|mágic/i.test(x[4] || '') }))
+    .filter((x) => !/^(CP|SP|EP|GP|PP|NAME|QTY|WEIGHT)$/i.test(x.name)
+      && !/^(Monk|Druid|Warlock|Fighter|Wizard|Cleric|Rogue|Ranger|Paladin|Barbarian|Bard|Sorcerer|Artificer)\s+\d+$/i.test(x.name));
+  const equipment = inventory.map((x) => x.qty > 1 ? `${x.name} (${x.qty})` : x.name);
+  // Magias detalhadas: nome, fonte, CD/ataque, tempo, alcance, componentes,
+  // duração, página e notas, na ordem das colunas da ficha.
+  const spellDetails = [...clean.matchAll(
+    /\nO\s*\n([A-Z][A-Za-z' ]{2,50}?)\s*\n\s*([^\n]{2,60}?)\s*\n\s*(--|[+-]?\d+|DC\s*\d+|CD\s*\d+)\s*\n\s*([^\n]{1,30}?)\s*\n\s*([^\n]{1,40}?)\s*\n\s*([VSM, ]{1,20}?)\s*\n\s*([^\n]{1,60}?)\s*\n\s*(PHB-2024\s*\d+|[^\n]{0,30}?)\s*\n\s*([^\n]*)/g)]
+    .map((x) => ({ name: x[1].trim(), source: x[2].trim(), prepared: true,
+      saveAtk: x[3].trim(), time: x[4].trim(), range: x[5].trim(),
+      components: x[6].trim(), duration: x[7].trim(), page: x[8].trim(),
+      notes: x[9].trim() }))
+    .filter((x, i, a) => a.findIndex((y) => y.name === x.name) === i);
+  const spells = spellDetails.map((x) => x.name);
+  const extraFeatures = [...clean.matchAll(/\*\s*([A-Z][A-Za-z' ()-]{2,60}?)[ \t]*[•\u0080][ \t]*PHB-2024[ \t]*\d*[ \t]*([\s\S]*?)(?=\n\s*\*\s*[A-Z]|\n===|\n\s*\|\s*[A-Z]|\n\d+\s*\n\d+\s*\n\d+\s*\n\d+\s*\n\d+\s*\n\d+(?:\.\d+)? lb\.|$)/g)]
+    .map((x) => ({ level: head ? +head[2] : 1, name: x[1].trim(),
+      desc: x[2].replace(/\s+/g, ' ').trim().slice(0, 400) }))
     .filter((f, i, a) => a.findIndex((y) => y.name === f.name) === i);
   const speciesPt = { Human: 'Humano', Elf: 'Elfo', Dwarf: 'Anão', Halfling: 'Halfling', Gnome: 'Gnomo', Orc: 'Orc', Tiefling: 'Tiefling', Dragonborn: 'Dragonborn', Goliath: 'Golias', Aasimar: 'Aasimar' };
+  const backgroundPt = { Acolyte: 'Acólito', Artisan: 'Artesão', Charlatan: 'Charlatão',
+    Criminal: 'Criminoso', Entertainer: 'Artista', Farmer: 'Fazendeiro', Guard: 'Guarda',
+    Guide: 'Guia', Hermit: 'Eremita', Merchant: 'Mercador', Noble: 'Nobre', Sage: 'Sábio',
+    Sailor: 'Marinheiro', Scribe: 'Escriba', Soldier: 'Soldado', Wayfarer: 'Andarilho' };
+  const alignmentPt = { 'Lawful Good': 'Leal e Bom', 'Neutral Good': 'Neutro e Bom',
+    'Chaotic Good': 'Caótico e Bom', 'Lawful Neutral': 'Leal e Neutro', Neutral: 'Neutro',
+    'Chaotic Neutral': 'Caótico e Neutro', 'Lawful Evil': 'Leal e Mau',
+    'Neutral Evil': 'Neutro e Mau', 'Chaotic Evil': 'Caótico e Mau' };
+  const sizePt = { Tiny: 'Minúsculo', Small: 'Pequeno', Medium: 'Médio', Large: 'Grande', Huge: 'Enorme', Gargantuan: 'Imenso' };
+  // Página de aparência/personalidade: valores saem nesta ordem.
+  const personMatch = clean.match(
+    /PERSONALITY TRAITS\s*\n([^\n]{1,60})\s*\n(\d{1,4})\s*\n(Tiny|Small|Medium|Large|Huge|Gargantuan)\s*\n([^\n]{1,30})\s*\n(\d+(?:[.,]\d+)?)\s*\n(Lawful Good|Neutral Good|Chaotic Good|Lawful Neutral|Neutral|Chaotic Neutral|Lawful Evil|Neutral Evil|Chaotic Evil)\s*\n([^\n]{1,60})\s*\n([^\n]{1,60})\s*\n([^\n]{1,60})\s*\n([^\n]{1,80})\s*\n([\s\S]*?)(?=\n[^\n]{2,80}\s*\nSPELLCASTING|\nSPELLCASTING|$)/);
+  const appearance = personMatch ? {
+    age: `${personMatch[2]} anos`, height: personMatch[4].replace(/\s+/g, ''),
+    weight: `${personMatch[5]} lb`, eyes: personMatch[9].trim(),
+    hair: personMatch[10].trim(), skin: personMatch[8].trim(), build: '', marks: '',
+  } : {};
+  const personality = { traits: '', ideals: '', bonds: '', flaws: '' };
+  let backstory = '';
+  if (personMatch) {
+    const blocks = personMatch[11].split(/\n(?=[A-ZÀ-Þ][^\n]{20,})/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    // Ordem impressa: traços, ideais, vínculos, fraquezas e história. Se a
+    // história tiver título próprio, ela começa nele; sem título, o quinto
+    // bloco em diante é história.
+    const storyAt = blocks.findIndex((x, i) => i >= 4 && /^(Origem|História|Historia|Backstory|Capítulo|Capitulo)\b/i.test(x));
+    const cut = storyAt >= 0 ? storyAt : Math.min(4, blocks.length);
+    [personality.traits, personality.ideals, personality.bonds, personality.flaws] =
+      [blocks[0] || '', blocks[1] || '', blocks[2] || '', blocks[3] || ''];
+    backstory = blocks.slice(cut).join('\n\n');
+    if (!backstory && blocks.length > 4) backstory = blocks.slice(4).join('\n\n');
+  }
+  const backgroundName = head ? (backgroundPt[head[4].trim()] || head[4].trim()) : '';
+  const spellcastingClass = spellDetails[0]?.source?.match(/\(([^)]+)\)/)?.[1] || '';
   return sanitizeCharacter({
     id: 'c' + uid(4),
     name: (nameMatch?.[1] || 'Aventureiro importado').trim(),
@@ -7079,10 +7944,22 @@ function parseDndBeyondSheet(text) {
     init: init ?? Math.floor(((attrs.DES || 10) - 10) / 2),
     speed: Math.round(speedFt * 0.3) || 9, attrs,
     attack: attackMatch
-      ? { name: attackMatch[1].trim(), bonus: +attackMatch[2], dice: +attackMatch[4], dmgBonus: +(attackMatch[5] || 0) }
+      ? { name: attackMatch[1].trim(), bonus: +attackMatch[2], dice: +attackMatch[4],
+          dmgBonus: parseInt(attackMatch[5] || '0', 10) || 0 }
       : { name: 'Ataque', bonus: 3, dice: 8, dmgBonus: 0 },
-    skillsProficient, spells: [...new Set(spells)], equipment: [...new Set(equipment)],
-    background: head ? `Antecedente: ${head[4].trim()}.` : '',
+    skillsProficient, spells, equipment,
+    background: backstory || (backgroundName ? `Antecedente: ${backgroundName}.` : ''),
+    backgroundName,
+    alignment: personMatch ? (alignmentPt[personMatch[6]] || personMatch[6]) : '',
+    faith: personMatch ? personMatch[7].trim() : '',
+    gender: personMatch ? personMatch[1].trim() : '',
+    size: personMatch ? (sizePt[personMatch[3]] || personMatch[3]) : '',
+    appearance, personality, allies: '', notes: '',
+    savingThrowsProficient, defenses, senses: [...new Set(senses)],
+    proficiencies, inventory, coins, gold: coins.gp,
+    attacks: attackRows, spellDetails,
+    spellcasting: { class: CLASS_PT[spellcastingClass.toLowerCase()] || spellcastingClass,
+      ability: '', saveDc: null, attackBonus: null },
     objective: '', extraFeatures,
   });
 }
@@ -7093,9 +7970,10 @@ function parseSheetText(rawText) {
     return parseDndBeyondSheet(text);
   const grab = (re) => { const m = text.match(re); return m ? m[1].trim() : ''; };
   const num = (re) => { const v = parseInt(grab(re), 10); return Number.isFinite(v) ? v : undefined; };
+  const SECTION_STOPS = 'nome|name|classe|class|subclasse|subclass|espécie|especie|species|raça|raca|race|nível|nivel|level|pv|hp|ca|ac|iniciativa|initiative|deslocamento|speed|equipamento|equipment|inventário|inventario|inventory|itens|items|magias detalhadas|magias|spells|truques|cantrips|habilidades|features|características|caracteristicas|talentos|feats|background|história|historia|backstory|objetivo|objective|meta|perícias|pericias|skills|idade|age|altura|height|peso|weight|olhos|eyes|cabelo|hair|pele|skin|porte|build|marcas|marks|antecedente|alinhamento|alignment|fé|fe|faith|divindade|gênero|genero|gender|sexo|tamanho|size|pv temporários|pv temporarios|temp hp|inspiração heroica|inspiracao heroica|heroic inspiration|resistências proficientes|resistencias proficientes|testes de resistência|testes de resistencia|saving throws|defesas|defenses|sentidos|senses|armaduras|armor|armas|weapons|ferramentas|tools|idiomas|languages|línguas|linguas|proficiências|proficiencias|proficiencies|moedas|coins|cp|sp|ep|gp|pp|ataques|attacks|ataque|attack|conjuração|conjuracao|spellcasting|classe de conjuração|atributo de conjuração|cd de magia|traços de personalidade|tracos de personalidade|personalidade|personality traits|traits|ideais|ideals|vínculos|vinculos|bonds|fraquezas|defeitos|flaws|aliados e organizações|aliados|allies|notas adicionais|notas|notes';
   const section = (labels) => {
-    const re = new RegExp(`(?:${labels})\\s*[:\\-]\\s*([\\s\\S]*?)(?=\\n\\s*(?:nome|name|classe|class|espécie|especie|species|raça|race|nível|nivel|level|pv|hp|ca|ac|equipamento|equipment|magias|spells|habilidades|features|background|história|historia|objetivo|objective|perícias|pericias|skills)\\s*[:\\-]|$)`, 'i');
-    return grab(re).replace(/\n+/g, ' ').trim();
+    const re = new RegExp(`(?:^|\\n)\\s*(?:${labels})\\s*[:\\-]\\s*([\\s\\S]*?)(?=\\n\\s*(?:${SECTION_STOPS})\\s*[:\\-]|$)`, 'i');
+    return grab(re).trim();
   };
   const list = (value) => value.split(/[,;\n•·|]+/).map((x) => x.trim()).filter(Boolean).slice(0, 40);
   let name = grab(/(?:nome do personagem|character name)\s*[:\-]\s*([^\n;]+)/i)
@@ -7139,11 +8017,59 @@ function parseSheetText(rawText) {
     if (new RegExp(en, 'i').test(skillSource) && !skillsProficient.includes(pt)) skillsProficient.push(pt);
   const attackMatch = text.match(/(?:ataque principal|ataque|attack)\s*[:\-]?\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,30}?)\s*\+(\d{1,2})\b[^\n]{0,30}?\d?d(4|6|8|10|12)\b\s*(?:\+\s*(\d{1,2}))?/i)
     || text.match(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ' ]{2,30}?)\s*\+(\d{1,2})\b[^\n]{0,30}?\d?d(4|6|8|10|12)\b\s*(?:\+\s*(\d{1,2}))?/i);
-  const spells = list(section('magias|spells|truques|cantrips'));
-  const equipment = list(section('equipamento|equipment|itens|items|inventário|inventario'));
+  const detailedSpells = section('magias detalhadas');
+  const spellLines = (detailedSpells || section('magias|spells|truques|cantrips'))
+    .split(/\n|;/).map((x) => x.trim()).filter(Boolean);
+  const simpleSpells = detailedSpells
+    ? section('magias|spells|truques|cantrips').split(/\n|;|,/).map((x) => x.trim()).filter(Boolean) : [];
+  const spells = [...new Set([...simpleSpells, ...spellLines.flatMap((x) => x.includes('|')
+    ? [x.split('|')[0].trim()] : x.split(',').map((y) => y.trim()).filter(Boolean))])];
+  const detailedInventory = section('inventário|inventario|inventory');
+  const inventoryLines = (detailedInventory || section('equipamento|equipment|itens|items'))
+    .split(/\n|;/).map((x) => x.trim()).filter(Boolean)
+    .flatMap((x) => x.includes('|') ? [x] : x.split(',').map((y) => y.trim()).filter(Boolean));
+  const simpleEquipment = detailedInventory
+    ? section('equipamento|equipment|itens|items').split(/\n|;|,/).map((x) => x.trim()).filter(Boolean) : [];
+  const equipment = [...new Set([...simpleEquipment, ...inventoryLines])];
   const features = list(section('habilidades|features|características|caracteristicas|talentos|feats'));
-  const background = section('background|história|historia|backstory|personalidade');
-  const objective = section('objetivo|objective|meta|ideal');
+  const background = section('história|historia|backstory|background');
+  const objective = section('objetivo|objective|meta');
+  const field = (labels) => grab(new RegExp(`(?:${labels})\\s*[:\\-]\\s*([^\\n;]+)`, 'i'));
+  const coinValue = (labels) => num(new RegExp(`(?:${labels})\\s*[:\\-]?\\s*(\\d+)`, 'i')) || 0;
+  const coins = { cp: coinValue('CP|peças de cobre|pecas de cobre'),
+    sp: coinValue('SP|peças de prata|pecas de prata'),
+    ep: coinValue('EP|peças de electro|pecas de electro'),
+    gp: coinValue('GP|peças de ouro|pecas de ouro|ouro|gold'),
+    pp: coinValue('PP|peças de platina|pecas de platina') };
+  if (!coins.cp && !coins.sp && !coins.ep && !coins.gp && !coins.pp) coins.gp = 15;
+  const savingText = section('resistências proficientes|resistencias proficientes|testes de resistência|testes de resistencia|saving throws|saving throw proficiencies');
+  const savingThrowsProficient = ATTR_KEYS.filter((k) =>
+    new RegExp(`\\b${k}\\b`, 'i').test(savingText)
+    || new RegExp(`\\b${({ FOR: 'STR|Força', DES: 'DEX|Destreza', CON: 'Constituição', INT: 'Inteligência', SAB: 'WIS|Sabedoria', CAR: 'CHA|Carisma' })[k]}\\b`, 'i').test(savingText));
+  const proficiencies = {
+    armor: list(section('proficiências de armadura|proficiencias de armadura|armaduras|armor proficiencies|armor')),
+    weapons: list(section('proficiências de armas|proficiencias de armas|armas|weapon proficiencies|weapons')),
+    tools: list(section('proficiências de ferramentas|proficiencias de ferramentas|ferramentas|tool proficiencies|tools')),
+    languages: list(section('idiomas|languages|línguas|linguas')),
+  };
+  const personality = {
+    traits: section('traços de personalidade|tracos de personalidade|personalidade|personality traits|traits'),
+    ideals: section('ideais|ideals'), bonds: section('vínculos|vinculos|bonds'),
+    flaws: section('fraquezas|defeitos|flaws'),
+  };
+  // Vírgula decimal (1,70 m) e descrições com vírgula entram; para no
+  // próximo rótulo de aparência na mesma linha ou no fim da linha.
+  const appGrab = (labels) => grab(new RegExp(
+    `(?:^|\\n|\\s)(?:${labels})\\s*[:\\-]\\s*([^\\n;]+?)(?=\\s+(?:idade|altura|peso|olhos|cabelo|pele|porte|marcas|age|height|weight|eyes|hair|skin|build|marks)\\s*[:\\-]|$)`, 'im'))
+    .replace(/[,\s]+$/, '').trim();
+  const appearance = {
+    age: appGrab('idade|age'), height: appGrab('altura|height'), weight: appGrab('peso|weight'),
+    eyes: appGrab('cor dos olhos|olhos|eye color|eyes'),
+    hair: appGrab('cor do cabelo|cabelos|cabelo|hair color|hair'),
+    skin: appGrab('cor da pele|pele|skin color|skin'),
+    build: appGrab('porte|constituição|constituicao|build|físico|fisico'),
+    marks: appGrab('marcas|cicatrizes|tatuagens|marks|scars|tattoos'),
+  };
   return sanitizeCharacter({
     id: 'c' + uid(4), name: name || 'Aventureiro importado', cls, species, subclass,
     level: level || 1, hp: maxHp || 10, maxHp: maxHp || 10, ac: ac || 12,
@@ -7151,7 +8077,24 @@ function parseSheetText(rawText) {
     attack: attackMatch
       ? { name: attackMatch[1].trim().slice(0, 40), bonus: +attackMatch[2], dice: +attackMatch[3], dmgBonus: +(attackMatch[4] || 0) }
       : { name: 'Ataque', bonus: 3, dice: 8, dmgBonus: 0 },
-    skillsProficient, spells, equipment, background: background.slice(0, 1200),
+    skillsProficient, spells, equipment, background: background.slice(0, 1200), appearance,
+    backgroundName: field('antecedente|background name'),
+    alignment: field('alinhamento|alignment'), faith: field('fé|fe|faith|divindade'),
+    gender: field('gênero|genero|gender|sexo'), size: field('tamanho|size'),
+    tempHp: num(/(?:PV temporários|PV temporarios|temp HP|temporary hit points)\s*[:\-]?\s*(\d+)/i) || 0,
+    heroicInspiration: /(?:inspiração heroica|inspiracao heroica|heroic inspiration)\s*[:\-]\s*(sim|yes|disponível|disponivel|true)/i.test(text),
+    savingThrowsProficient,
+    defenses: list(section('defesas|defenses|resistências a dano|resistencias a dano')),
+    senses: list(section('sentidos|senses|visão|visao')),
+    proficiencies, inventory: inventoryLines, coins, gold: coins.gp,
+    attacks: section('ataques|attacks|weapon attacks').split(/\n|;/).map((x) => x.trim()).filter(Boolean),
+    spellDetails: spellLines, personality,
+    allies: section('aliados e organizações|aliados e organizacoes|aliados|allies'),
+    notes: section('notas adicionais|notas|additional notes|notes'),
+    spellcasting: { class: field('classe de conjuração|classe de conjuracao|spellcasting class'),
+      ability: field('atributo de conjuração|atributo de conjuracao|spellcasting ability'),
+      saveDc: num(/(?:CD de magia|spell save DC)\s*[:\-]?\s*(\d+)/i) ?? null,
+      attackBonus: num(/(?:bônus de ataque de magia|bonus de ataque de magia|spell attack bonus)\s*[:\-]?\s*([+-]?\d+)/i) ?? null },
     objective: objective.slice(0, 160),
     extraFeatures: features.map((f) => ({ level: 1, name: f.slice(0, 80), desc: '' })),
   });
@@ -7231,7 +8174,7 @@ function extractPdfText(buffer) {
   return chunks.reduce((acc, c) => acc + (c === '\n' ? '\n' : (acc && !acc.endsWith('\n') ? ' ' : '') + c), '')
     .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 60000);
 }
-const IMPORT_SCHEMA = '{"name":"","species":"","cls":"","subclass":"","level":1,"maxHp":10,"hp":10,"ac":12,"init":0,"speed":9,"attrs":{"FOR":10,"DES":10,"CON":10,"INT":10,"SAB":10,"CAR":10},"skillsProficient":["Percepção"],"attack":{"name":"Espada longa","bonus":5,"dice":8,"dmgBonus":3},"spells":[],"equipment":[],"extraFeatures":[{"level":1,"name":"Habilidade","desc":"o que faz"}],"background":"","objective":""}';
+const IMPORT_SCHEMA = '{"name":"","species":"","cls":"","subclass":"","level":1,"maxHp":10,"hp":10,"tempHp":0,"heroicInspiration":false,"ac":12,"init":0,"speed":9,"attrs":{"FOR":10,"DES":10,"CON":10,"INT":10,"SAB":10,"CAR":10},"skillsProficient":["Percepção"],"savingThrowsProficient":["DES"],"attack":{"name":"Espada longa","bonus":5,"dice":8,"dmgBonus":3},"attacks":[{"name":"Espada longa","hit":"+5","damage":"1d8+3 Cortante","notes":""}],"spells":[],"spellDetails":[{"name":"Orientação","source":"Iniciado em Magia","prepared":true,"saveAtk":"--","time":"1A","range":"Toque","components":"V,S","duration":"Concentração, até 1 minuto","page":"","notes":""}],"spellcasting":{"class":"","ability":"","saveDc":null,"attackBonus":null},"equipment":[],"inventory":[{"name":"Mochila","qty":1,"weight":5,"notes":"","attuned":false,"magic":false}],"coins":{"cp":0,"sp":0,"ep":0,"gp":15,"pp":0},"gold":15,"defenses":[],"senses":[],"proficiencies":{"armor":[],"weapons":[],"tools":[],"languages":[]},"extraFeatures":[{"level":1,"name":"Habilidade","desc":"o que faz"}],"backgroundName":"","alignment":"","faith":"","gender":"","size":"","background":"","personality":{"traits":"","ideals":"","bonds":"","flaws":""},"allies":"","notes":"","objective":"","appearance":{"age":"","height":"","weight":"","eyes":"","hair":"","skin":"","build":"","marks":""}}';
 // Leitura completa pela IA do jogo, na mesma cadeia: Gemini primeiro
 // (lê texto e imagem), Groq de reserva (visão em GROQ_VISION_MODEL).
 async function groqImportSheet({ text, imageDataUrl }) {
@@ -7241,7 +8184,8 @@ async function groqImportSheet({ text, imageDataUrl }) {
     'IMPORTAR_FICHA_JSON: você lê uma ficha de personagem de D&D 2024 (ex.: D&D Beyond) e extrai TODAS as informações presentes, sem inventar o que não estiver na ficha.',
     'Responda SOMENTE com JSON válido neste formato: ' + IMPORT_SCHEMA,
     'Regras: nomes de classe/perícia em português (Monk=Monge, Druid=Druida, Warlock=Bruxo, Fighter=Guerreiro, Wizard=Mago, Cleric=Clérigo, Rogue=Ladino, Ranger=Patrulheiro, Paladin=Paladino, Barbarian=Bárbaro, Bard=Bardo, Sorcerer=Feiticeiro); atributos FOR/DES/CON/INT/SAB/CAR; deslocamento em metros (30 ft = 9 m); perícias proficientes só com os nomes: ' + Object.keys(ALL_SKILLS).join(', ') + '.',
-    'attack é o ataque principal da ficha (nome, bônus total, dado de dano, bônus de dano). extraFeatures: habilidades/características/talentos com nível e descrição curta do que fazem. background: resumo fiel da história/persona. objective: objetivo do personagem se constar, senão uma frase coerente com a ficha.',
+    'attack é o ataque principal; attacks traz TODOS os ataques/truques de ataque com hit, damage/tipo e notes. extraFeatures: habilidades/características/talentos com nível e descrição curta do que fazem. backgroundName é só o antecedente; background é a história completa/resumo fiel. personality separa traits/ideals/bonds/flaws; allies e notes separados. objective só se constar ou frase coerente. appearance: age/height/weight/eyes/hair/skin/build/marks se constarem.',
+    'Inventário completo em inventory: cada item com qty, weight em lb, notes, attuned e magic (itens mágicos sintonizados marcados); equipment é a lista simples dos nomes. Moedas separadas em coins cp/sp/ep/gp/pp e gold igual a coins.gp. savingThrowsProficient só FOR/DES/CON/INT/SAB/CAR. defenses e senses separados. proficiencies separa armor/weapons/tools/languages. spellDetails traz cada magia com source/prepared/saveAtk/time/range/components/duration/page/notes; spells é a lista simples dos nomes. spellcasting traz class/ability/saveDc/attackBonus. tempHp, heroicInspiration, alignment, faith, gender e size se constarem. Campo sem informação fica vazio/zero, nunca invente.',
   ].join('\n');
   const userContent = imageDataUrl
     ? [{ type: 'text', text: 'Leia esta imagem de ficha de personagem e extraia tudo no JSON pedido.' },
@@ -7338,7 +8282,7 @@ const server = http.createServer(async (req, res) => {
       return json(400, { ok: false, error: 'Leitura de imagem precisa da IA ligada (Gemini ou Groq). Cole o texto da ficha ou preencha manualmente na prévia.' });
     const ai = await groqImportSheet({ text, imageDataUrl });
     if (ai.ok) return json(200, { ok: true, source: ai.source || 'groq', character: ai.character,
-      note: 'A IA leu a ficha inteira. Confira a prévia, corrija o que quiser e crie sua conta com senha de 8 dígitos.' });
+      note: 'A IA leu a ficha inteira. Confira a prévia, corrija o que quiser e crie sua conta com sua senha.' });
     if (imageDataUrl)
       return json(502, { ok: false, error: `Não consegui ler a imagem agora (${ai.reason}). Tente de novo, envie o PDF ou cole o texto da ficha.` });
     const parsed = parseSheetText(text);
