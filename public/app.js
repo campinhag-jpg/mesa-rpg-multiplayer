@@ -258,9 +258,12 @@ function stopVoice() { try { speechSynthesis.cancel(); } catch {} if (audioEl) {
 // termina (fim do áudio/voz ou duração estimada vinda do servidor).
 const narrationQueue = [];
 const playedNarrationIds = new Set(); // mesma narração nunca toca 2x (reenvio/reconexão)
-let narrationPlaying = false, narrationTimer = null;
+let narrationPlaying = false, narrationTimer = null, currentNarration = null;
 function playNarration(n, force = false) {
   if (!n) return;
+  // Servidor manda texto já e áudio depois (mesmo id): funde no objeto atual
+  // em vez de descartar — senão a voz Azure se perdia.
+  if (!force && currentNarration?.id === n.id) { Object.assign(currentNarration, n); return; }
   if (!force && playedNarrationIds.has(n.id)) return;
   const queued = narrationQueue.find((x) => x.id === n.id);
   if (queued) { Object.assign(queued, n); return; }
@@ -278,6 +281,7 @@ function playNextNarration() {
   const n = narrationQueue.shift();
   narrationPlaying = true;
   currentNarrationId = n.id;
+  currentNarration = n;
   playedNarrationIds.add(n.id);
   $('#narrationText').textContent = n.text;
   const delay = Math.max(0, (n.startedAt || Date.now()) - Date.now());
@@ -286,7 +290,22 @@ function playNextNarration() {
   setTimeout(() => {
     if (currentNarrationId !== n.id) return;
     if (state?.narration?.paused && state.narration.id === n.id) return;
-    if (n.audioUrl) {
+    if (!n.audioUrl && !n.voiceError && state?.voice?.server) {
+      // Áudio ainda sintetizando: espera um pouco pelo mesmo id antes de desistir.
+      let waited = 0;
+      const poll = setInterval(() => {
+        waited += 250;
+        if (currentNarrationId !== n.id) { clearInterval(poll); return; }
+        if (n.audioUrl || n.voiceError || waited >= 4000) {
+          clearInterval(poll);
+          if (n.audioUrl) { stopVoice(); audioEl = new Audio(n.audioUrl);
+            audioEl.onended = finishNarration;
+            audioEl.onerror = () => speakDevice(n.text, finishNarration);
+            audioEl.play().catch(() => speakDevice(n.text, finishNarration)); }
+          else speakDevice(n.text, finishNarration);
+        }
+      }, 250);
+    } else if (n.audioUrl) {
       stopVoice(); audioEl = new Audio(n.audioUrl);
       audioEl.onended = finishNarration;
       audioEl.onerror = () => speakDevice(n.text, finishNarration);
@@ -499,10 +518,22 @@ function render() {
   const sceneImg = $('#sceneImage');
   if (sceneImg && state.scene?.image && sceneImg.dataset.key !== state.scene.imageKey) {
     sceneImg.dataset.key = state.scene.imageKey || '';
-    sceneImg.classList.add('scene-loading');
-    sceneImg.onerror = () => { sceneImg.onerror = null; sceneImg.src = state.scene.fallbackImage || '/cena-taverna.jpg'; sceneImg.classList.remove('scene-loading'); };
-    sceneImg.onload = () => sceneImg.classList.remove('scene-loading');
-    sceneImg.src = state.scene.image;
+    // Fallback local bonito aparece NA HORA; a imagem gerada pela IA só
+    // entra quando terminar de carregar (pré-carregada fora da tela).
+    // Se falhar ou demorar demais, fica o fallback — nunca imagem quebrada,
+    // borrada ou trocando no meio da cena.
+    const fallback = state.scene.fallbackImage || '/cena-taverna.jpg';
+    if (!sceneImg.src.endsWith(fallback)) sceneImg.src = fallback;
+    sceneImg.classList.remove('scene-loading');
+    const key = sceneImg.dataset.key;
+    const preload = new Image();
+    const timer = setTimeout(() => { preload.onload = preload.onerror = null; }, 20000);
+    preload.onload = () => {
+      clearTimeout(timer);
+      if (sceneImg.dataset.key === key) sceneImg.src = preload.src;
+    };
+    preload.onerror = () => clearTimeout(timer); // fica o fallback local
+    preload.src = state.scene.image;
   }
   if ($('#scenePlace')) $('#scenePlace').textContent = state.scene?.title || 'Cena atual';
   if ($('#sceneDesc')) $('#sceneDesc').textContent = state.scene?.description || state.scene?.text || '';
@@ -1131,10 +1162,10 @@ function hostConfigHtml() {
         ? `✅ <strong>IA ATIVA e autônoma</strong> — <strong>${activeProvider === 'gemini' ? 'Gemini' : 'Groq'}</strong> no comando, modelo <code>${esc(ai.model || '')}</code>${ai.gemini && ai.groq ? ` · cadeia: Gemini → Groq (reserva) → roteirizado` : ''}${ai.reason ? ` · ${esc(ai.reason)}` : ''}`
         : `⚠️ <strong>EM FALLBACK (roteirizado)</strong>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
       : '⚪ desligado (Mestre roteirizado narrando — configure GEMINI_API_KEY e/ou GROQ_API_KEY para a IA autônoma)'}</p>
-    <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-2.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. O Gemini decide primeiro (melhor interpretação); se ele falhar ou bater o limite grátis, a Groq assume sozinha; o roteirizado só entra se os dois falharem.</p>
+    <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-3.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. O Gemini decide primeiro (melhor interpretação); se ele falhar ou bater o limite grátis, a Groq assume sozinha; o roteirizado só entra se os dois falharem.</p>
     <p><a id="geminiStudioLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis do Gemini no Google AI Studio ↗</a>
     · <a id="groqConsoleLink" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis na Groq ↗</a></p>
-    <p class="muted"><strong>Gemini (principal):</strong> entre em <strong>aistudio.google.com/apikey</strong> com sua conta Google, clique em <strong>Create API key</strong>, copie a chave e cole só no <strong>Render → seu serviço → Environment</strong>: <code>GEMINI_API_KEY</code> = sua chave, <code>GEMINI_MODEL</code> = <code>gemini-2.5-flash-lite</code>. <strong>Groq (reserva):</strong> conta grátis em <strong>console.groq.com</strong>, <strong>API Keys → Create API Key</strong>, e no Render: <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole chave nesta página, no código ou no chat. Salve no Render e aguarde republicar.</p>
+    <p class="muted"><strong>Gemini (principal):</strong> entre em <strong>aistudio.google.com/apikey</strong> com sua conta Google, clique em <strong>Create API key</strong>, copie a chave e cole só no <strong>Render → seu serviço → Environment</strong>: <code>GEMINI_API_KEY</code> = sua chave, <code>GEMINI_MODEL</code> = <code>gemini-3.5-flash-lite</code>. <strong>Groq (reserva):</strong> conta grátis em <strong>console.groq.com</strong>, <strong>API Keys → Create API Key</strong>, e no Render: <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole chave nesta página, no código ou no chat. Salve no Render e aguarde republicar.</p>
   </div>`;
 }
 function renderCombat(myPlayer) {
