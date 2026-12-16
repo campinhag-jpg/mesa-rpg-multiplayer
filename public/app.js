@@ -1,4 +1,4 @@
-// Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini e Groq só no servidor.
+// Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '', myPhotoFocus = null, pendingJoin = null;
@@ -823,6 +823,60 @@ function avatar(c, cls = '') {
     ? ` style="object-position:${c.photoFocus.x}% ${c.photoFocus.y}%"` : '';
   return `<img class="${cls}"${focus} src="${charArt(c)}" onerror="this.onerror=null;this.src='${fallback}'" alt="Retrato de ${esc(c.name)}">`;
 }
+// Imagem GERADA (Cloudflare Workers AI ou Pollinations, sempre via servidor)
+// nunca aparece sem validação: o rate limit da Pollinations devolve um
+// placeholder (abelha pixel art "45 seconds... enter.pollinations.ai") com
+// HTTP 200 — onerror não pega, e o servidor já recusa esses bytes. No
+// cliente, a imagem nasce na arte LOCAL de reserva, pré-carrega fora da tela
+// e só troca se carregar com tamanho/proporção plausíveis (retrato
+// 1024x1024; cena 1280x720 ou quadrado grande da Cloudflare, recortado pelo
+// CSS). Placeholder, erro ou demora: fica a reserva local, silenciosamente.
+// Retrato oficial (Marta/Élio/goblin) e foto do jogador não passam por aqui:
+// aparecem exatamente como estão, sem regenerar.
+const generatedImageCache = new Map(); // url -> true (válida) | false (reserva)
+const isGeneratedArt = (url) => /^\/api\/generated-image\//.test(String(url || ''))
+  || /^https:\/\/image\.pollinations\.ai\//.test(String(url || ''));
+function plausibleGeneratedImage(img, expectedRatio = 1) {
+  const w = img?.naturalWidth || 0, h = img?.naturalHeight || 0;
+  if (w < 900 || h < 500) return false; // placeholder de rate limit é menor
+  const ratio = w / h;
+  // Cena: 1280x720 da Pollinations ou quadrado grande (1024) da Cloudflare,
+  // recortado pelo CSS. Retrato: quadrado.
+  if (expectedRatio > 1.2) return ratio >= 0.95 && ratio <= expectedRatio * 1.2;
+  return ratio >= expectedRatio * 0.75 && ratio <= expectedRatio * 1.33;
+}
+function artImgAttrs(art, fallback, expectedRatio = 1) {
+  const fb = fallback || GENERIC_ART;
+  if (!isGeneratedArt(art) || generatedImageCache.get(art) === true)
+    return `src="${esc(art || fb)}"`;
+  return `src="${esc(fb)}" data-generated-src="${esc(art)}" data-art-fallback="${esc(fb)}" data-art-ratio="${expectedRatio}"`;
+}
+function hydrateGeneratedImages() {
+  document.querySelectorAll('img[data-generated-src]').forEach((img) => {
+    const url = img.dataset.generatedSrc;
+    if (!url || img.dataset.hydrating) return;
+    if (generatedImageCache.get(url) === true) { img.src = url; img.removeAttribute('data-generated-src'); return; }
+    if (generatedImageCache.get(url) === false) { img.removeAttribute('data-generated-src'); return; }
+    img.dataset.hydrating = '1';
+    const ratio = Number(img.dataset.artRatio) || 1;
+    const preload = new Image();
+    const timer = setTimeout(() => {
+      preload.onload = preload.onerror = null;
+      generatedImageCache.set(url, false); // demorou: reserva local fica
+    }, 20000);
+    preload.onload = () => {
+      clearTimeout(timer);
+      const valid = plausibleGeneratedImage(preload, ratio);
+      generatedImageCache.set(url, valid);
+      if (!valid) return; // placeholder/rate limit: nunca entra na tela
+      document.querySelectorAll('img[data-generated-src]').forEach((el) => {
+        if (el.dataset.generatedSrc === url) { el.src = url; el.removeAttribute('data-generated-src'); }
+      });
+    };
+    preload.onerror = () => { clearTimeout(timer); generatedImageCache.set(url, false); };
+    preload.src = url;
+  });
+}
 // Nome curto do cartão do topo (pill): primeira palavra SEM pontuação
 // grudada — "Slash, o Cronista Errante" vira "Slash" (nunca "Slash,") e
 // "O Destruidor de Éons" vira "Destruidor" (nunca só "O"). O nome completo
@@ -861,7 +915,10 @@ function render() {
     const timer = setTimeout(() => { preload.onload = preload.onerror = null; }, 20000);
     preload.onload = () => {
       clearTimeout(timer);
-      if (sceneImg.dataset.key === key) sceneImg.src = preload.src;
+      // Placeholder de rate limit (abelha) não entra: só imagem plausível
+      // (cena 1280x720 ou quadrado grande da Cloudflare); senão, fallback.
+      if (sceneImg.dataset.key === key && plausibleGeneratedImage(preload, 16 / 9))
+        sceneImg.src = preload.src;
     };
     preload.onerror = () => clearTimeout(timer); // fica o fallback local
     preload.src = state.scene.image;
@@ -881,7 +938,7 @@ function render() {
     $('#sceneFigure')?.classList.toggle('has-npc-portrait', showingPortraits);
     portraitBox.innerHTML = showingPortraits ? scenePortraits.map((p) => `
       <figure class="scene-portrait">
-        <img src="${esc(p.art)}" alt="${esc(p.alt || `Retrato oficial de ${p.name}`)}"
+        <img ${artImgAttrs(p.art, p.artFallback || '/aventureiro.svg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
           style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
           onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
         <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}</figcaption>
@@ -894,7 +951,7 @@ function render() {
     sceneNpcBox.innerHTML = sceneNpcs.length
       ? `<span class="scene-npcs-label">Na cena:</span>` + sceneNpcs.map((p) => `
         <span class="scene-npc-chip" title="${esc(p.name)}${p.role ? ` — ${esc(p.role)}` : ''}">
-          <img src="${esc(p.art)}" alt="${esc(p.alt || `Retrato oficial de ${p.name}`)}"
+          <img ${artImgAttrs(p.art, p.artFallback || '/aventureiro.svg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
             style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
             onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
           <strong>${esc(p.short || p.name)}</strong>
@@ -1077,6 +1134,7 @@ function render() {
   renderCombat(myPlayer);
   renderCombatGuide(myPlayer);
   renderLevelCards(myPlayer);
+  hydrateGeneratedImages(); // gerada só entra validada; placeholder fica na reserva
 }
 // ---------- Escolher campanha + salvar/continuar ----------
 // Depois do login/personagem: catálogo de histórias. O anfitrião escolhe,
@@ -1728,6 +1786,11 @@ function hostConfigHtml() {
         : `⚠️ <strong>EM FALLBACK (roteirizado)</strong>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
       : '⚪ desligado (Mestre roteirizado narrando — configure GEMINI_API_KEY e/ou GROQ_API_KEY para a IA autônoma)'}</p>
     <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-3.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. O Gemini decide primeiro (melhor interpretação); se ele falhar ou bater o limite grátis, a Groq assume sozinha; o roteirizado só entra se os dois falharem.</p>
+    <p><strong>Imagens da cena — Cloudflare Workers AI (FLUX):</strong> ${state.image?.cloudflare
+      ? `✅ ligada no servidor — modelo <code>${esc(state.image.imageModel || '@cf/black-forest-labs/flux-1-schnell')}</code>, ${esc(state.image.imageUsedToday || 0)} de ${esc(state.image.imageDailyLimit || 120)} imagens hoje, cache com ${esc(state.image.imageCacheSize || 0)} imagem(ns)${state.image.imageLastError ? ` · último aviso: ${esc(state.image.imageLastError)}` : ''}`
+      : '⚪ desligada (usando Pollinations de reserva e arte local por último — sem placeholder visível)'}</p>
+    <p class="muted">A interpretação vira imagem: jogador aparece com a foto que ele usa e NPC com retrato oficial (Marta, Élio, goblin) continua exatamente como está, sem regenerar. Imagem nova só é gerada para cenário novo ou NPC/criatura sem retrato presente, no mesmo estilo fotorealista cinematográfico da mesa. Para ligar a Cloudflare: conta gratuita em <strong>dash.cloudflare.com</strong> → <strong>AI → Workers AI → Use REST API → Create a Workers AI API Token</strong>; copie o token e o <strong>Account ID</strong> e cole só no <strong>Render → Environment</strong>: <code>CLOUDFLARE_ACCOUNT_ID</code> e <code>CLOUDFLARE_API_TOKEN</code>. Nunca cole o token nesta página, no código ou no chat.</p>
+    <p><a id="cloudflareLink" href="https://dash.cloudflare.com" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Abrir a Cloudflare ↗</a></p>
     <p><a id="geminiStudioLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis do Gemini no Google AI Studio ↗</a>
     · <a id="groqConsoleLink" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis na Groq ↗</a></p>
     <p class="muted"><strong>Gemini (principal):</strong> entre em <strong>aistudio.google.com/apikey</strong> com sua conta Google, clique em <strong>Create API key</strong>, copie a chave e cole só no <strong>Render → seu serviço → Environment</strong>: <code>GEMINI_API_KEY</code> = sua chave, <code>GEMINI_MODEL</code> = <code>gemini-3.5-flash-lite</code>. <strong>Groq (reserva):</strong> conta grátis em <strong>console.groq.com</strong>, <strong>API Keys → Create API Key</strong>, e no Render: <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole chave nesta página, no código ou no chat. Salve no Render e aguarde republicar.</p>
@@ -1833,7 +1896,7 @@ function renderCombat(myPlayer) {
           psiquico: '🧠', trovejante: '🌩️', forca: '✨', agua: '🌊', terra: '🪨', ar: '🌪️' }[fxType] || '';
         return `<div class="arena-fighter ${isAtk || (!clash && isTurn) ? 'is-attacker' : ''} ${isTgt ? 'is-target' : ''} ${down ? 'is-down' : ''} ${fxType ? `fx fx-${fxType}` : ''} ${isTgt && clash?.crit ? 'fx-crit' : ''} ${isTgt && clash?.killed ? 'fx-killed' : ''} ${isTgt && clash?.healed ? 'fx-heal' : ''}">
           ${fxIcon ? `<span class="arena-fx" aria-hidden="true">${fxIcon}</span>` : ''}
-          <img src="${esc(img)}"${focus ? ` style="object-position:${focus.x}% ${focus.y}%"` : ''} alt="Retrato de ${esc(name)}" onerror="this.onerror=null;this.src='${esc(fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'">
+          <img ${artImgAttrs(img, fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}${focus ? ` style="object-position:${focus.x}% ${focus.y}%"` : ''} alt="Retrato de ${esc(name)}" onerror="this.onerror=null;this.src='${esc(fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'">
           <span class="arena-name">${esc(name)}</span>
           <span class="hpbar"><i style="width:${maxHp ? Math.max(0, hp / maxHp * 100) : 0}%"></i></span>
           <span class="arena-hp">${down ? (kind === 'monster' ? '💀 DERROTADO' : '💀 caído') : `${hp}/${maxHp} PV`}</span>
@@ -1857,7 +1920,7 @@ function renderCombat(myPlayer) {
       </div>`;
     })()}
     <h4>👹 Inimigos nesta luta</h4>` +
-    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}"${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
+    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" ${artImgAttrs(m.art || MONSTER_ART, m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
     (() => {
