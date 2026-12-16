@@ -6,6 +6,8 @@ let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
 let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
 let charFilter = ''; // busca por nome do personagem ou do jogador
 let audioEl = null, speaking = false, currentNarrationId = null, startRequested = false;
+let deviceSpeechSeq = 0; // invalida a fila de frases da voz do aparelho ao parar
+let leavingRoom = false, leaveRoomTimer = null; // saída intencional da sala
 
 // Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
 const DEFAULT_ART = {
@@ -82,7 +84,9 @@ function setEntryMode(m) {
   $('#creatorForm').hidden = m !== 'create';
   $('#newCharForm').hidden = m !== 'import';
   if (m === 'create') window.MesaCreator?.render();
-  $('#loginError').textContent = '';
+  $('#loginError').textContent = (m === 'create' && !window.MesaCreator)
+    ? 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Dê Ctrl+F5; se continuar, use “Importar ficha nova” e preencha a prévia manualmente — você não fica travado.'
+    : '';
 }
 $('#entryAccount').onclick = () => setEntryMode('account');
 $('#entryCreate').onclick = () => setEntryMode('create');
@@ -144,7 +148,14 @@ $('#enterBtn').onclick = () => {
   const playerName = $('#playerName').value.trim();
   if (!playerName) { $('#loginError').textContent = 'Diga seu nome de jogador.'; return; }
   if (entryMode === 'create') {
-    const problem = window.MesaCreator?.validate() || 'Criador de personagem indisponível.';
+    // validate() devolve '' quando está tudo certo — nunca usar || aqui,
+    // senão o sucesso vira "indisponível" (bug ao vivo do Bárbaro loriliro).
+    if (!window.MesaCreator) {
+      setEntryMode('import');
+      $('#loginError').textContent = 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Abrimos “Importar ficha nova” para você não ficar travado: preencha a prévia manualmente ou importe o PDF, crie a senha e entre. Depois, quem hospeda deve subir o creator-sound.js novo em public/ e você dá Ctrl+F5.';
+      return;
+    }
+    const problem = window.MesaCreator.validate();
     if (problem) { $('#loginError').textContent = problem; return; }
     const pin = $('#crPassword').value.trim();
     if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
@@ -164,7 +175,8 @@ $('#enterBtn').onclick = () => {
     const base = { playerName, photo: myPhoto || undefined };
     if (entryMode === 'create') {
       base.accountPassword = $('#crPassword').value.trim();
-      base.newCharacter = { ...window.MesaCreator.build(), photo: myPhoto };
+      try { base.newCharacter = { ...window.MesaCreator.build(), photo: myPhoto }; }
+      catch { $('#loginError').textContent = 'Não consegui montar a ficha criada. Confira nome, espécie e classe, ou use “Importar ficha nova” e preencha a prévia manualmente.'; return; }
     } else if (entryMode === 'import') {
       const lines = (id) => $(id).value.split(/[\n;,]+/).map((x) => x.trim()).filter(Boolean);
       base.accountPassword = $('#ncPassword').value.trim();
@@ -187,7 +199,7 @@ $('#enterBtn').onclick = () => {
     send(pendingJoin);
   };
   ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
-  ws.onclose = () => toast('Conexão caiu. Recarregue a página para voltar à sala.');
+  ws.onclose = () => { if (!leavingRoom) toast('Conexão caiu. Recarregue a página para voltar à sala.'); };
 };
 
 function onMessage(m) {
@@ -202,7 +214,9 @@ function onMessage(m) {
   }
   if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text);
     if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
+  if (m.type === 'left_room') { finishLeaveRoom(m.text); return; }
   if (m.type === 'joined') {
+    leavingRoom = false;
     me = m;
     $('#loginScreen').hidden = true; $('#campaignScreen').hidden = false; $('#tableScreen').hidden = true;
     $('#roomCodeLabel').textContent = m.code;
@@ -233,27 +247,109 @@ function onMessage(m) {
 }
 
 // ---------- Voz: Azure Speech (áudio do servidor) ou voz natural do aparelho ----------
-function bestDeviceVoice() {
+// Volume da narração (Configurações de som, salvo no aparelho): vale para o
+// áudio Azure e para a voz do aparelho, independente de ambiente/efeitos.
+function narrationVolume() {
+  const fromSound = window.MesaSound?.narrationVolume?.() ?? window.MesaSound?.settings?.narration;
+  let value = Number(fromSound);
+  if (!Number.isFinite(value)) {
+    try { value = Number(JSON.parse(localStorage.getItem('mesaSound') || '{}').narration ?? 1); }
+    catch { value = 1; }
+  }
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 1));
+}
+function makeNarrationAudio(url) {
+  const audio = new Audio(url);
+  audio.volume = narrationVolume();
+  return audio;
+}
+function applyNarrationVolume() { if (audioEl) audioEl.volume = narrationVolume(); }
+window.addEventListener('mesa-narration-volume', applyNarrationVolume);
+// Se o creator-sound.js não carregar, o slider da narração continua
+// funcionando sozinho (mesma chave salva no aparelho).
+if (!window.MesaSound) {
+  const slider = $('#narrationVolume'), label = $('#narrationVolLabel');
+  const paint = () => {
+    const pct = Math.round(narrationVolume() * 100);
+    if (slider) slider.value = pct;
+    if (label) label.textContent = `(${pct}%)`;
+  };
+  if (slider) slider.oninput = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mesaSound') || '{}');
+      saved.narration = Math.max(0, Math.min(1, slider.value / 100));
+      localStorage.setItem('mesaSound', JSON.stringify(saved));
+    } catch {}
+    paint(); applyNarrationVolume();
+  };
+  paint();
+}
+// Fallback do aparelho com interpretação: Mestre, NPC feminina/masculina e
+// monstro (goblin fino, ogro grosso, dragão grave) por voz do aparelho
+// quando houver uma feminina/masculina distinta, senão por tom/ritmo.
+const DEVICE_VOICE_PROFILES = {
+  narrator: { pitch: 0.92, rate: 0.98 }, female: { pitch: 1.18, rate: 0.99 },
+  male: { pitch: 0.82, rate: 0.97 },
+  goblin: { pitch: 1.55, rate: 1.08 }, 'goblin-chief': { pitch: 1.38, rate: 1.04 },
+  kobold: { pitch: 1.65, rate: 1.1 }, ogre: { pitch: 0.55, rate: 0.85 },
+  dragon: { pitch: 0.45, rate: 0.78 }, orc: { pitch: 0.65, rate: 0.94 },
+  troll: { pitch: 0.6, rate: 0.88 }, giant: { pitch: 0.5, rate: 0.84 },
+  undead: { pitch: 0.6, rate: 0.82 }, elemental: { pitch: 0.7, rate: 0.88 },
+  spirit: { pitch: 0.72, rate: 0.86 }, beast: { pitch: 0.62, rate: 0.94 },
+};
+function bestDeviceVoice(kind = 'narrator') {
   const voices = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith('pt'));
-  const score = (v) => /natural|neural|enhanced|premium|online|francisca|antonio|antônio|luciana|google/i.test(v.name) ? 2 : /compact|basic/i.test(v.name) ? 0 : 1;
-  return voices.sort((a, b) => score(b) - score(a))[0] || null;
+  const quality = (v) => /natural|neural|enhanced|premium|online|google/i.test(v.name) ? 2 : /compact|basic/i.test(v.name) ? 0 : 1;
+  const female = /francisca|luciana|maria|fernanda|camila|vit[óo]ria|brenda|elza|giovanna|leila|let[íi]cia|manuela|thalita|yara|female|feminina|mulher/i;
+  const male = /antonio|ant[ôo]nio|julio|j[úu]lio|daniel|ricardo|felipe|donato|fabio|f[áa]bio|humberto|nicolau|valerio|val[ée]rio|male|masculina|homem/i;
+  const wanted = kind === 'female' ? female : kind === 'male' || kind === 'monster' ? male : null;
+  const distinct = wanted ? voices.filter((v) => wanted.test(v.name)).sort((a, b) => quality(b) - quality(a))[0] : null;
+  const voice = distinct || voices.sort((a, b) => quality(b) - quality(a))[0] || null;
+  return { voice, distinct: !!distinct };
 }
-function speakDevice(text, onDone) {
-  const clean = text.replace(/PV/g, 'pontos de vida').replace(/CA/g, 'classe de armadura').replace(/🎙️|✍️|🎲|✅|⏳|🚪|👋|↺|⏭️|🎓|❓|⭐|📈/g, '');
-  const phrases = clean.match(/[^.!?]+[.!?]+/g) || [clean];
+function speakDevice(text, onDone, segments = null) {
+  const cleanPhrase = (value) => String(value || '')
+    .replace(/\[\s*voz\s*:[^\]]{1,40}\]\s*/gi, '')
+    .replace(/PV/g, 'pontos de vida').replace(/CA/g, 'classe de armadura')
+    .replace(/🎙️|✍️|🎲|✅|⏳|🚪|👋|↺|⏭️|🎓|❓|⭐|📈/g, '');
+  const splitPhrases = (value) => {
+    const clean = cleanPhrase(value);
+    return (clean.match(/[^.!?…]+[.!?…]+/g) || [clean]).map((p) => p.trim()).filter(Boolean);
+  };
+  const queue = Array.isArray(segments) && segments.length
+    ? segments.flatMap((segment) => splitPhrases(segment.text)
+        .map((phrase) => ({ text: phrase, voice: segment.voice || 'narrator', profile: segment.profile || segment.voice || 'narrator' })))
+    : splitPhrases(text).map((phrase) => ({ text: phrase, voice: 'narrator', profile: 'narrator' }));
+  const seq = ++deviceSpeechSeq;
+  if (!queue.length) { speaking = false; onDone?.(); return; }
   speaking = true;
-  let left = phrases.length;
-  const done = () => { if (--left <= 0) { speaking = false; onDone?.(); } };
-  phrases.forEach((p) => {
-    const u = new SpeechSynthesisUtterance(p.trim());
-    u.lang = 'pt-BR'; u.rate = 0.98; u.pitch = 0.92;
-    const v = bestDeviceVoice(); if (v) u.voice = v;
-    u.onend = done; u.onerror = done;
-    speechSynthesis.speak(u);
-  });
-  if (!phrases.length) { speaking = false; onDone?.(); }
+  let index = 0;
+  // Uma frase por vez: volume e personagem são relidos a cada frase, então
+  // mexer no slider durante a narração já vale na frase seguinte.
+  const nextPhrase = () => {
+    if (seq !== deviceSpeechSeq) return; // parou/interrompeu no meio
+    if (index >= queue.length) { speaking = false; onDone?.(); return; }
+    const item = queue[index];
+    const profile = DEVICE_VOICE_PROFILES[item.profile] || DEVICE_VOICE_PROFILES.narrator;
+    const { voice, distinct } = bestDeviceVoice(item.voice);
+    const u = new SpeechSynthesisUtterance(item.text);
+    u.lang = 'pt-BR'; u.rate = profile.rate; u.volume = narrationVolume();
+    // Com voz feminina/masculina distinta no aparelho, o tom só realça;
+    // sem ela, o tom faz a interpretação (Marta aguda, dragão grave...).
+    u.pitch = distinct && item.voice === 'female' ? 1.05
+      : distinct && item.voice === 'male' ? 0.88 : profile.pitch;
+    if (voice) u.voice = voice;
+    let advanced = false;
+    const advance = () => {
+      if (advanced || seq !== deviceSpeechSeq) return;
+      advanced = true; index += 1; nextPhrase();
+    };
+    u.onend = advance; u.onerror = advance;
+    try { speechSynthesis.speak(u); } catch { advance(); }
+  };
+  nextPhrase();
 }
-function stopVoice() { try { speechSynthesis.cancel(); } catch {} if (audioEl) { audioEl.pause(); audioEl = null; } speaking = false; window.MesaSound?.duck(false); }
+function stopVoice() { deviceSpeechSeq += 1; try { speechSynthesis.cancel(); } catch {} if (audioEl) { audioEl.pause(); audioEl = null; } speaking = false; window.MesaSound?.duck(false); }
 // Fila de narração no aparelho: uma fala por vez, a próxima só quando a atual
 // termina (fim do áudio/voz ou duração estimada vinda do servidor).
 const narrationQueue = [];
@@ -300,20 +396,20 @@ function playNextNarration() {
         if (currentNarrationId !== n.id) { clearInterval(poll); return; }
         if (n.audioUrl || n.voiceError || waited >= 4000) {
           clearInterval(poll);
-          if (n.audioUrl) { stopVoice(); audioEl = new Audio(n.audioUrl);
+          if (n.audioUrl) { stopVoice(); audioEl = makeNarrationAudio(n.audioUrl);
             audioEl.onended = finishNarration;
-            audioEl.onerror = () => speakDevice(n.text, finishNarration);
-            audioEl.play().catch(() => speakDevice(n.text, finishNarration)); }
-          else speakDevice(n.text, finishNarration);
+            audioEl.onerror = () => speakDevice(n.text, finishNarration, n.voiceSegments);
+            audioEl.play().catch(() => speakDevice(n.text, finishNarration, n.voiceSegments)); }
+          else speakDevice(n.text, finishNarration, n.voiceSegments);
         }
       }, 250);
     } else if (n.audioUrl) {
-      stopVoice(); audioEl = new Audio(n.audioUrl);
+      stopVoice(); audioEl = makeNarrationAudio(n.audioUrl);
       audioEl.onended = finishNarration;
-      audioEl.onerror = () => speakDevice(n.text, finishNarration);
-      audioEl.play().catch(() => speakDevice(n.text, finishNarration));
-    } else if (n.voiceError) { speakDevice(n.text, finishNarration); } // voz do aparelho assume em silêncio, sem erro na tela
-    else if (!state?.voice?.server) speakDevice(n.text, finishNarration);
+      audioEl.onerror = () => speakDevice(n.text, finishNarration, n.voiceSegments);
+      audioEl.play().catch(() => speakDevice(n.text, finishNarration, n.voiceSegments));
+    } else if (n.voiceError) { speakDevice(n.text, finishNarration, n.voiceSegments); } // voz do aparelho assume em silêncio, sem erro na tela
+    else if (!state?.voice?.server) speakDevice(n.text, finishNarration, n.voiceSegments);
     // Com Azure, o áudio vem junto na narração; a fila do servidor segura a próxima.
   }, delay);
 }
@@ -323,7 +419,7 @@ function skipCurrentNarration() {
 }
 function applyControl(m) {
   if (m.action === 'pause') { try { speechSynthesis.pause(); } catch {} audioEl?.pause(); toast('⏸ Narração pausada para todos.'); }
-  if (m.action === 'resume') { try { speechSynthesis.resume(); } catch {} audioEl?.play().catch(()=>{}); toast('▶ Narração continuando.'); }
+  if (m.action === 'resume') { try { speechSynthesis.resume(); } catch {} applyNarrationVolume(); audioEl?.play().catch(()=>{}); toast('▶ Narração continuando.'); }
   if (m.action === 'skip_narration') { skipCurrentNarration(); toast('⏭ Narração pulada.'); }
   if (m.action === 'interrupt_narration') { stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer); toast('✋ Narração interrompida.'); }
   if (m.action === 'restart_narration' && m.narration) { stopVoice(); narrationPlaying = false; clearTimeout(narrationTimer); playNarration(m.narration, true); }
@@ -335,15 +431,20 @@ async function testServerVoice() {
     const r = await fetch('/api/voice/test', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code: me.code, token: me.token }) });
     const j = await r.json();
-    if (j.ok) { stopVoice(); audioEl = new Audio(j.audioUrl); await audioEl.play();
-      toast(`Voz do servidor funcionando (Azure ${j.voice}).`); }
+    if (j.ok) { stopVoice(); audioEl = makeNarrationAudio(j.audioUrl); await audioEl.play();
+      toast(`Vozes do servidor funcionando: Mestre ${j.voice}, NPC feminina ${j.voiceFemale || ''}, NPC/monstro ${j.voiceMaleNpc || ''}.`); }
     else toast(`Voz do servidor não falou: ${j.error}`);
   } catch { toast('Não consegui falar com o servidor da mesa para testar a voz.'); }
 }
 $('#testVoiceBtn').onclick = () => {
   if (state?.voice?.server && isHost()) testServerVoice();
   else if (state?.voice?.server) toast('A voz do servidor está ligada e narra para todos quando a campanha começar. Só o anfitrião testa.');
-  else speakDevice('Eu sou o Mestre. A floresta espera, e o sino não devia ter tocado.');
+  else speakDevice('Eu sou o Mestre. Marta cruza os braços. Na minha taverna, quem grita sou eu! Um goblin aponta a lança. Parado! Paga ou morre!', null, [
+    { text: 'Eu sou o Mestre. Marta cruza os braços.', voice: 'narrator' },
+    { text: 'Na minha taverna, quem grita sou eu!', voice: 'female', speaker: 'Marta' },
+    { text: 'Um goblin aponta a lança.', voice: 'narrator' },
+    { text: 'Parado! Paga ou morre!', voice: 'monster', profile: 'goblin' },
+  ]);
 };
 
 // ---------- Controles ----------
@@ -527,6 +628,50 @@ $('#copyInvite').onclick = async () => {
 let enteredTable = false;
 const enterTableBtn = document.getElementById('enterTableBtn');
 if (enterTableBtn) enterTableBtn.onclick = () => { enteredTable = true; lastCampaignSig = ''; if (state) render(); };
+// 🚪 Sair da sala (Configurações): confirma, o servidor salva a ficha e
+// confirma de volta; aí o cliente limpa a sessão e volta à tela inicial
+// sem apagar personagem. Se a confirmação não vier, sai mesmo assim —
+// a desconexão salva a ficha do mesmo jeito no servidor.
+function finishLeaveRoom(message) {
+  if (!leavingRoom && !me) return;
+  clearTimeout(leaveRoomTimer); leaveRoomTimer = null;
+  const code = me?.code || $('#roomCode')?.value.trim().toUpperCase() || '';
+  leavingRoom = false;
+  stopVoice(); narrationQueue.length = 0; playedNarrationIds.clear();
+  narrationPlaying = false; currentNarration = null; currentNarrationId = null;
+  clearTimeout(narrationTimer); narrationTimer = null;
+  window.MesaSound?.stop?.();
+  const socket = ws; ws = null;
+  if (socket) { socket.onclose = null; socket.onmessage = null; try { socket.close(); } catch {} }
+  me = null; state = null; pendingJoin = null; hostSaves = null;
+  enteredTable = false; startRequested = false;
+  expandedChars = null; charFilter = ''; editingSheetId = null; lastCampaignSig = '';
+  document.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
+  document.querySelectorAll('.leave-room-btn').forEach((b) => {
+    b.disabled = false;
+    b.textContent = b.id === 'leaveRoomBtn' ? '🚪 Sair da sala e voltar à tela inicial' : '🚪 Sair da sala';
+  });
+  setEntryMode('account');
+  if (code) { setMode('join'); $('#roomCode').value = code; }
+  $('#loginScreen').hidden = false; $('#campaignScreen').hidden = true; $('#tableScreen').hidden = true;
+  history.replaceState(null, '', code ? `?sala=${code}` : location.pathname);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  toast(message || 'Você saiu da sala. Sua ficha ficou salva — volte quando quiser com seu login e senha.');
+}
+function leaveRoom() {
+  if (!me || leavingRoom) return;
+  const myChar = state?.characters[state.players[me.playerId]?.charId];
+  const charName = myChar?.name || 'seu personagem';
+  if (!confirm(`Sair da sala ${me.code}?\n\nA ficha de ${charName} fica salva exatamente como está e o personagem não será apagado. Você volta para a tela inicial e pode retornar com seu login, senha e o código da sala.`)) return;
+  leavingRoom = true;
+  document.querySelectorAll('.leave-room-btn').forEach((b) => { b.disabled = true; b.textContent = '⏳ Saindo…'; });
+  stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer);
+  if (ws?.readyState === 1) {
+    send({ type: 'leave_room' });
+    leaveRoomTimer = setTimeout(() => finishLeaveRoom(), 2500); // sem confirmação, sai mesmo assim
+  } else finishLeaveRoom();
+}
+document.querySelectorAll('.leave-room-btn').forEach((b) => b.onclick = leaveRoom);
 document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#tabs .tab').forEach((x) => x.classList.toggle('active', x === b));
   document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
@@ -692,7 +837,7 @@ function render() {
     `<span class="pill">${avatar(c)}<strong title="${esc(c.name)}">${esc(shortCharName(c.name))}</strong>
      <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.dead ? ' · 💀 MORTO' : c.hp <= 0 ? (c.stable ? ' · 🩹 estabilizado' : ' · 💀 caído') : ''}${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
   $('#voiceBox').innerHTML = (state.voice?.azure
-    ? `Voz do Mestre: <strong>Azure ${esc(state.voice.azureVoice)}</strong> (região ${esc(state.voice.azureRegion)}), gerada no servidor e sincronizada para todos.`
+    ? `Vozes da mesa: Mestre <strong>Azure ${esc(state.voice.azureVoice)}</strong>, NPC feminina <strong>${esc(state.voice.azureVoiceFemale || 'pt-BR-FranciscaNeural')}</strong>, NPC masculino/monstro <strong>${esc(state.voice.azureVoiceMaleNpc || 'pt-BR-AntonioNeural')}</strong> com tom por criatura (goblin fino, ogro grosso, dragão grave), sincronizadas para todos.`
     : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.')
     + (state.adultMode ? ' 🔞 <strong>Modo +18 ligado</strong> pelo anfitrião.' : '');
   $('#readyBtn').textContent = myPlayer?.ready ? '⏳ Não estou pronto' : '✅ Estou pronto';
@@ -1339,7 +1484,7 @@ function hostConfigHtml() {
   return `<div class="card" style="margin:.8rem 0 0">
     <h3>🔑 Configuração do anfitrião — voz e IA do Mestre</h3>
     <p><strong>Azure Speech (grátis):</strong> ${state.voice?.azure
-      ? `✅ ligado no servidor — voz <code>${esc(state.voice.azureVoice)}</code>, região <code>${esc(state.voice.azureRegion)}</code>`
+      ? `✅ ligado no servidor — Mestre <code>${esc(state.voice.azureVoice)}</code>, NPC feminina <code>${esc(state.voice.azureVoiceFemale || 'pt-BR-FranciscaNeural')}</code>, NPC/monstro <code>${esc(state.voice.azureVoiceMaleNpc || 'pt-BR-AntonioNeural')}</code>, região <code>${esc(state.voice.azureRegion)}</code>`
       : '⚪ desligado (usando a voz do aparelho)'}</p>
     <p><a id="azurePortalLink" href="https://portal.azure.com" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Abrir o portal do Azure ↗</a></p>
     <p class="muted">Passo a passo: no portal, <strong>Criar um recurso → Speech</strong>, nível de preços <strong>Free F0</strong> (se Brazil South só mostrar Standard, use <strong>East US 2</strong>). Depois, em <strong>Chaves e ponto de extremidade</strong>, copie a <strong>Chave 1</strong> e a região. Cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>AZURE_SPEECH_KEY</code> = Chave 1, <code>AZURE_SPEECH_REGION</code> = <code>eastus2</code>, <code>AZURE_SPEECH_VOICE</code> = <code>pt-BR-AntonioNeural</code> (ou <code>pt-BR-FranciscaNeural</code>). Nunca cole a chave nesta página, no código ou no chat. Salve, reinicie o serviço e teste abaixo.</p>

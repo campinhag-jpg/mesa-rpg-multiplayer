@@ -11,12 +11,17 @@
 
   // ================= SOM =================
   const soundSettings = (() => {
+    const level = (value, fallback) => {
+      const n = Number(value);
+      return clamp(Number.isFinite(n) ? n : fallback, 0, 1);
+    };
     try {
       const raw = JSON.parse(localStorage.getItem('mesaSound') || '{}');
       return { enabled: raw.enabled !== false,
-        ambience: clamp(Number(raw.ambience ?? 0.35), 0, 1),
-        effects: clamp(Number(raw.effects ?? 0.6), 0, 1) };
-    } catch { return { enabled: true, ambience: 0.35, effects: 0.6 }; }
+        narration: level(raw.narration ?? 1, 1),
+        ambience: level(raw.ambience ?? 0.35, 0.35),
+        effects: level(raw.effects ?? 0.6, 0.6) };
+    } catch { return { enabled: true, narration: 1, ambience: 0.35, effects: 0.6 }; }
   })();
   let actx = null, ambGain = null, fxGain = null, noiseBuffer = null;
   let ambienceKind = 'taverna', ambienceTimer = null, ducked = false, soundStarted = false;
@@ -26,17 +31,22 @@
   function saveSoundSettings() {
     try { localStorage.setItem('mesaSound', JSON.stringify(soundSettings)); } catch {}
     applySoundLevels();
-    const en = $('#soundEnabled'), av = $('#ambienceVolume'), ev = $('#effectsVolume');
+    const en = $('#soundEnabled'), nv = $('#narrationVolume'), av = $('#ambienceVolume'), ev = $('#effectsVolume');
     if (en) en.checked = soundSettings.enabled;
+    if (nv) nv.value = Math.round(soundSettings.narration * 100);
     if (av) av.value = Math.round(soundSettings.ambience * 100);
     if (ev) ev.value = Math.round(soundSettings.effects * 100);
-    const al = $('#ambienceVolLabel'), el = $('#effectsVolLabel');
+    const nl = $('#narrationVolLabel'), al = $('#ambienceVolLabel'), el = $('#effectsVolLabel');
+    if (nl) nl.textContent = `(${Math.round(soundSettings.narration * 100)}%)`;
     if (al) al.textContent = `(${Math.round(soundSettings.ambience * 100)}%)`;
     if (el) el.textContent = `(${Math.round(soundSettings.effects * 100)}%)`;
+    // A voz do Mestre vive no app.js (áudio Azure + voz do aparelho):
+    // avisa na hora para o volume valer já na narração em andamento.
+    try { window.dispatchEvent(new CustomEvent('mesa-narration-volume', { detail: { volume: soundSettings.narration } })); } catch {}
     const st = $('#soundStatus');
     if (st) st.textContent = soundSettings.enabled
       ? `Ambiente atual: ${AMBIENCE_LABEL[ambienceKind] || ambienceKind}. O ambiente abaixa durante a narração do Mestre.`
-      : 'Sons desligados neste aparelho.';
+      : 'Ambientação e efeitos desligados neste aparelho (a narração continua no volume dela).';
   }
   function ensureAudio() {
     if (!soundSettings.enabled) return null;
@@ -272,11 +282,12 @@
     }
   }
   function bindSoundSettings() {
-    const en = $('#soundEnabled'), av = $('#ambienceVolume'), ev = $('#effectsVolume');
+    const en = $('#soundEnabled'), nv = $('#narrationVolume'), av = $('#ambienceVolume'), ev = $('#effectsVolume');
     if (en) en.onchange = () => {
       soundSettings.enabled = en.checked; saveSoundSettings();
       if (en.checked) startAmbience(); else stopAmbience();
     };
+    if (nv) nv.oninput = () => { soundSettings.narration = clamp(nv.value / 100, 0, 1); saveSoundSettings(); };
     if (av) av.oninput = () => { soundSettings.ambience = clamp(av.value / 100, 0, 1); saveSoundSettings(); };
     if (ev) ev.oninput = () => { soundSettings.effects = clamp(ev.value / 100, 0, 1); saveSoundSettings(); };
     const ta = $('#testAmbienceBtn'), te = $('#testEffectsBtn');
@@ -287,7 +298,9 @@
   document.addEventListener('pointerdown', () => { if (soundSettings.enabled) startAmbience(); }, { once: true });
   window.MesaSound = {
     settings: soundSettings,
+    narrationVolume: () => clamp(soundSettings.narration, 0, 1),
     start: startAmbience,
+    stop: stopAmbience,
     setScene: (state) => setAmbience(sceneKind(state)),
     observeState,
     effect: playEffect,
@@ -536,7 +549,230 @@
   const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8];
   const creator = { edition: '2024', species: 'Humano', cls: 'Guerreiro', background: 'Soldado',
     attrs: { FOR: 15, DES: 13, CON: 14, INT: 10, SAB: 12, CAR: 8 },
-    bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '' };
+    bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '', explain: true, appliedMsg: '' };
+
+  // ===== Guia para iniciantes (linguagem simples, resumos originais) =====
+  const ATTR_INFO = {
+    FOR: ['Força', 'Músculo e impacto.', 'Bater com armas pesadas, empurrar, escalar, nadar e carregar peso.', 'Você bate fraco com armas de força e sofre para empurrar ou escalar.'],
+    DES: ['Destreza', 'Agilidade, reflexo e mira.', 'Acertar com arco/adaga/rapieira, desviar (ajuda na CA), furtividade e iniciativa.', 'Você reage devagar, acerta menos com armas leves e é mais fácil de acertar.'],
+    CON: ['Constituição', 'Saúde e resistência do corpo.', 'Define quantos PV você tem e ajuda a aguentar veneno, frio e esforço.', 'Você cai rápido: poucos PV para qualquer classe. Quase ninguém deve deixar CON baixa.'],
+    INT: ['Inteligência', 'Estudo, memória e raciocínio.', 'Magia de mago/artífice, investigar pistas, história e conhecimento arcano.', 'Você entende menos pistas e livros; para mago, suas magias ficam fracas.'],
+    SAB: ['Sabedoria', 'Percepção, intuição e bom senso.', 'Notar emboscadas, ler pessoas, magia de clérigo/druida e resistir a encantos.', 'Você percebe menos perigo e cai mais fácil em truques mentais.'],
+    CAR: ['Carisma', 'Presença, lábia e força de vontade.', 'Convencer, enganar, intimidar, atuar e magia de bardo/bruxo/feiticeiro.', 'Você convence menos na conversa; para conjuradores de CAR, a magia enfraquece.'],
+  };
+  const SKILL_INFO = {
+    'Acrobacia':'Equilíbrio, cambalhota e escapar de agarrão.', 'Arcanismo':'Entender magia, runas e criaturas mágicas.',
+    'Atletismo':'Escalar, nadar, saltar e forçar caminho.', 'Atuação':'Cantar, tocar, dançar e prender atenção.',
+    'Enganação':'Mentir e blefar sem ser percebido.', 'Furtividade':'Andar escondido e sem fazer barulho.',
+    'História':'Lembrar fatos, reinos, guerras e lendas.', 'Intimidação':'Assustar ou pressionar alguém.',
+    'Intuição':'Perceber mentira, medo e intenção escondida.', 'Investigação':'Procurar pistas e deduzir o que aconteceu.',
+    'Lidar com Animais':'Acalmar, montar e conduzir animais.', 'Medicina':'Estabilizar caído e tratar ferimentos.',
+    'Natureza':'Plantas, animais, clima e terreno.', 'Percepção':'Ver, ouvir e notar perigo a tempo.',
+    'Persuasão':'Convencer na conversa, sem ameaça.', 'Prestidigitação':'Mãos rápidas: furtar, esconder e truques.',
+    'Religião':'Deuses, templos, rituais e mortos-vivos.', 'Sobrevivência':'Rastrear, caçar, não se perder e achar abrigo.',
+  };
+  const SPELL_INFO = {
+    'Luzes Dançantes (truque)':'Luzinhas flutuantes para iluminar e distrair.', 'Zombaria Viciosa (truque)':'Insulto mágico que machuca e atrapalha o próximo ataque do alvo.',
+    'Prestidigitação (truque)':'Truquezinho útil: limpar, acender vela, criar som ou cheiro.', 'Curar Ferimentos':'Cura boa tocando o aliado.',
+    'Palavra Curativa':'Cura menor, mas de longe e rápida — ótima para levantar aliado caído.', 'Enfeitiçar Pessoa':'Deixa uma pessoa amigável por um tempo.',
+    'Sono':'Faz criaturas fracas dormirem e saírem da luta.', 'Dissonância Sussurrante':'Dor mental que faz o alvo fugir.',
+    'Heroísmo':'Aliado fica corajoso e ganha PV temporários.', 'Detectar Magia':'Sente onde há magia por perto.',
+    'Explosão Mística (truque)':'O tiro mágico principal do bruxo, sem gastar espaço.', 'Taumaturgia (truque)':'Voz trovejante, tremor leve e efeitos de presença.',
+    'Ilusão Menor (truque)':'Imagem ou som falso pequeno.', 'Orientação (truque)':'Ajuda um aliado com +1d4 num teste.',
+    'Proteção contra o Bem e o Mal':'Protege contra criaturas sobrenaturais e possessão.', 'Encontrar Familiar':'Invoca um animalzinho ajudante que enxerga por você.',
+    'Armadura de Agathys':'Gelo protetor que também machuca quem te bate.', 'Chama Sagrada (truque)':'Luz sagrada que queima um alvo.',
+    'Resistência (truque)':'Ajuda aliado a resistir a um efeito.', 'Bênção':'Até 3 aliados ganham +1d4 em ataques e resistências.',
+    'Escudo da Fé':'Uma barreira de fé aumenta a CA de um aliado.', 'Raio Guiado':'Raio de luz forte que ainda ajuda o próximo a acertar.',
+    'Elementalismo (truque)':'Mexer com terra, ar, fogo e água em pequena escala.', 'Moldar Terra (truque)':'Escavar e moldar terra e pedra solta.',
+    'Raio de Fogo (truque)':'Tiro de fogo à distância, sem gastar espaço.', 'Enredar':'Plantas prendem inimigos no lugar.',
+    'Fogo das Fadas':'Marca inimigos com luz: ficam mais fáceis de acertar.', 'Onda Trovejante':'Explosão de som que empurra quem está perto.',
+    'Névoa Obscurecente':'Névoa espessa para fugir ou se esconder.', 'Luz (truque)':'Um objeto vira lanterna mágica.',
+    'Mãos Mágicas (truque)':'Mão invisível que pega e move objetos leves.', 'Mísseis Mágicos':'Dardos de força que acertam sempre.',
+    'Escudo Arcano':'Reação que aumenta sua CA na hora do golpe.', 'Armadura Arcana':'Proteção mágica para quem não usa armadura.',
+    'Marca do Caçador':'Marca a presa: seus acertos nela doem mais.', 'Falar com Animais':'Conversar com bichos e pedir informações.',
+    'Identificar':'Descobrir o que um item mágico faz.', 'Detectar o Mal e o Bem':'Sente presença sobrenatural e lugares consagrados/profanados.',
+    'Detectar Pensamentos (versão da casa)':'Ouvir pensamentos superficiais de quem está perto.',
+  };
+  // papel, dificuldade, vantagens, desvantagens, ordem de atributos,
+  // antecedente, perícias, magias, pacote, caminho e dica de iniciante
+  const CG = (role, diff, pros, cons, order, bg, skills, spells, pack, path, tip) =>
+    ({ role, diff, pros, cons, order, bg, skills, spells, pack, path, tip });
+  const CLASS_GUIDE = {
+    'Bárbaro': CG('Linha de frente: fica na frente apanhando pelo grupo e batendo forte.', 'Fácil',
+      ['Muitos PV: é quem mais aguenta porrada', 'Fúria deixa o dano e a resistência enormes', 'Pouca coisa para decorar no começo'],
+      ['Quase nada para fazer fora de luta além de força', 'Sem armadura pesada: depende de DES e CON', 'Longe do inimigo, perde força'],
+      ['FOR','CON','DES','SAB','CAR','INT'], 'Soldado', ['Atletismo','Percepção'], [], 0, 'Caminho do Berserker',
+      'Entre em Fúria no primeiro turno de luta e fique colado no inimigo mais perigoso.'),
+    'Bardo': CG('Suporte e conversa: inspira amigos, cura e resolve muita coisa falando.', 'Médio',
+      ['Melhor conversador do grupo', 'Inspiração salva o teste que falhou', 'Cura, encanta e ainda luta um pouco'],
+      ['Não é o mais forte nem o mais resistente', 'Precisa escolher bem quando gastar magia', 'Muitas opções podem confundir no início'],
+      ['CAR','DES','CON','SAB','INT','FOR'], 'Artista', ['Persuasão','Enganação','Percepção'],
+      ['Zombaria Viciosa (truque)','Luzes Dançantes (truque)','Palavra Curativa','Sono','Enfeitiçar Pessoa','Heroísmo'], 0, 'Colégio do Conhecimento',
+      'Guarde Inspiração para quando um amigo falhar por pouco — é aí que ela brilha.'),
+    'Bruxo': CG('Atirador mágico de pacto: tiro forte toda rodada e poucos truques poderosos.', 'Médio',
+      ['Explosão Mística acerta forte sem gastar espaço', 'Magia volta já no descanso curto', 'Clima sombrio e poderes diferentes'],
+      ['Pouquíssimos espaços de magia por luta', 'Se errar o posicionamento, cai rápido', 'O pacto pode cobrar favores na história'],
+      ['CAR','CON','DES','SAB','INT','FOR'], 'Charlatão', ['Intimidação','Arcanismo'],
+      ['Explosão Mística (truque)','Taumaturgia (truque)','Ilusão Menor (truque)','Armadura de Agathys','Enfeitiçar Pessoa','Detectar Magia'], 0, 'O Ínfero',
+      'Fique atrás dos lutadores e atire toda rodada; guarde a magia grande para o momento certo.'),
+    'Clérigo': CG('Curandeiro e escudo do grupo: mantém todo mundo de pé.', 'Fácil',
+      ['Melhor cura do jogo', 'Armadura boa: não é frágil', 'Bênção ajuda o grupo inteiro de uma vez'],
+      ['Dano direto menor que o de magos de ataque', 'Grupo espera que você gaste magia curando', 'Precisa preparar magias a cada dia'],
+      ['SAB','CON','FOR','CAR','DES','INT'], 'Acólito', ['Medicina','Persuasão'],
+      ['Orientação (truque)','Chama Sagrada (truque)','Resistência (truque)','Bênção','Curar Ferimentos','Palavra Curativa'], 0, 'Domínio da Vida',
+      'Abra lutas difíceis com Bênção e cure quem cair — levantar aliado vale mais que bater.'),
+    'Druida': CG('Guardião da natureza: controla o campo, cura e depois vira fera.', 'Médio',
+      ['Enredar e Fogo das Fadas viram lutas', 'Cura e ainda causa dano', 'Forma Selvagem (nível 2) é muito divertida'],
+      ['Armadura limitada, sem metal', 'Muitas magias para escolher', 'Na forma de fera você não conjura'],
+      ['SAB','CON','DES','INT','CAR','FOR'], 'Guia', ['Percepção','Natureza'],
+      ['Elementalismo (truque)','Moldar Terra (truque)','Raio de Fogo (truque)','Curar Ferimentos','Enredar','Fogo das Fadas'], 0, 'Círculo da Terra',
+      'Prenda os inimigos com Enredar antes de curar: inimigo preso não bate nos amigos.'),
+    'Feiticeiro': CG('Canhão de magia: muito dano arcano, pouca vida.', 'Médio',
+      ['Muitos truques: sempre tem magia para usar', 'Dano alto desde o nível 1', 'Depois dobra as regras da conjuração'],
+      ['PV baixíssimo: dois golpes e cai', 'Sem armadura: posição é tudo', 'Poucas perícias e pouca utilidade fora de luta'],
+      ['CAR','CON','DES','SAB','INT','FOR'], 'Charlatão', ['Enganação','Persuasão'],
+      ['Raio de Fogo (truque)','Luz (truque)','Prestidigitação (truque)','Mãos Mágicas (truque)','Escudo Arcano','Sono'], 0, 'Linhagem Dracônica',
+      'Nunca fique na frente. Escudo Arcano é seu botão de emergência.'),
+    'Guerreiro': CG('Lutador completo: arma, armadura e fôlego para qualquer luta.', 'Fácil',
+      ['Acerta e aguenta muito bem', 'Retomar o Fôlego cura no meio da luta', 'Funciona com qualquer arma que encontrar'],
+      ['Pouca magia e pouca conversa', 'Fora de combate, depende de perícias simples', 'Pode parecer “sem truques” no começo'],
+      ['FOR','CON','DES','SAB','CAR','INT'], 'Soldado', ['Atletismo','Percepção'], [], 0, 'Campeão',
+      'Fique entre os inimigos e os amigos frágeis. Simples e muito eficaz.'),
+    'Ladino': CG('Especialista furtivo: abre fechadura, desarma armadilha e dá um golpe certeiro.', 'Médio',
+      ['Ataque Furtivo causa dano enorme', 'Muitas perícias: resolve quase tudo fora de luta', 'Especialização deixa você mestre em 2 coisas'],
+      ['Sozinho contra vários inimigos, sofre', 'Sem vantagem/aliado perto, o dano cai', 'PV médio: não é tanque'],
+      ['DES','CON','SAB','CAR','INT','FOR'], 'Criminoso', ['Percepção','Acrobacia','Investigação','Enganação'], [], 0, 'Ladrão',
+      'Ataque quem já está lutando com um amigo seu: o Furtivo entra sem precisar se esconder.'),
+    'Mago': CG('Estudioso arcano: a maior caixa de ferramentas mágicas do jogo.', 'Avançado',
+      ['Magia para quase todo problema', 'Sono e Mísseis Mágicos vencem lutas cedo', 'Grimório cresce com pergaminhos achados'],
+      ['PV baixíssimo e sem armadura', 'Precisa preparar magias e pensar antes', 'Se for cercado, cai muito rápido'],
+      ['INT','CON','DES','SAB','CAR','FOR'], 'Sábio', ['Investigação','Intuição'],
+      ['Raio de Fogo (truque)','Mãos Mágicas (truque)','Prestidigitação (truque)','Luz (truque)','Mísseis Mágicos','Escudo Arcano','Sono','Armadura Arcana','Detectar Magia'], 0, 'Evocação',
+      'Conjure Armadura Arcana no começo do dia e fique longe da linha de frente.'),
+    'Monge': CG('Lutador veloz de punhos: bate várias vezes e se move muito.', 'Médio',
+      ['Dois golpes por turno já no nível 1', 'Defesa boa sem armadura (DES + SAB)', 'Depois corre pelas paredes e desvia de flecha'],
+      ['Precisa de DES e SAB altas ao mesmo tempo', 'PV médio e dano por golpe menor', 'Recursos (Foco) acabam rápido no início'],
+      ['DES','SAB','CON','FOR','CAR','INT'], 'Andarilho', ['Acrobacia','Atletismo'], [], 0, 'Mão Aberta',
+      'Bata, use o golpe bônus e saia do alcance quando estiver machucado.'),
+    'Paladino': CG('Cavaleiro sagrado: tanque que cura e pune o mal.', 'Fácil',
+      ['Armadura pesada e muitos PV', 'Cura pelas mãos sem gastar magia', 'Presença forte na conversa e na luta'],
+      ['Juramento cobra conduta na história', 'Magia pouca e tardia', 'Lento com armadura pesada para furtividade'],
+      ['FOR','CAR','CON','SAB','DES','INT'], 'Nobre', ['Atletismo','Intuição'],
+      ['Bênção','Curar Ferimentos','Escudo da Fé','Heroísmo','Detectar o Mal e o Bem'], 0, 'Juramento de Devoção',
+      'Você é a parede do grupo: proteja quem cura e quem conjura.'),
+    'Patrulheiro': CG('Caçador e guia: rastreia, embosca e atira de longe.', 'Fácil',
+      ['Ótimo dano à distância com Marca do Caçador', 'Percepção e Sobrevivência evitam emboscada', 'Ainda cura um pouco'],
+      ['Magia pouca', 'Perde força em salão apertado sem distância', 'Precisa de DES e SAB boas'],
+      ['DES','SAB','CON','FOR','INT','CAR'], 'Guia', ['Percepção','Natureza','Lidar com Animais'],
+      ['Marca do Caçador','Curar Ferimentos','Falar com Animais','Enredar','Névoa Obscurecente'], 0, 'Caçador',
+      'Marque o alvo mais perigoso e atire nele até cair; não espalhe dano.'),
+    'Artífice': CG('Inventor arcano: encanta itens e resolve problema com ferramenta.', 'Avançado',
+      ['Infusões deixam armas/armaduras mágicas', 'Cura, detecta e identifica itens', 'Muito útil fora de combate'],
+      ['Dano direto modesto no começo', 'Muitas regras de item para aprender', 'Depende das ferramentas sempre à mão'],
+      ['INT','CON','DES','SAB','CAR','FOR'], 'Artesão', ['Arcanismo','Investigação'],
+      ['Prestidigitação (truque)','Orientação (truque)','Curar Ferimentos','Detectar Magia','Escudo Arcano','Identificar'], 0, 'Ferreiro de Batalha',
+      'Infunda a arma do lutador do grupo: seu melhor dano é o amigo acertando mais.'),
+    'Cavaleiro': CG('Cavaleiro clássico de montaria e honra (classe da casa).', 'Fácil',
+      ['Investida montada causa dano alto', 'Presença e honra abrem portas sociais', 'Armadura pesada e escudo'],
+      ['Sem montaria, perde o melhor golpe', 'Código de honra limita certas ações', 'Pouca utilidade furtiva'],
+      ['FOR','CAR','CON','DES','SAB','INT'], 'Nobre', ['Atletismo','Intimidação'], [], 0, '',
+      'Em campo aberto, galope antes de atacar; em dungeon, lute a pé protegendo o grupo.'),
+    'Psiônico': CG('Mente como arma: telepatia e empurrões mentais (classe da casa).', 'Médio',
+      ['Lê e influencia mentes', 'Truques úteis sem gastar espaço', 'Resolve cenas sociais de jeito único'],
+      ['Corpo frágil', 'Poderes mentais falham contra mente forte', 'Pouco dano físico'],
+      ['INT','SAB','CON','DES','CAR','FOR'], 'Sábio', ['Intuição','Investigação'],
+      ['Mãos Mágicas (truque)','Ilusão Menor (truque)','Enfeitiçar Pessoa','Detectar Pensamentos (versão da casa)'], 0, '',
+      'Use telepatia para coordenar o grupo em silêncio antes de agir.'),
+  };
+  const SPECIES_GUIDE = {
+    'Humano': ['Combina com qualquer classe e ganha talento/perícia extra.', 'Sem visão no escuro nem truque exótico.', 'Todas as classes'],
+    'Elfo': ['Visão no escuro, sentidos finos e resistência a encanto.', 'Corpo leve: não é o mais resistente.', 'Mago, Ladino, Patrulheiro, Druida'],
+    'Anão': ['Duro na queda, resiste a veneno e enxerga no escuro.', 'Anda um pouco menos (7,5 m).', 'Guerreiro, Clérigo, Paladino, Bárbaro'],
+    'Halfling': ['Sortudo: rerola 1 natural; pequeno e difícil de encurralar.', 'Anda menos e armas pesadas são ruins para ele.', 'Ladino, Bardo, Patrulheiro'],
+    'Dragonborn': ['Sopro elemental em área e resistência ao mesmo elemento.', 'Sopro tem usos limitados por dia.', 'Paladino, Feiticeiro, Guerreiro, Bárbaro'],
+    'Gnomo': ['Mente protegida contra magia e talento para ilusão.', 'Pequeno e mais lento; força física não é o forte.', 'Mago, Artífice, Ladino'],
+    'Orc': ['Levanta quando cairia e avança para o perigo.', 'Jeito bruto pode assustar gente da cidade.', 'Bárbaro, Guerreiro, Paladino'],
+    'Tiefling': ['Resiste a fogo e traz magia sombria de nascença.', 'Aparência infernal gera desconfiança em alguns lugares.', 'Bruxo, Feiticeiro, Bardo'],
+    'Aasimar': ['Cura pelas mãos e luz celestial que impõe respeito.', 'Brilho chama atenção quando você quer se esconder.', 'Clérigo, Paladino, Bardo'],
+    'Golias': ['Força de gigante e corpo de montanha; anda mais (10,5 m).', 'Grande demais para passar despercebido.', 'Bárbaro, Guerreiro, Monge'],
+    'Meio-Elfo': ['Carisma natural e duas perícias extras.', 'Entre dois mundos: nem sempre aceito por inteiro.', 'Bardo, Bruxo, Feiticeiro, Paladino'],
+    'Meio-Orc': ['Crítico brutal e recusa cair no primeiro golpe.', 'Preconceito de algumas pessoas na história.', 'Bárbaro, Guerreiro, Paladino'],
+    'Genasi': ['Magia e resistência do seu elemento.', 'O elemento define parte do seu estilo.', 'Feiticeiro, Druida, Monge'],
+    'Githyanki': ['Mente blindada e saltos mágicos.', 'Cultura astral estranha para o mundo comum.', 'Guerreiro, Mago, Monge'],
+    'Goblin': ['Pequeno, rápido e escorregadio para fugir.', 'Muita gente desconfia de goblin à primeira vista.', 'Ladino, Patrulheiro, Bruxo'],
+    'Hobgoblin': ['Disciplina marcial e ajuda tática aos aliados.', 'Jeito militar pode soar rígido na conversa.', 'Guerreiro, Mago, Artífice'],
+    'Kenku': ['Imita sons e vozes com perfeição.', 'Comunica-se muito por imitação: interprete com carinho.', 'Ladino, Bardo, Patrulheiro'],
+    'Kobold': ['Grito que distrai e ajuda o grupo a acertar.', 'Pequeno e frágil no corpo a corpo.', 'Ladino, Feiticeiro, Patrulheiro'],
+    'Povo Lagarto': ['Mordida, nado e armas feitas da presa.', 'Costumes de pântano estranham a cidade.', 'Druida, Bárbaro, Patrulheiro'],
+    'Tabaxi': ['Garras, escalada e arrancadas de velocidade.', 'Curiosidade felina pode meter você em encrenca.', 'Ladino, Monge, Bardo'],
+    'Tortle': ['Casco funciona como armadura natural.', 'Casco pesado atrapalha furtividade e nado rápido.', 'Clérigo, Druida, Monge'],
+    'Tritão': ['Respira debaixo d’água e fala com criaturas do mar.', 'Longe do mar, parte do dom perde uso.', 'Paladino, Clérigo, Patrulheiro'],
+    'Yuan-ti': ['Resiste a veneno e a magia mental.', 'Sangue de serpente gera medo e desconfiança.', 'Bruxo, Feiticeiro, Ladino'],
+    'Firbolg': ['Some da vista e fala com feras e plantas.', 'Grande e gentil: intimidar não combina tanto.', 'Druida, Clérigo, Patrulheiro'],
+    'Bugbear': ['Braços longos, furtivo e golpe de surpresa forte.', 'Tamanho e fama assustam moradores.', 'Ladino, Bárbaro, Guerreiro'],
+    'Centauro': ['Galopa (12 m), coiceia e carrega aliados.', 'Escada, porta estreita e taverna viram problema.', 'Patrulheiro, Druida, Guerreiro'],
+    'Fada': ['Voa e conjura truques feéricos.', 'Pequena e frágil; voar chama atenção de arqueiros.', 'Bardo, Feiticeiro, Druida'],
+    'Harengon': ['Salta longe, ouve tudo e reage primeiro.', 'Jeito inquieto pode quebrar furtividade do grupo.', 'Ladino, Monge, Patrulheiro'],
+    'Owlin': ['Voa em silêncio e enxerga na noite.', 'Frágil se for pego no chão.', 'Ladino, Mago, Patrulheiro'],
+    'Sátiro': ['Pula, dança e resiste a magia; anda mais (10,5 m).', 'Festa e impulsividade podem virar confusão.', 'Bardo, Druida, Bruxo'],
+    'Anão das Colinas': ['PV extra e sabedoria antiga.', 'Anda menos (7,5 m).', 'Clérigo, Guerreiro, Druida'],
+    'Elfo da Floresta': ['Rápido na mata (10,5 m) e sentidos de caçador.', 'Fora da floresta, parte do dom perde força.', 'Patrulheiro, Druida, Ladino'],
+  };
+  const BG_GUIDE = {
+    'Acólito': ['Você servia num templo e conhece rituais e deuses.', 'Clérigo, Paladino, Monge', 'Na taverna, o sacerdote local te reconhece e confia em você.'],
+    'Artesão': ['Você vivia de um ofício: forja, couro, madeira…', 'Artífice, Guerreiro, Ladino', 'Você reconhece trabalho bem feito e conserta equipamento.'],
+    'Charlatão': ['Você vivia de golpes, disfarces e conversa fiada.', 'Bardo, Bruxo, Feiticeiro, Ladino', 'Você vende uma “relíquia” falsa — ou percebe o golpe dos outros.'],
+    'Criminoso': ['Você andava no submundo: furto, contrabando, becos.', 'Ladino, Bruxo, Patrulheiro', 'Você sabe onde achar um receptador ou uma entrada escondida.'],
+    'Artista': ['Você vivia de palco, música e plateia.', 'Bardo, Ladino, Feiticeiro', 'Uma canção na taverna rende cama, comida e fofoca útil.'],
+    'Fazendeiro': ['Você trabalhava a terra e cuidava de animais.', 'Druida, Bárbaro, Guerreiro', 'Você acalma o cavalo assustado e sabe se vai chover.'],
+    'Guarda': ['Você protegia muralha, caravana ou prisão.', 'Guerreiro, Paladino, Patrulheiro', 'Você lê uma patrulha e sabe como guardas pensam.'],
+    'Guia': ['Você guiava viajantes por mata, trilha e rio.', 'Druida, Patrulheiro, Ladino', 'Você acha o caminho e evita a parte perigosa da trilha.'],
+    'Eremita': ['Você viveu isolado, meditando ou estudando.', 'Clérigo, Druida, Monge', 'Você conhece uma verdade estranha que ninguém mais sabe.'],
+    'Mercador': ['Você comprava, vendia e viajava com mercadoria.', 'Bardo, Ladino, Artífice', 'Você avalia preço justo e negocia desconto para o grupo.'],
+    'Nobre': ['Você nasceu em família rica e influente.', 'Paladino, Bardo, Guerreiro', 'Seu sobrenome abre a porta da mansão do prefeito.'],
+    'Sábio': ['Você estudava livros, línguas e mistérios.', 'Mago, Artífice, Clérigo', 'Você já leu sobre essa ruína e lembra do símbolo na porta.'],
+    'Marinheiro': ['Você vivia no convés, entre corda, vela e tempestade.', 'Bárbaro, Guerreiro, Ladino', 'Você amarra, escala e não enjoa em barco nenhum.'],
+    'Escriba': ['Você copiava documentos e guardava registros.', 'Mago, Clérigo, Ladino', 'Você percebe a assinatura falsificada no contrato.'],
+    'Soldado': ['Você serviu num exército ou milícia.', 'Guerreiro, Bárbaro, Paladino', 'Você organiza a defesa da vila como quem já fez isso.'],
+    'Andarilho': ['Você vagava de cidade em cidade, sem raiz.', 'Monge, Ladino, Bardo, Patrulheiro', 'Você sempre conhece um atalho ou um canto para dormir.'],
+  };
+  const ALIGNMENT_INFO = {
+    'Leal e Bom': 'Segue regras e faz o bem: o herói clássico.', 'Neutro e Bom': 'Faz o bem do seu jeito, sem fanatismo por regras.',
+    'Caótico e Bom': 'Coração bom e espírito livre: quebra regra injusta.', 'Leal e Neutro': 'Ordem e dever acima de tudo.',
+    'Neutro': 'Equilíbrio e bom senso; evita extremos.', 'Caótico e Neutro': 'Liberdade total: faz o que der na telha.',
+    'Leal e Mau': 'Usa regras e hierarquia para dominar.', 'Neutro e Mau': 'Só pensa em si, sem código nenhum.',
+    'Caótico e Mau': 'Destruição e crueldade sem freio.',
+  };
+  function recommendation() {
+    const cls = curClass(), sp = curSpecies(), g = CLASS_GUIDE[cls.name];
+    const bg = BACKGROUNDS.find((b) => b.name === g.bg) || BACKGROUNDS[0];
+    const attrs = {}; g.order.forEach((k, i) => { attrs[k] = STANDARD_ARRAY[i]; });
+    const bonus2 = bg.abilities.includes(cls.primary) ? cls.primary : bg.abilities[0];
+    const bonus1 = g.order.find((k) => k !== bonus2 && bg.abilities.includes(k)) || bg.abilities.find((k) => k !== bonus2);
+    let path = g.path;
+    if (creator.edition === 'xanathar' && cls.name === 'Bruxo') path = 'A Lâmina Maldita (Hexblade)';
+    if (!subclassesFor(cls.name, creator.edition).some((x) => x.name === path)) path = '';
+    const sg = SPECIES_GUIDE[sp.name];
+    const synergy = sg && sg[2].split(', ').includes(cls.name)
+      ? `${sp.name} combina muito bem com ${cls.name}: ${sg[0]}`
+      : `${sp.name} com ${cls.name} funciona normalmente — no D&D 2024 quem manda nos atributos é o antecedente, não a espécie.`;
+    return { cls, sp, g, bg, attrs, bonus2, bonus1, path,
+      skills: g.skills.filter((x) => cls.skills.includes(x)).slice(0, cls.skillCount),
+      spells: g.spells.filter((x) => cls.spells.includes(x)),
+      pack: Math.min(g.pack, cls.packages.length - 1), synergy };
+  }
+  function applyRecommendation() {
+    const r = recommendation();
+    creator.background = r.bg.name; creator.attrs = { ...r.attrs };
+    creator.bonus2 = r.bonus2; creator.bonus1 = r.bonus1;
+    creator.skills = [...r.skills]; creator.spells = [...r.spells];
+    creator.pack = r.pack; creator.subclass = r.path;
+    creator.appliedMsg = `✅ Recomendação aplicada para ${r.sp.name} ${r.cls.name}: antecedente ${r.bg.name}, atributos na ordem certa, perícias, magias e equipamento escolhidos. Você pode mudar qualquer coisa depois — nada aqui é obrigatório.`;
+    renderCreator();
+  }
+  const prosCons = (pros, cons) => `<div class="guide-cols">
+      <div class="guide-good"><h5>✅ Vantagens</h5><ul>${pros.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
+      <div class="guide-bad"><h5>⚠️ Desvantagens / cuidado</h5><ul>${cons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div></div>`;
   function classPortrait(c, size) {
     const [a, b] = c.colors;
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240">
@@ -624,30 +860,53 @@
     if (!root) return;
     const cls = curClass(), sp = curSpecies(), bg = curBg(), attrs = finalAttrs();
     const built = creatorBuild();
+    const rec = recommendation(), cg = CLASS_GUIDE[cls.name], sg = SPECIES_GUIDE[sp.name], bgg = BG_GUIDE[bg.name];
+    const explain = creator.explain;
+    const keepName = $('#crName')?.value || '', keepStory = $('#crStory')?.value || '',
+      keepObjective = $('#crObjective')?.value || '', keepPw = $('#crPassword')?.value || '', keepPw2 = $('#crPassword2')?.value || '';
     const spellLimit = cls.spells.length ? (cls.name === 'Mago' ? 9 : 6) : 0;
     root.innerHTML = `
+    <div class="creator-beginner">
+      <h4>🌱 Primeira vez jogando RPG? Sem problema.</h4>
+      <p>Você só precisa escolher <strong>quem seu personagem é</strong>: o povo dele (espécie), o que ele sabe fazer (classe) e como ele vivia antes (antecedente). Não existe escolha errada — e no passo da classe tem um botão <strong>“Aplicar recomendação”</strong> que preenche tudo do jeito mais seguro para a combinação que você escolheu.</p>
+      <label class="check explain-toggle"><input type="checkbox" id="crExplain" ${explain ? 'checked' : ''}> 📖 Explicar tudo para iniciantes (vantagens, desvantagens e o que cada escolha faz)</label>
+    </div>
     <fieldset class="creator-step"><legend>1 · Versão / livro</legend>
+      ${explain ? '<p class="step-help">É só o conjunto de regras/opções disponíveis. Se não sabe o que escolher, fique no <strong>D&D 2024</strong>, que é o padrão da mesa.</p>' : ''}
       <div class="creator-grid">${EDITIONS.map((e) => `
         <button type="button" class="creator-card ${creator.edition === e.id ? 'selected' : ''}" data-cr-edition="${e.id}">
           <strong>${esc(e.name)}</strong><span>${esc(e.desc)}</span></button>`).join('')}</div>
     </fieldset>
-    <fieldset class="creator-step"><legend>2 · Espécie</legend>
+    <fieldset class="creator-step"><legend>2 · Espécie (o povo do personagem)</legend>
+      ${explain ? '<p class="step-help">É o povo onde ele nasceu: humano, elfo, anão… Dá um dom especial e o jeito de andar pelo mundo. Não prende você a nenhuma classe.</p>' : ''}
       <div class="creator-grid">${speciesFor(creator.edition).map((s) => `
         <button type="button" class="creator-card ${creator.species === s.name ? 'selected' : ''}" data-cr-species="${esc(s.name)}">
-          <strong>${esc(s.name)}</strong><span>${esc(s.trait)}</span><em>Deslocamento ${s.speed} m</em></button>`).join('')}</div>
+          <strong>${esc(s.name)}</strong><span>${esc(s.trait)}</span><em>Anda ${s.speed} m por turno</em></button>`).join('')}</div>
+      ${explain && sg ? `<div class="creator-detail"><h4>${esc(sp.name)} em linguagem simples</h4>${prosCons([sg[0], sp.trait], [sg[1]])}<p><strong>Combina especialmente com:</strong> ${esc(sg[2])}. Outras classes também funcionam.</p></div>` : ''}
     </fieldset>
-    <fieldset class="creator-step"><legend>3 · Classe</legend>
+    <fieldset class="creator-step"><legend>3 · Classe (o que ele sabe fazer)</legend>
+      ${explain ? '<p class="step-help">É a “profissão” de aventura: quem bate, quem cura, quem conjura, quem conversa. Pense no que você quer fazer na maioria dos turnos.</p>' : ''}
       <div class="creator-grid classes">${classesFor(creator.edition).map((c) => `
         <button type="button" class="creator-card class-card ${creator.cls === c.name ? 'selected' : ''}" data-cr-class="${esc(c.name)}">
           ${classPortrait(c, 104)}<strong>${esc(c.name)}</strong><span>${esc(c.desc)}</span>
           <em>Dado de vida d${c.hitDie} · atributo-chave ${c.primary} · resistências ${c.saves.join('/')}</em></button>`).join('')}</div>
+      <div class="creator-recommend">
+        <h4>⭐ Recomendação para ${esc(sp.name)} ${esc(cls.name)}</h4>
+        <p>${esc(rec.synergy)}</p>
+        <p><strong>Configuração sugerida:</strong> antecedente <strong>${esc(rec.bg.name)}</strong> · atributos ${rec.g.order.map((k) => `${k} ${rec.attrs[k]}`).join(', ')} (bônus +2 em ${rec.bonus2}, +1 em ${rec.bonus1}) · perícias ${esc(rec.skills.join(', ') || '—')}${rec.spells.length ? ` · magias ${esc(rec.spells.join(', '))}` : ''} · equipamento “${esc(cls.packages[rec.pack].name)}”${rec.path ? ` · caminho ${esc(rec.path)}` : ''}.</p>
+        <p class="muted small">Por quê: ${esc(cls.primary)} é o atributo que faz o ${esc(cls.name)} acertar e funcionar; CON alta mantém você de pé. O antecedente ${esc(rec.bg.name)} reforça justamente esses atributos.</p>
+        <button type="button" class="primary" id="crApplyRec">✨ Aplicar recomendação</button>
+        ${creator.appliedMsg ? `<p class="applied-msg">${esc(creator.appliedMsg)}</p>` : ''}
+      </div>
       <div class="creator-detail">
-        <h4>${esc(cls.icon)} ${esc(cls.name)} — habilidades do nível 1</h4>
+        <h4>${esc(cls.icon)} ${esc(cls.name)} — ${explain ? `papel no grupo e habilidades` : 'habilidades do nível 1'}</h4>
+        ${explain ? `<p><strong>Papel no grupo:</strong> ${esc(cg.role)}</p><p><strong>Dificuldade para iniciante:</strong> ${esc(cg.diff)} · <strong>Atributo principal:</strong> ${esc(cls.primary)} (${esc(ATTR_INFO[cls.primary][0])}) · <strong>Vida:</strong> dado d${cls.hitDie} (quanto maior, mais PV)</p>${prosCons(cg.pros, cg.cons)}<p>💡 <strong>Dica de iniciante:</strong> ${esc(cg.tip)}</p>` : ''}
         ${cls.features.map(([n, d]) => `<p><strong>${esc(n)}.</strong> ${esc(d)}</p>`).join('')}
         <label>Equipamento inicial
           <select id="crPack">${cls.packages.map((p, i) => `<option value="${i}" ${creator.pack === i ? 'selected' : ''}>${esc(p.name)} — ${esc(p.items.join(', '))} (${p.gold} po)</option>`).join('')}</select></label>
         <h4>🌿 Caminho / subclasse ${creator.edition === 'xanathar' ? '(inclui Xanathar adaptado ao 2024)' : ''}</h4>
-        <p class="muted small">Escolha agora o caminho que você quer seguir (os poderes entram nos níveis de subclasse) ou deixe para decidir jogando.</p>
+        <p class="muted small">Escolha agora o caminho que você quer seguir (os poderes entram nos níveis de subclasse) ou deixe para decidir jogando.${explain ? ' <strong>Vantagem</strong> de escolher já: você sabe para onde o personagem cresce. <strong>Desvantagem:</strong> escolher um caminho fecha os outros da classe — se está em dúvida, “Decidir jogando” é a opção segura.' : ''}</p>
+        ${creator.subclass && explain ? `<p class="path-note">Caminho escolhido: <strong>${esc(creator.subclass)}</strong> — ${esc((SUBCLASSES[cls.name] || []).find((x) => x.name === creator.subclass)?.desc || '')} Os poderes dele entram nos níveis de subclasse; no nível 1 você joga com as habilidades da classe acima.</p>` : ''}
         <div class="creator-grid">
           <button type="button" class="creator-card ${!creator.subclass ? 'selected' : ''}" data-cr-subclass="">
             <strong>Decidir jogando</strong><span>O Mestre apresenta os caminhos quando chegar a hora.</span></button>
@@ -657,40 +916,56 @@
         </div>
       </div>
     </fieldset>
-    <fieldset class="creator-step"><legend>4 · Antecedente</legend>
+    <fieldset class="creator-step"><legend>4 · Antecedente (como ele vivia antes)</legend>
+      ${explain ? '<p class="step-help">É a vida do personagem antes da aventura. Ele dá <strong>2 perícias</strong> (coisas que você faz bem), um <strong>talento</strong> (um dom especial), uma ferramenta, itens, ouro e o <strong>bônus de atributos</strong>: +2 num atributo e +1 em outro, entre os três do antecedente. Para iniciante, o melhor antecedente é o que reforça o atributo principal da sua classe (${esc(cls.primary)}).</p>' : ''}
       <div class="creator-grid">${BACKGROUNDS.map((b) => `
         <button type="button" class="creator-card ${creator.background === b.name ? 'selected' : ''}" data-cr-bg="${esc(b.name)}">
-          <strong>${esc(b.name)}</strong><span>Talento: ${esc(b.featName)} · Perícias: ${esc(b.skills.join(', '))}</span>
-          <em>Atributos do antecedente: ${b.abilities.join(', ')}</em></button>`).join('')}</div>
+          <strong>${esc(b.name)}</strong><span>${explain && BG_GUIDE[b.name] ? esc(BG_GUIDE[b.name][0]) + ' ' : ''}Talento: ${esc(b.featName)} · Perícias: ${esc(b.skills.join(', '))}</span>
+          <em>Reforça: ${b.abilities.join(', ')}${b.abilities.includes(cls.primary) ? ' · ⭐ reforça seu atributo principal' : ''}</em></button>`).join('')}</div>
+      ${explain && bgg ? `<div class="creator-detail"><h4>${esc(bg.name)} em detalhes</h4>
+        <p>${esc(bgg[0])} <strong>Combina com:</strong> ${esc(bgg[1])}.</p>
+        <p><strong>Talento ${esc(bg.featName)}:</strong> ${esc(bg.featDesc)}</p>
+        <p><strong>Perícias que você já ganha:</strong> ${bg.skills.map((x) => `${esc(x)} (${esc(SKILL_INFO[x] || '')})`).join(' · ')}</p>
+        <p><strong>Na prática:</strong> ${esc(bgg[2])}</p>
+        ${bg.abilities.includes(cls.primary) ? `<p>✅ Este antecedente reforça ${esc(cls.primary)}, o atributo principal do ${esc(cls.name)} — ótima escolha.</p>` : `<p>⚠️ Este antecedente <strong>não</strong> reforça ${esc(cls.primary)} (principal do ${esc(cls.name)}). Pode ser ótimo pela história, mas a recomendação acima usa ${esc(rec.bg.name)} para deixar a ficha mais forte.</p>`}
+      </div>` : ''}
       <div class="grid2">
-        <label>Bônus +2 do antecedente <select id="crBonus2">${bg.abilities.map((a) => `<option ${creator.bonus2 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
-        <label>Bônus +1 do antecedente <select id="crBonus1">${bg.abilities.map((a) => `<option ${creator.bonus1 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>Bônus +2 do antecedente${explain ? ' (coloque no atributo principal da classe)' : ''} <select id="crBonus2">${bg.abilities.map((a) => `<option ${creator.bonus2 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>Bônus +1 do antecedente${explain ? ' (coloque no segundo mais importante, geralmente CON)' : ''} <select id="crBonus1">${bg.abilities.map((a) => `<option ${creator.bonus1 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
       </div>
       <p class="muted small">Ferramenta: ${esc(bg.tool)} · itens: ${esc(bg.items.join(', '))} · ${bg.gold} peças de ouro.</p>
     </fieldset>
-    <fieldset class="creator-step"><legend>5 · Atributos (valores 15, 14, 13, 12, 10, 8)</legend>
-      <div class="grid3">${ATTRS.map((k) => `
-        <label>${k}${k === cls.primary ? ' ★' : ''} <span class="muted small">(final ${attrs[k]}, ${signed(mod(attrs[k]))})</span>
-          <select data-cr-attr="${k}">${STANDARD_ARRAY.map((v) => `<option value="${v}" ${creator.attrs[k] === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`).join('')}</div>
-      <p class="muted small">★ atributo-chave da classe. O bônus do antecedente já está somado no valor final.</p>
+    <fieldset class="creator-step"><legend>5 · Atributos (os 6 números do personagem)</legend>
+      ${explain ? `<p class="step-help">Atributo é o quanto ele é bom em cada coisa. Você distribui os valores <strong>15, 14, 13, 12, 10 e 8</strong>, um em cada atributo, sem repetir: 15 é “muito bom”, 10 é “normal”, 8 é “fraco nisso”. O número entre parênteses é o <strong>modificador</strong> — é ele que soma no dado. Ex.: 15 (+2) soma +2; 8 (−1) tira 1. Regra de ouro: maior valor no atributo principal da classe (${esc(cls.primary)}), segundo maior em CON para não cair rápido.</p>` : ''}
+      <div class="attr-grid">${ATTRS.map((k) => { const info = ATTR_INFO[k]; const rank = rec.g.order.indexOf(k); return `
+        <div class="attr-card ${k === cls.primary ? 'primary' : ''}">
+          <label><strong>${k} · ${esc(info[0])}</strong>${k === cls.primary ? ' ★ principal' : ''}${explain && rank < 3 ? ` <span class="rec-badge">recomendado nº ${rank + 1} (${rec.attrs[k]})</span>` : ''}
+            <select data-cr-attr="${k}">${STANDARD_ARRAY.map((v) => `<option value="${v}" ${creator.attrs[k] === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <p class="attr-final">Final com antecedente: <strong>${attrs[k]} (${signed(mod(attrs[k]))} no dado)</strong></p>
+          ${explain ? `<p>${esc(info[1])} <strong>Serve para:</strong> ${esc(info[2])}</p><p class="muted small">Se ficar baixo: ${esc(info[3])}</p>` : ''}
+        </div>`; }).join('')}</div>
+      <p class="muted small">★ atributo principal da classe. O bônus do antecedente já está somado no valor final. <button type="button" id="crApplyRec2">✨ Aplicar recomendação completa</button></p>
     </fieldset>
     <fieldset class="creator-step"><legend>6 · Perícias da classe (escolha ${cls.skillCount})</legend>
+      ${explain ? '<p class="step-help">Perícia é uma coisa específica que você faz bem: quando o Mestre pedir um teste dela, você soma um bônus extra (+2 no nível 1). Escolha as que combinam com o que você imagina fazendo na aventura. ⭐ = recomendada para sua combinação.</p>' : ''}
       <div class="skill-checks">${cls.skills.map((s) => `
-        <label class="check"><input type="checkbox" data-cr-skill="${esc(s)}" ${creator.skills.includes(s) ? 'checked' : ''}> ${esc(s)}${bg.skills.includes(s) ? ' <span class="muted small">(antecedente)</span>' : ''}</label>`).join('')}</div>
+        <label class="check skill-check"><input type="checkbox" data-cr-skill="${esc(s)}" ${creator.skills.includes(s) ? 'checked' : ''}> <span><strong>${esc(s)}</strong>${rec.skills.includes(s) ? ' ⭐' : ''}${bg.skills.includes(s) ? ' <span class="muted small">(já vem do antecedente)</span>' : ''}${explain && SKILL_INFO[s] ? `<small>${esc(SKILL_INFO[s])}</small>` : ''}</span></label>`).join('')}</div>
       <p class="muted small">O antecedente ${esc(bg.name)} já concede: ${esc(bg.skills.join(', '))}.</p>
     </fieldset>
     ${cls.spells.length ? `<fieldset class="creator-step"><legend>7 · Magias iniciais (escolha até ${spellLimit})</legend>
+      ${explain ? '<p class="step-help">Magia com <strong>(truque)</strong> pode usar toda hora, sem gastar nada. As outras gastam <strong>espaços de magia</strong>, que voltam ao descansar — guarde para o momento que importa. ⭐ = recomendada. Para iniciante: pegue 1 magia de dano, 1 de cura ou proteção e 1 utilidade.</p>' : ''}
       <div class="skill-checks">${cls.spells.map((s) => `
-        <label class="check"><input type="checkbox" data-cr-spell="${esc(s)}" ${creator.spells.includes(s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div>
+        <label class="check skill-check"><input type="checkbox" data-cr-spell="${esc(s)}" ${creator.spells.includes(s) ? 'checked' : ''}> <span><strong>${esc(s)}</strong>${rec.spells.includes(s) ? ' ⭐' : ''}${explain && SPELL_INFO[s] ? `<small>${esc(SPELL_INFO[s])}</small>` : ''}</span></label>`).join('')}</div>
     </fieldset>` : ''}
     <fieldset class="creator-step"><legend>${cls.spells.length ? '8' : '7'} · Quem é você?</legend>
       <div class="grid2">
-        <label>Nome do personagem <input id="crName" value="${esc($('#crName')?.value || '')}" placeholder="Ex.: Lyra, a Andarilha"></label>
+        <label>Nome do personagem <input id="crName" value="${esc(keepName)}" placeholder="Ex.: Lyra, a Andarilha"></label>
         <label>Alinhamento <select id="crAlignment">${['Leal e Bom', 'Neutro e Bom', 'Caótico e Bom', 'Leal e Neutro', 'Neutro', 'Caótico e Neutro', 'Leal e Mau', 'Neutro e Mau', 'Caótico e Mau']
           .map((a) => `<option ${creator.alignment === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
       </div>
-      <label>História e personalidade <textarea id="crStory" rows="3" placeholder="De onde veio, o que teme, como fala...">${esc($('#crStory')?.value || '')}</textarea></label>
-      <label>Objetivo até o nível 10 <input id="crObjective" value="${esc($('#crObjective')?.value || '')}" placeholder="O que ele quer alcançar?"></label>
+      ${explain ? `<p class="step-help">Alinhamento é só o jeito moral do personagem: <strong>${esc(creator.alignment)}</strong> — ${esc(ALIGNMENT_INFO[creator.alignment] || '')} História e objetivo ajudam o Mestre IA a colocar seu personagem dentro da campanha; duas ou três frases bastam.</p>` : ''}
+      <label>História e personalidade <textarea id="crStory" rows="3" placeholder="De onde veio, o que teme, como fala...">${esc(keepStory)}</textarea></label>
+      <label>Objetivo até o nível 10 <input id="crObjective" value="${esc(keepObjective)}" placeholder="O que ele quer alcançar?"></label>
     </fieldset>
     <div class="creator-preview">
       <h4>📜 Prévia da ficha</h4>
@@ -701,21 +976,25 @@
       <p>Perícias: ${esc(built.skillsProficient.join(', ') || '—')}</p>
       ${built.spells.length ? `<p>Magias: ${esc(built.spells.join(', '))}</p>` : ''}
       <p>Equipamento: ${esc(built.equipment.join(', '))}</p>
+      ${explain ? `<div class="preview-guide"><p><strong>Seu papel no grupo:</strong> ${esc(cg.role)}</p><p><strong>Ponto forte:</strong> ${esc(cg.pros[0])}. <strong>Fique de olho:</strong> ${esc(cg.cons[0])}.</p><p>💡 ${esc(cg.tip)}</p></div>` : ''}
       <p class="muted small">Foto: use “Colocar minha foto” abaixo ou fique com o retrato padrão. Depois crie a senha e entre na mesa — a ficha fica salva com seu login.</p>
       <div class="grid2">
-        <label>Crie uma senha de 8 dígitos <input id="crPassword" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
-        <label>Repita a senha <input id="crPassword2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+        <label>Crie uma senha de 8 dígitos <input id="crPassword" value="${esc(keepPw)}" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+        <label>Repita a senha <input id="crPassword2" value="${esc(keepPw2)}" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
       </div>
     </div>`;
+    const exToggle = $('#crExplain', root);
+    if (exToggle) exToggle.onchange = () => { creator.explain = exToggle.checked; renderCreator(); };
+    ['crApplyRec', 'crApplyRec2'].forEach((id) => { const b = document.getElementById(id); if (b) b.onclick = applyRecommendation; });
     root.querySelectorAll('[data-cr-edition]').forEach((b) => b.onclick = () => {
       creator.edition = b.dataset.crEdition;
       if (!speciesFor(creator.edition).some((s) => s.name === creator.species)) creator.species = speciesFor(creator.edition)[0].name;
       if (!classesFor(creator.edition).some((c) => c.name === creator.cls)) { creator.cls = classesFor(creator.edition)[0].name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; }
       renderCreator();
     });
-    root.querySelectorAll('[data-cr-species]').forEach((b) => b.onclick = () => { creator.species = b.dataset.crSpecies; renderCreator(); });
+    root.querySelectorAll('[data-cr-species]').forEach((b) => b.onclick = () => { creator.species = b.dataset.crSpecies; creator.appliedMsg = ''; renderCreator(); });
     root.querySelectorAll('[data-cr-class]').forEach((b) => b.onclick = () => {
-      creator.cls = b.dataset.crClass; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = '';
+      creator.cls = b.dataset.crClass; creator.appliedMsg = ''; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = '';
       // Sugestão inicial: maior valor no atributo-chave da classe.
       const c = curClass();
       const order = [c.primary, 'CON', ...ATTRS.filter((k) => k !== c.primary && k !== 'CON')];
@@ -752,7 +1031,7 @@
       if (creator.spells.length > limit) creator.spells = creator.spells.slice(-limit);
       renderCreator();
     });
-    const al = $('#crAlignment', root); if (al) al.onchange = () => { creator.alignment = al.value; };
+    const al = $('#crAlignment', root); if (al) al.onchange = () => { creator.alignment = al.value; renderCreator(); };
     ['crName', 'crStory', 'crObjective'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.oninput = () => { const p = $('.creator-preview strong', root); if (p && id === 'crName') p.textContent = el.value.trim() || 'Sem nome ainda'; };
@@ -762,7 +1041,7 @@
     render: renderCreator,
     build: creatorBuild,
     validate: creatorValidate,
-    _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor,
+    _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor, ATTR_INFO, SKILL_INFO, SPELL_INFO, CLASS_GUIDE, SPECIES_GUIDE, BG_GUIDE, recommendation, applyRecommendation,
       setEdition: (id) => { creator.edition = id; },
       setClass: (name) => { creator.cls = name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; },
       setSpecies: (name) => { creator.species = name; } },

@@ -495,3 +495,34 @@ legend{color:#7a4a12}
 .sound-toggle input{width:auto;margin:0}
 #soundCard input[type=range]{accent-color:#b98a2f;padding:0}
 @media(max-width:640px){.creator-grid{grid-template-columns:1fr}.class-portrait{width:92px;height:110px}}
+
+/* Criador guiado para iniciantes: explicações, prós/contras, recomendação */
+.creator-beginner{border:2px solid #7a9a4d;border-radius:14px;padding:.8rem 1rem;margin:1rem 0;
+  background:linear-gradient(180deg,#f4f8e8,#eef3da)}
+.creator-beginner h4{margin:.1rem 0 .4rem;color:#46601f}
+.creator-beginner p{margin:.3rem 0;line-height:1.5}
+.explain-toggle{font-weight:700;margin-top:.5rem}
+.step-help{line-height:1.55;background:rgba(255,253,244,.75);border-left:4px solid #b98a2f;
+  border-radius:8px;padding:.55rem .8rem;margin:.2rem 0 .8rem}
+.creator-recommend{border:2px solid var(--ultramarine);border-radius:14px;padding:.8rem 1rem;margin-top:.9rem;
+  background:linear-gradient(180deg,#eef2f9,#e2eaf5)}
+.creator-recommend h4{margin:.1rem 0 .4rem;color:var(--ultramarine)}
+.creator-recommend p{margin:.35rem 0;line-height:1.5}
+.applied-msg{font-weight:700;color:#46601f}
+.guide-cols{display:grid;grid-template-columns:1fr 1fr;gap:.7rem;margin:.5rem 0}
+.guide-good,.guide-bad{border-radius:10px;padding:.5rem .8rem}
+.guide-good{background:#eef5e2;border:1px solid #a8c47a}
+.guide-bad{background:#f9ece2;border:1px solid #d9a878}
+.guide-cols h5{margin:.15rem 0 .35rem}
+.guide-cols ul{margin:.2rem 0 .3rem;padding-left:1.1rem;line-height:1.45}
+.path-note{background:rgba(255,253,244,.8);border-radius:8px;padding:.5rem .8rem;line-height:1.5}
+.attr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.7rem}
+.attr-card{border:1px solid #c4a15e;border-radius:12px;padding:.7rem .85rem;background:#fdf8ea;line-height:1.45}
+.attr-card.primary{border-color:var(--ultramarine);box-shadow:0 0 0 2px rgba(39,75,122,.3)}
+.attr-card p{margin:.35rem 0}
+.attr-final{color:#7a4a12}
+.rec-badge{background:#46601f;color:#fff;border-radius:999px;padding:.08rem .5rem;font-size:.72rem;font-weight:700;white-space:nowrap}
+.skill-check{align-items:flex-start}
+.skill-check small{display:block;color:var(--ink-soft);line-height:1.4;margin-top:.1rem}
+.preview-guide{border-top:1px dashed #c4a15e;margin-top:.6rem;padding-top:.4rem;line-height:1.5}
+@media(max-width:640px){.guide-cols{grid-template-columns:1fr}}

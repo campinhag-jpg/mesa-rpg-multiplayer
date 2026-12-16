@@ -53,7 +53,7 @@
     <div id="creatorForm" hidden>
       <div class="creator-head">
         <h3>🧙 Criar personagem</h3>
-        <p class="muted small">Crie aqui mesmo, passo a passo, no espírito do Livro do Jogador: escolha a <strong>versão/livro</strong>, a <strong>espécie</strong>, a <strong>classe</strong>, o <strong>antecedente</strong>, distribua os atributos e escolha perícias, magias e equipamento. A ficha nasce pronta e jogável, salva com seu login e senha.</p>
+        <p class="muted small">Crie aqui mesmo, passo a passo, no espírito do Livro do Jogador: escolha a <strong>versão/livro</strong>, a <strong>espécie</strong>, a <strong>classe</strong>, o <strong>antecedente</strong>, distribua os atributos e escolha perícias, magias e equipamento. A ficha nasce pronta e jogável, salva com seu login e senha. <strong>Nunca jogou RPG?</strong> O criador explica cada escolha em linguagem simples, mostra vantagens e desvantagens e tem o botão <strong>“Aplicar recomendação”</strong> para preencher tudo do jeito mais seguro para sua espécie e classe.</p>
         <p class="muted small">Prefere montar fora? Recomendamos o <a href="https://www.dndbeyond.com/characters" target="_blank" rel="noopener noreferrer">D&amp;D Beyond</a> — depois importe o PDF na aba 📥 Importar ficha.</p>
       </div>
       <div id="creatorApp"></div>
@@ -269,7 +269,8 @@
   <section data-panel="config" hidden>
     <h2 class="serif section-title">⚙️ Configurações <span class="muted small">Tudo que é ajuste fica aqui — a aba 🎲 Jogo fica só para jogar.</span></h2>
   <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
-    <button id="copyInvite" class="btn dark small">Copiar convite</button></p>
+    <button id="copyInvite" class="btn dark small">Copiar convite</button>
+    <button class="btn dark small danger leave-room-btn" type="button">🚪 Sair da sala</button></p>
     <header class="hero" id="heroBox">
       <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
       <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
@@ -294,8 +295,10 @@
     </div>
     <div class="card" id="soundCard">
       <h3>🎵 Ambientação sonora</h3>
-      <p class="muted small">Música e sons de ambiente gerados no seu aparelho (taverna com murmúrios, floresta, dungeon), criaturas e efeitos de golpe, crítico, queda e subida de nível. O ambiente abaixa sozinho enquanto o Mestre narra, para nunca cobrir a voz dele. Cada jogador ajusta no próprio aparelho.</p>
-      <label class="sound-toggle"><input id="soundEnabled" type="checkbox" checked> Sons ligados</label>
+      <p class="muted small">Música e sons de ambiente gerados no seu aparelho (taverna com murmúrios, floresta, dungeon), criaturas e efeitos de golpe, crítico, queda e subida de nível. O ambiente abaixa sozinho enquanto o Mestre narra, para nunca cobrir a voz dele. Cada jogador ajusta os volumes no próprio aparelho, e eles ficam salvos nele.</p>
+      <label class="sound-toggle"><input id="soundEnabled" type="checkbox" checked> Ambientação e efeitos ligados</label>
+      <label>🎙️ Volume da narração (voz do Mestre) <span id="narrationVolLabel"></span>
+        <input id="narrationVolume" type="range" min="0" max="100" value="100"></label>
       <label>🎶 Volume da música/ambiente <span id="ambienceVolLabel"></span>
         <input id="ambienceVolume" type="range" min="0" max="100" value="35"></label>
       <label>💥 Volume dos efeitos <span id="effectsVolLabel"></span>
@@ -305,6 +308,11 @@
         <button id="testEffectsBtn" class="btn dark" type="button">💥 Testar efeitos</button>
       </div>
       <p class="muted small" id="soundStatus">Ambiente atual: taverna.</p>
+    </div>
+    <div class="card" id="leaveRoomCard">
+      <h3>🚪 Sair da sala</h3>
+      <p class="muted small">Sai do jogo e volta para a tela inicial. Sua ficha fica salva exatamente como está — nível, XP, PV, foto e edições — e o personagem <strong>não é apagado</strong>. Para voltar, entre com seu nome de jogador, sua senha e o código da sala.</p>
+      <button id="leaveRoomBtn" class="btn dark danger leave-room-btn" type="button">🚪 Sair da sala e voltar à tela inicial</button>
     </div>
     <div class="card">
       <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
@@ -323,7 +331,7 @@
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
-<script src="/creator-sound.js"></script>
-<script src="/app.js"></script>
+<script src="/creator-sound.js?v=3"></script>
+<script src="/app.js?v=3"></script>
 </body>
 </html>
