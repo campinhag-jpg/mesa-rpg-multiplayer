@@ -1402,6 +1402,8 @@ function soloText(room, text) {
   // da singularização para não virar "você da taverna".
   return String(text)
     .replace(/grupo da taverna/g, '§GRUPO_TAVERNA§')
+    .replace(/grupo mais perto/g, '§GRUPO_PERTO§')
+    .replace(/grupo troca/g, '§GRUPO_TROCA§')
     .replace(/grupo reunido/g, '§GRUPO_REUNIDO§')
     .replace(/Vocês deixam/g, 'Você deixa').replace(/Vocês entram/g, 'Você entra')
     .replace(/Vocês podem/g, 'Você pode').replace(/Vocês recuam/g, 'Você recua')
@@ -1424,6 +1426,8 @@ function soloText(room, text) {
     .replace(/ e entram /g, ' e entra ').replace(/ e deixam /g, ' e deixa ').replace(/ e podem /g, ' e pode ')
     .replace(/Vocês/g, 'Você').replace(/vocês/g, 'você').replace(/decidam/g, 'decida')
     .replace(/§GRUPO_TAVERNA§/g, 'grupo da taverna')
+    .replace(/§GRUPO_PERTO§/g, 'grupo mais perto')
+    .replace(/§GRUPO_TROCA§/g, 'grupo troca')
     .replace(/§GRUPO_REUNIDO§/g, 'grupo reunido');
 }
 // Interpretação fiel: alvo explícito da fala do jogador.
@@ -1615,18 +1619,38 @@ const TRAVEL = [
 ];
 // Anúncio para a sala inteira (gritar/perguntar a todos) NÃO é conversa com
 // um NPC específico: o alvo é a multidão, e é ela que reage.
+// Grupo PRÓXIMO abordado de perto ("me aproximo do grupo mais perto de mim
+// e pergunto..., pago uma moeda") é conversa com AQUELE grupo — nunca
+// anúncio/grito para a taverna toda.
+const isNearbyGroupApproach = (t) =>
+  /(me aproximo|aproximo-me|chego (perto|junto)|vou até|vou ate|encosto).{0,40}(grupo|mesa|pessoal|gente)( mais perto| perto| ao lado| do canto| ali| daqui)?/.test(t)
+  && /(pergunt|convers|falar|pago|pagar|moeda|informações|informacoes)/.test(t)
+  && !/(grit|berr|anunci|bem alto|taverna inteira|para todos|pra todo mundo)/.test(t);
 function isCrowdAnnouncement(t) {
+  if (isNearbyGroupApproach(t)) return false;
   const loud = /(grit|berr|anunci|falar (bem )?alto|voz alta|em voz alta|(subir|subo) (na|numa|em cima da|em cima de uma) (mesa|cadeira|banco))/.test(t);
   const audience = /(quem sabe|alguém sabe|alguem sabe|todos|taverna inteira|salão inteiro|salao inteiro|geral|bem alto|para a taverna|pra taverna|para o salão|pra todo mundo|para todo mundo)/.test(t);
   const specificTarget = /(gritar com|grito com|na cara d|para a marta|pra marta|para o tomás|para a bruna|para o élio|com a marta|com o tomás|com a bruna|com o élio)/.test(t);
-  // Alvo coletivo explícito ("intimidar um grupo da taverna", "falar com os
-  // frequentadores") também é multidão — mesmo sem gritar. Grupo de inimigos
-  // (goblins/lobos/guardas) NÃO é multidão social, e NPC nomeado manda.
-  const groupTarget = /(grupo|multidão|multidao|frequentadores|clientes da taverna|moradores|pessoal da taverna|gente da taverna|todos ali|mesa (ao lado|do canto|cheia))/.test(t)
+  // Coletivo só é multidão com pressão/anúncio (intimidar o grupo, encarar
+  // os frequentadores) ou público inteiro explícito. "Perguntar ao grupo"
+  // de perto é conversa, não escândalo. Inimigos e NPC nomeado mandam.
+  const groupTarget = /(grupo|multidão|multidao|frequentadores|clientes da taverna|moradores|pessoal da taverna|gente da taverna|todos ali)/.test(t)
     && !/(grupo|bando|multidão|multidao) (de|dos|das) (goblins|lobos|guardas|inimigos)/.test(t);
-  const socialVerb = /(intimid|ameaç|ameac|grit|berr|anunci|pergunt|convers|falar|exig|encarar|olhar para)/.test(t);
+  const collectivePressure = /(intimid|ameaç|ameac|grit|berr|anunci|exig|encarar)/.test(t)
+    || /(frequentadores|todos ali|multidão|multidao)/.test(t);
   const namedNpc = /(marta|tomás|tomas|bruna|élio|elio|prefeito)/.test(t);
-  return (loud && audience && !specificTarget) || (groupTarget && socialVerb && !namedNpc);
+  return (loud && audience && !specificTarget) || (groupTarget && collectivePressure && !namedNpc);
+}
+// Moedas oferecidas em palavras ou números ("pago uma moeda" = 1 po).
+function coinOffer(text) {
+  const t = String(text || '').toLowerCase();
+  if (!/(dou|ofereço|ofereco|pago|pagar|gorjeta|suborn|moeda)/.test(t)) return 0;
+  const num = Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]);
+  if (num > 0) return num;
+  if (/\b(uma|um)\s+(moeda|peça|peca)\b/.test(t)) return 1;
+  if (/\bduas\s+moedas\b/.test(t)) return 2;
+  if (/\btrês\s+moedas\b|\btres\s+moedas\b/.test(t)) return 3;
+  return 0;
 }
 // Combate contra QUALQUER NPC presente: liberdade total, sem recusar.
 // A ficha de combate nasce do papel do NPC; o mundo reage (guardas,
@@ -1782,6 +1806,10 @@ function everydayActionKind(rawText) {
   // combate/viagem — cotidiano é só o que ninguém tem motivo para impedir.
   const opposition = /(intimid|ameaç|ameac|seduz|flert|galante|mentir|mentira|engan|blef|roub|furt|surrup|escond|furtiv|atac|matar|lutar|agarr|encurral|persuad|convenc|negoci|suborn|exig|grit|berr|anunci|discurso|apresentaç|apresentac|cantar|tocar (o |um |meu )?(alaúde|alaude|instrumento)|conjuro|conjurar|magia|seguir (os )?rastros|investig|procur\w* (pista|armadilha)|pergunt|convers|reunir informações|reunir informacoes|pedir informações|pedir informacoes|saber onde|informações sobre|informacoes sobre|comprar|compro|vender|pagar|apostar|dormir|descans|armadilha|destrancar|escalar|nadar)/.test(t);
   if (opposition) return null;
+  // Aproximar-se de um NPC (o caçador que fez sinal, o lenhador, o velho do
+  // canto) é cena com ele reagindo/falando — não deslocamento genérico.
+  if (/(me aproximo|aproximo-me|chego (perto|junto)|vou até|vou ate|vou falar com).{0,30}(caçador|cacador|élio|elio|lenhador|velho|velha|mercador|prefeito|bruna|marta|tomás|tomas|ferreira)/.test(t))
+    return null;
   // Ir para lugar de perigo/missão é viagem da história, não passeio.
   if (/(floresta|trilha|mata|dungeon|encosta|esconderijo|interior da dungeon|sala do chefe|chefe goblin)/.test(t)
       && /(ir|vou|vamos|seguir|sigo|entrar|entro|chegar|chego|atravessar|partir|parto|sair|saio)/.test(t)) return null;
@@ -1966,6 +1994,29 @@ function interpretActionInner(room, char, rawText) {
   if (/^(faço isso|fazer isso|ataco ele|falo com ele|falo com ela|vou lá|pego aquilo|uso aquilo|nele|nela)[.!]?$/.test(t)
       || (/\b(ele|ela|isso|aquilo|lá)\b/.test(t) && t.split(/\s+/).length <= 3 && !/(lobo|goblin|marta|tomás|bruna|élio|rak|pipo|floresta|vila|taverna|dungeon)/.test(t)))
     return { kind: 'answer', text: `Espera, ${char.name} — quero interpretar certo: quem ou o quê é o alvo, onde exatamente, e com que intenção? Me diga em uma frase e eu narro exatamente isso, sem inventar.` };
+  // 1b3) Aproximar-se do NPC que o Mestre apresentou como gancho (o velho
+  // caçador que fez sinal discreto): ele reage e FALA, a cena avança —
+  // nunca narração genérica de andar pela taverna.
+  if (/(me aproximo|aproximo-me|chego (perto|junto)|vou até|vou ate|vou falar com)/.test(t)
+      && /(caçador|cacador|élio|elio|lenhador|velho do canto|velho caçador)/.test(t)
+      && !/(atac|matar|agarr|intimid|ameaç|ameac)/.test(t)) {
+    const recentHook = recentNarrations(room).slice(-3).join(' ');
+    const signaled = /(caçador|cacador)/.test(recentHook) && /(sinal|discreto|porta dos fundos|longe da multidão|tosse no canto)/.test(recentHook);
+    const hunter = npcById('elio', room);
+    return { kind: 'test', test: makeTest('persuade', 'Persuasão', 11,
+      signaled
+        ? `${char.name} atravessa o salão sem fazer cena e para perto do velho caçador no canto. Ele nem levanta os olhos da caneca: "Você viu meu sinal. Bom. Aqui dentro tem ouvido demais — os goblins têm amigo nesta vila, e eu sei onde eles dormem. Chega mais e escuta."`
+        : `${char.name} se aproxima de ${hunter.name} e ele mede o recém-chegado de cima a baixo, mão perto do arco: "Se veio pelos rastros, senta. Eu vi pegada de goblin onde não devia ter — e não foi pouca."`,
+      char, { npcId: 'elio', npcName: hunter.name }) };
+  }
+  // 1b4) Grupo próximo pagando moeda: conversa com AQUELE grupo, sem
+  // escândalo para a taverna toda.
+  if (isNearbyGroupApproach(t)) {
+    const coins = coinOffer(t);
+    return { kind: 'test', test: makeTest('persuade', 'Persuasão', 11,
+      `${char.name} se aproxima do grupo mais perto dele na taverna, sem levantar a voz, e pergunta quem pode dar informações sobre os goblins${coins ? `, deslizando ${coins === 1 ? 'uma moeda' : coins + ' moedas'} sobre a mesa` : ''}. O grupo troca olhares por cima das canecas — um deles puxa uma cadeira com o pé, avaliando se vale o risco de falar.`,
+      char, { npcId: 'grupo-perto', npcName: 'o grupo mais perto' }) };
+  }
   // 1c) Cotidiano sem oposição: agradecer, despedir, sair/entrar, andar,
   // sentar, cumprimentar ou pedir água NÃO é teste nem consome a ação.
   const everyday = everydayActionKind(rawText);
@@ -2627,9 +2678,9 @@ function resolveTest(room, char, pt, roll, total, ok) {
         recordSocial(room, pt.npcId, 'conversa/persuasão', true, 2);
         remember(room, `${char.name} conversou com ${pt.npcName || 'um NPC'} e ganhou a confiança d${npcById(pt.npcId, room).pronoun === 'ela' ? 'ela' : 'ele'}.`);
         const act = (pt.action || '').toLowerCase();
-        const offered = Number((act.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]) || 0;
+        const offered = coinOffer(act);
         let paidNote = '';
-        if (offered > 0 && /(dou|ofereço|ofereco|pago|pagar|gorjeta|suborn|moeda)/.test(act)) {
+        if (offered > 0) {
           ensureCharacter(char); const paid = Math.min(offered, char.gold); char.gold -= paid;
           paidNote = ` As ${paid} po mudam de bolso (restam ${char.gold} po na ficha).`;
         }
@@ -3499,6 +3550,42 @@ function narrate(room, text, kind = 'scene', ending = undefined) {
 // dono de dados, PV, CA, iniciativa, combate, pistas e cenas. Sem chave, com
 // erro ou no limite (429), o texto roteirizado (fallback) é usado sem travar.
 const trunc = (t, n) => { const v = String(t || '').replace(/\s+/g, ' ').trim(); return v.length > n ? v.slice(0, n - 1) + '…' : v; };
+// Histórico como CONVERSA de verdade: as falas dos jogadores e as respostas
+// do Mestre viram turnos user/assistant para a IA, como num chat — não um
+// blocão de log enterrado no meio do contexto. É isso que faz o Mestre
+// lembrar promessas, nomes, emoções e planos ditos antes.
+function chatHistoryMessages(room, { excludeText = '', limit = 16 } = {}) {
+  const turns = [];
+  for (const entry of room.log || []) {
+    const t = String(entry.text || '');
+    let m;
+    if ((m = t.match(/^✍️ ([^:]+): (.+)$/s)) && !m[2].startsWith('['))
+      turns.push({ role: 'user', content: `${m[1]}: ${trunc(m[2], 420)}` });
+    else if ((m = t.match(/^❓ .+ pergunta ao Mestre: (.+)$/s)) && !m[1].startsWith('['))
+      turns.push({ role: 'user', content: `[pergunta ao Mestre] ${trunc(m[1], 420)}` });
+    else if ((m = t.match(/^✋ .+ corrigiu o Mestre: (.+)$/s)))
+      turns.push({ role: 'user', content: `[correção ao Mestre — é a verdade] ${trunc(m[1], 420)}` });
+    else if ((m = t.match(/^🎙️ Mestre: (.+)$/s)))
+      turns.push({ role: 'assistant', content: trunc(m[1], 420) });
+    else if ((m = t.match(/^🎓 Mestre responde: (.+)$/s)))
+      turns.push({ role: 'assistant', content: trunc(m[1], 420) });
+  }
+  // A fala atual já entrou no log antes da chamada: não duplicar o turno.
+  const ex = String(excludeText || '').trim();
+  if (ex && turns.length && turns.at(-1).role === 'user' && turns.at(-1).content.includes(ex.slice(0, 80)))
+    turns.pop();
+  return turns.slice(-limit);
+}
+// Fallback nunca em silêncio: se o roteirizado assumir uma resposta, a mesa
+// vê o aviso no registro (uma vez por motivo, sem spam) e o cartão do
+// anfitrião mostra a fonte/motivo.
+function noteScriptedFallback(room) {
+  if (aiStatus.source !== 'scripted') return;
+  const reason = aiStatus.reason || 'IA indisponível';
+  if (room.lastFallbackNote?.reason === reason && Date.now() - room.lastFallbackNote.at < 5 * 60 * 1000) return;
+  room.lastFallbackNote = { reason, at: Date.now() };
+  log(room, `⚠️ IA indisponível nesta resposta (${reason}) — o Mestre roteirizado assumiu só agora; assim que a IA voltar, ela retoma a conversa.`);
+}
 function groqContext(room, { actor, action, dice, engine } = {}) {
   const story = ensureStory(room), stage = stageOf(room);
   const chars = presentCharacters(room).map((c) =>
@@ -3507,7 +3594,6 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     ? story.discoveries.map((x) => `${x.name}: ${trunc(x.detail, 110)}`).join('; ')
     : 'nenhuma ainda';
   const memory = story.memory.slice(-14).join('\n');
-  const recent = room.log.slice(-12).map((l) => trunc(l.text, 190)).join('\n');
   return [
     `Campanha: "${campaignOf(room).title}" em ${campaignOf(room).region}, no mundo de Verkalis (D&D 2024, nível 1 ao 10; tom: ${campaignOf(room).tone.join(', ')}; perigo real e liberdade total). Objetivo geral: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}. NPCs principais: ${campaignOf(room).npcs}.`,
     toneInstruction(room),
@@ -3527,7 +3613,9 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     `ESTILO OBSERVADO DA MESA (adapte-se): ${tableStyleSummary(room)}. Ajuste tom, ritmo, NPCs, dificuldade percebida e rumos ao que funciona nesta sessão — mais humor se a mesa ri, consequências maiores se são ousados, pistas e perigo telegrafado se são cautelosos, NPCs vivos se são sociais. Sem quebrar regras, dados nem o script-base, e sem punir o estilo deles.`,
     `Personagens presentes:\n${chars}`,
     memory ? `Memória da sessão (decisões, NPCs e consequências — reaja a isso, não ignore nem repita):\n${memory}` : '',
-    recent ? `Conversa recente da mesa (tom e conteúdo exato dos jogadores):\n${recent}` : '',
+    'A conversa até aqui vai nos turnos anteriores desta chamada (falas dos jogadores e suas respostas): continue essa conversa, referenciando o que já foi dito quando fizer sentido.',
+    room.combat ? `Combate em andamento: ${room.combat.monsters.filter((m) => m.hp > 0).map((m) => `${m.name} (${m.hp}/${m.maxHp} PV, CA ${m.ac})`).join(', ') || 'nenhum inimigo de pé'}.` : '',
+    room.pendingTest ? `Teste pendente aguardando rolagem: ${room.pendingTest.skill} CD ${room.pendingTest.dc} de ${room.characters[room.pendingTest.charId]?.name || 'jogador'}.` : '',
     actor ? `Quem agiu agora: ${actor.name}.` : '',
     action ? `Fala/ação escrita pelo jogador: "${trunc(action, 500)}"` : '',
     dice ? `Resultado oficial do dado (motor de regras): ${dice}` : '',
@@ -3614,7 +3702,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
 }
 // Briefing completo do papel do Mestre IA — vai no prompt de sistema de
 // TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
-const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito.';
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito.';
 const ANTI_REPETITION = 'ANTI-REPETIÇÃO ABSOLUTA: nunca reutilize estrutura, abertura, frases, reações de NPC ou consequências das narrações recentes. Cada resposta começa de um jeito novo, reage ao que o jogador acabou de escrever e muda a situação: atitude de NPC, tempo passando, alguém novo entrando, rumor novo ou custo novo. Falha nunca devolve o grupo ao mesmo ponto.';
 async function groqNarrate(room, { event, fallback, actor, action, dice, engine, maxTokens = 160, maxChars = 620, brevity = '2 a 3 frases curtas, no máximo 70 palavras', ending = null }) {
   const finish = (text) => ending ? withEnding(text, ending, maxChars) : shortenNarration(text, maxChars);
@@ -3634,26 +3722,45 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
       ? `Escreva só a narração, sem markdown, títulos, listas ou pergunta final: o servidor anexa exatamente esta pergunta ao jogador da vez: "${ending}"`
       : 'Escreva só a narração, sem markdown, títulos ou listas.',
   ].join(' ');
-  const user = `Evento: ${event}\n${groqContext(room, { actor, action, dice, engine })}\nNarre agora, curto e específico a este momento, sem repetir o que já foi dito.`;
-  let result = await groqChat([{ role: 'system', content: system }, { role: 'user', content: user }],
+  const user = `Evento: ${event}\n${groqContext(room, { actor, action, dice, engine })}\n${action ? `RESPONDA A ISTO AGORA — fala/ação atual de ${actor?.name || 'jogador'}: \"${trunc(action, 500)}\"\n` : ''}Narre agora, curto e específico a este momento, continuando a conversa dos turnos anteriores, sem repetir o que já foi dito.`;
+  const history = chatHistoryMessages(room, { excludeText: action });
+  let result = await groqChat([{ role: 'system', content: system }, ...history, { role: 'user', content: user }],
     { temperature: 0.9, maxTokens: Math.max(maxTokens, 700) });
-  if (!result.ok) return finish(fallback);
-  if (narrationRevivesDead(room, result.text)) return finish(fallback);
-  if (tooSimilarToRecent(room, result.text)) {
-    // Parecido com o histórico: regenera variando, em vez de cair no roteirizado.
+  if (!result.ok) { noteScriptedFallback(room); return finish(fallback); }
+  if (narrationRevivesDead(room, result.text) || tooSimilarToRecent(room, result.text)) {
+    // Problema na resposta: regenera com instrução de correção (outro
+    // provedor, se houver) em vez de cair direto no roteirizado.
+    const problem = narrationRevivesDead(room, result.text)
+      ? 'Você fez um NPC MORTO agir/falar como vivo. Reescreva: ele continua morto — só corpo, luto, guardas e consequências; quem reage são os vivos.'
+      : 'Isso ficou parecido demais com as narrações recentes. Reescreva do zero: outra abertura, outra reação do NPC/multidão e uma consequência nova que mude a situação. Não repita frases nem estrutura.';
     const retry = await groqChat([
-      { role: 'system', content: system },
+      { role: 'system', content: system }, ...history,
       { role: 'user', content: user },
       { role: 'assistant', content: result.text },
-      { role: 'user', content: 'Isso ficou parecido demais com as narrações recentes. Reescreva do zero: outra abertura, outra reação do NPC/multidão e uma consequência nova que mude a situação. Não repita frases nem estrutura.' },
+      { role: 'user', content: problem },
     ], { temperature: 1.0, maxTokens: Math.max(maxTokens, 700),
       exclude: aiProviders().length > 1 && result.provider ? [result.provider] : [] });
-    if (retry.ok && !tooSimilarToRecent(room, retry.text)) result = retry;
-    else if (retry.ok) result = narrationSimilarity(retry.text, recentNarrations(room).at(-1) || '')
-      < narrationSimilarity(result.text, recentNarrations(room).at(-1) || '') ? retry : result;
+    if (retry.ok && !narrationRevivesDead(room, retry.text)
+        && (narrationRevivesDead(room, result.text) || !tooSimilarToRecent(room, retry.text)
+          || narrationSimilarity(retry.text, recentNarrations(room).at(-1) || '')
+            < narrationSimilarity(result.text, recentNarrations(room).at(-1) || ''))) result = retry;
   }
-  if (narrationRevivesDead(room, result.text)) return finish(fallback);
+  if (narrationRevivesDead(room, result.text)) { noteScriptedFallback(room); return finish(fallback); }
   return finish(result.text);
+}
+
+// Narração mecânica (combate escrito, ataque a NPC) reescrita pela IA como
+// conversa: o motor já decidiu números/PV; a IA escreve a cena reagindo à
+// fala exata. Se ela derrubar algum número do motor, vale o texto do motor.
+async function aiRewriteEngineNarration(room, fallback, actor, action) {
+  if (aiUnavailableReason()) return fallback;
+  const text = await groqNarrate(room, {
+    event: 'o motor de regras já resolveu esta ação de combate; narre a cena com suas palavras, reagindo à fala exata do jogador e ao contexto da conversa, PRESERVANDO todos os números, nomes e resultados dos fatos (rolagens, dano, PV antes/depois)',
+    fallback, actor, action, engine: fallback, maxTokens: 240, maxChars: 780,
+    brevity: '2 a 4 frases curtas, no máximo 90 palavras' });
+  const numbers = String(fallback).match(/\d+/g) || [];
+  const kept = numbers.every((n) => new RegExp(`(^|\\D)${n}(\\D|$)`).test(text));
+  return kept && text.length >= 40 ? text : fallback;
 }
 
 // Decisão autônoma do Mestre IA: ele lê a fala do jogador, pensa como um
@@ -3670,6 +3777,7 @@ async function groqDecideAction(room, char, text) {
     'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora. O esqueleto da campanha só sugere objetivos/segredos: invente cenas, NPCs novos, subtramas e reviravoltas, e adapte o rumo se os jogadores mudarem de plano. Você escreve livremente narração e falas de NPC.',
     'IMPROVISO REGISTRADO: quando inventar um NPC, preencha newNpc; quando criar uma reviravolta ou fato novo, preencha twist e/ou memory; sugira 2-4 próximos caminhos possíveis em suggestions (sugestões, nunca trilhos). Isso fica salvo e volta nas próximas cenas.',
     'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
+    'GRUPO PRÓXIMO NÃO É MULTIDÃO: "me aproximo do grupo mais perto de mim na taverna e pergunto quem pode me dar informações sobre os goblins, pago uma moeda" é conversa de perto com AQUELE grupo (Persuasão, moeda sobre a mesa) — NUNCA subir a voz para a taverna inteira, escândalo nem Marta franzindo a testa. Anúncio coletivo só quando o jogador gritar/anunciar para todos explicitamente. E aproximar-se de um NPC que você acabou de apresentar como gancho (o velho caçador que fez sinal discreto) faz esse NPC reagir e FALAR, avançando a cena — nunca narração genérica de andar pelo lugar.',
     'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira, perguntar "quem sabe...?" em voz alta ou intimidar/confrontar um GRUPO de frequentadores é cena com a MULTIDÃO/GRUPO — o grupo reage (silêncio, olhares cruzados, alguém responde ou não), NUNCA vira conversa privada com a Marta nem agarrar um NPC nomeado. Só agarra/encurrala alguém se o jogador disser explicitamente que agarra; intimidar com cara séria e poucas palavras é presença e ameaça velada, sem mão em ninguém. Conversa com NPC específico só quando o jogador mira nele.',
     'CENA ENCENADA PELO JOGADOR: se a fala encena a cena (ex.: entra na taverna com olhar calmo e concentrado, todos em volta ficam em silêncio, aproxima-se do balcão, pede um copo de água e tenta conversar com a Marta para reunir informações), a narration DEVE narrar essa entrada, o silêncio/olhares da sala, a aproximação e a Marta servindo a água reagindo a ele, incorporando os detalhes do jogador, ANTES de anunciar qualquer teste. Nunca resuma para "puxa conversa" nem pule direto para o teste.',
     'AÇÃO COTIDIANA SEM OPOSIÇÃO = mode "narrate" com advance:false, NUNCA teste: agradecer (ex.: "Agradeço Marta pelas informações e me retiro da taverna"), se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida. Narre a reação dos NPCs e a transição de cena (sair da taverna leva à praça; moveTo só se realmente muda de local) e devolva a vez ao mesmo jogador. Teste só com oposição, risco ou incerteza real — agradecer e sair não é abordagem social.',
@@ -3687,16 +3795,17 @@ async function groqDecideAction(room, char, text) {
     'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final","memory":"fato curto para lembrar depois ou null","newNpc":{"name":"nome","role":"quem é","trait":"traço marcante"} ou null,"twist":"reviravolta inventada ou null","suggestions":["caminho possível 1","caminho possível 2"]}',
     'mode test: narration é a cena encenada pelo jogador (se houver) com a reação dos NPCs/ambiente e só então a tentativa, sem dizer o resultado; cena encenada pode usar 3 a 4 frases curtas. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
   ].join('\n');
-  const user = `${groqContext(room, { actor: char, action: text })}\nDecida agora o que acontece com a ação de ${char.name}.`;
+  const user = `${groqContext(room, { actor: char, action: text })}\nRESPONDA A ISTO AGORA — fala/ação atual de ${char.name}: \"${trunc(text, 500)}\"\nDecida agora o que acontece, continuando a conversa dos turnos anteriores (referencie o que já foi dito quando fizer sentido).`;
+  const history = chatHistoryMessages(room, { excludeText: text });
   const crowd = isCrowdAnnouncement(text.toLowerCase());
   const everyday = everydayActionKind(text);
   const stagedGroups = stagedSceneDetails(text);
   let lastProvider = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
-    if (attempt === 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu. Se a ação era cotidiana sem oposição (agradecer, despedir, sair/entrar, andar, pedir água), use mode "narrate" com advance:false, sem teste. Se era fala social de ajuda (só quero ajudar, acabar com o sofrimento/o problema/a ameaça), use mode "test" de Persuasão com o NPC que ouve — NUNCA mode "combat" sem ataque explícito do jogador. Se era domar/acalmar animais com calma (intimidade com lobos, alfa, deixar tranquilos) ou luta só condicional (caso/se me atacarem, mato), use mode "test" de Lidar com Animais contra os lobos presentes, narrando calma de alfa sem grito inventado — nunca Intimidação, nunca combate, nunca trocar lobos por goblins. Se o jogador encenou a cena, narre a entrada, o silêncio/olhares, a aproximação e a reação dos NPCs antes do teste.' });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: user }];
+    if (attempt >= 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu. Se a ação era cotidiana sem oposição (agradecer, despedir, sair/entrar, andar, pedir água), use mode "narrate" com advance:false, sem teste. Se era fala social de ajuda (só quero ajudar, acabar com o sofrimento/o problema/a ameaça), use mode "test" de Persuasão com o NPC que ouve — NUNCA mode "combat" sem ataque explícito do jogador. Se era domar/acalmar animais com calma (intimidade com lobos, alfa, deixar tranquilos) ou luta só condicional (caso/se me atacarem, mato), use mode "test" de Lidar com Animais contra os lobos presentes, narrando calma de alfa sem grito inventado — nunca Intimidação, nunca combate, nunca trocar lobos por goblins. Se o jogador encenou a cena, narre a entrada, o silêncio/olhares, a aproximação e a reação dos NPCs antes do teste.' });
     const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 900,
-      exclude: attempt && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
+      exclude: attempt === 1 && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
     if (result.provider) lastProvider = result.provider;
     if (!result.ok) return null;
     let parsed;
@@ -3706,34 +3815,30 @@ async function groqDecideAction(room, char, text) {
     } catch { continue; }
     const narration = String(parsed.narration || '').trim();
     if (!narration || !['answer', 'narrate', 'test', 'combat'].includes(parsed.mode)) continue;
-    // Guarda-corpo de interpretação: anúncio/grupo não vira conversa privada
-    // nem agarrar NPC nomeado que o jogador não mandou agarrar.
-    if (crowd && /(puxa conversa com|conversa com a marta|fala com a marta|perguntando (a|para) marta|agarra (a )?marta|colarinho|encurrala (a )?marta)/i.test(narration)) continue;
-    if (!/(agarr|colarinho|pescoço|pescoco|encurral)/i.test(text)
-        && /(agarra|agarrando|encurrala|encurralando|fecha no colarinho|pelo colarinho)/i.test(narration)) continue;
-    // Guarda de interpretação fiel: alvo trocado/inventado = regenera; 2x = roteirizado.
-    if (!narrationFitsAction(text, narration)) continue;
-    // Guarda do cotidiano: agradecer/sair/andar nunca vira teste nem gasta
-    // a vez — decisão errada regenera; persistindo, o roteirizado assume.
+    // Guardas DURAS (erro grave): regeneram nas duas tentativas e, se a IA
+    // persistir, o roteirizado assume — cotidiano virando teste, combate
+    // sem ataque explícito, grito inventado em animal calmo, morto vivo.
     if (everyday && (parsed.mode === 'test' || parsed.mode === 'combat' || parsed.advance !== false)) continue;
-    // Guarda do combate inventado: sem ataque explícito do jogador, a IA
-    // não inicia luta — "acabar com o sofrimento" falando com a Marta é
-    // persuasão, não partir para cima dela. Regenera; persistindo, roteiro.
     if (parsed.mode === 'combat' && !hasExplicitCombatIntent(room, text)) continue;
-    // Guarda do animal calmo: domar/acalmar/alfa não vira grito nem
-    // Intimidação inventada — regenera; persistindo, o roteirizado assume.
     if (isCalmAnimalIntent(text.toLowerCase()) && !wantsShoutScare(text.toLowerCase())
         && (parsed.skill === 'Intimidação' || /(grito super alto|grita na cara|berr\w* na cara|enche o peito e solta um grito)/i.test(narration))) continue;
-    // Guarda do NPC morto: decisão que faz morto agir/falar/reagir regenera.
     if (narrationRevivesDead(room, narration)) continue;
-    // Guarda da cena encenada: a narração precisa incorporar os detalhes
-    // que o jogador encenou (entrada/postura, silêncio/olhares, balcão,
-    // água servida, aproximação) e a reação dos NPCs antes do teste.
-    if (stagedGroups.length >= 2) {
-      const covered = stagedGroups.filter((re) => re.test(narration.toLowerCase())).length;
-      if (covered < Math.min(2, stagedGroups.length)) continue;
+    if (isNearbyGroupApproach(text.toLowerCase())
+        && /(taverna inteira|salão inteiro|escândalo|subiu a voz|sobe a voz|gritou para todos|franze a testa com o escândalo)/i.test(narration)) continue;
+    // Guardas SUAVES (qualidade/interpretação): só regeneram na 1ª tentativa.
+    // Na 2ª, a resposta da IA vale mesmo imperfeita — conversa contextual da
+    // IA é melhor que texto roteirizado assumindo a cena.
+    if (attempt === 0) {
+      if (crowd && /(puxa conversa com|conversa com a marta|fala com a marta|perguntando (a|para) marta|agarra (a )?marta|colarinho|encurrala (a )?marta)/i.test(narration)) continue;
+      if (!/(agarr|colarinho|pescoço|pescoco|encurral)/i.test(text)
+          && /(agarra|agarrando|encurrala|encurralando|fecha no colarinho|pelo colarinho)/i.test(narration)) continue;
+      if (!narrationFitsAction(text, narration)) continue;
+      if (stagedGroups.length >= 2) {
+        const covered = stagedGroups.filter((re) => re.test(narration.toLowerCase())).length;
+        if (covered < Math.min(2, stagedGroups.length)) continue;
+      }
+      if (tooSimilarToRecent(room, narration)) continue;
     }
-    if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
     applyAiImprovisation(room, parsed);
     const moveStage = stagesOf(room).findIndex((st) => st.id === parsed.moveTo);
     if (parsed.mode === 'test') {
@@ -3756,7 +3861,8 @@ async function groqDecideAction(room, char, text) {
     }
     return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && parsed.advance !== false, moveStage };
   }
-  setAiStatus('scripted', 'IA devolveu decisão inválida/repetida duas vezes: roteirizado nesta ação');
+  setAiStatus('scripted', 'IA devolveu decisão inválida três vezes: roteirizado nesta ação');
+  noteScriptedFallback(room);
   return null;
 }
 // Consequência do dado decidida pela IA: ela escreve livremente o desfecho e
@@ -3774,13 +3880,14 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     'revealInfo=true só se a informação do esconderijo/segredo realmente foi revelada. attitudeDelta entre -2 e 2 para o NPC envolvido. xp entre 0 e 50, só em descoberta/marco. moveTo só se o grupo muda de local. Pode improvisar: newNpc/twist/suggestions opcionais no mesmo formato da decisão, e eles ficam salvos como cânone.',
   ].join('\n');
   const user = `${groqContext(room, { actor: char, action: pt.action,
-    dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}, faixa do sistema escalonado: ${outcomeTier(roll, total, pt.dc).label} (margem ${total - pt.dc >= 0 ? '+' : ''}${total - pt.dc}). NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nDecida a consequência agora.`;
+    dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}, faixa do sistema escalonado: ${outcomeTier(roll, total, pt.dc).label} (margem ${total - pt.dc >= 0 ? '+' : ''}${total - pt.dc}). NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nA ação que gerou o teste foi: \"${trunc(pt.action || '', 500)}\"\nDecida a consequência agora, continuando a conversa dos turnos anteriores.`;
+  const history = chatHistoryMessages(room);
   let lastProvider = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
-    if (attempt === 1) messages.push({ role: 'user', content: 'A consequência anterior ficou repetida ou inválida. Escreva outra, nova, mudando a situação. JSON válido.' });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: user }];
+    if (attempt >= 1) messages.push({ role: 'user', content: 'A consequência anterior ficou repetida ou inválida. Escreva outra, nova, mudando a situação. JSON válido.' });
     const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 800,
-      exclude: attempt && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
+      exclude: attempt === 1 && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
     if (result.provider) lastProvider = result.provider;
     if (!result.ok) return null;
     let parsed;
@@ -3790,8 +3897,9 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     } catch { continue; }
     const narration = String(parsed.narration || '').trim();
     if (!narration) continue;
-    if (!narrationFitsAction(pt.action || '', narration)) continue;
-    if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
+    if (narrationRevivesDead(room, narration)) continue; // dura: morto não volta
+    // Suaves: só regeneram na 1ª tentativa; na 2ª a IA vale.
+    if (attempt === 0 && (!narrationFitsAction(pt.action || '', narration) || tooSimilarToRecent(room, narration))) continue;
     applyAiImprovisation(room, parsed);
     return { narration, revealInfo: !!parsed.revealInfo,
       attitudeDelta: clamp(Math.round(Number(parsed.attitudeDelta) || 0), -2, 2),
@@ -3799,7 +3907,8 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
       xp: clamp(Math.round(Number(parsed.xp) || 0), 0, 50),
       memory: trunc(parsed.memory || '', 180) };
   }
-  setAiStatus('scripted', 'IA devolveu consequência inválida/repetida duas vezes: roteirizado neste teste');
+  setAiStatus('scripted', 'IA devolveu consequência inválida três vezes: roteirizado neste teste');
+  noteScriptedFallback(room);
   return null;
 }
 
@@ -3811,7 +3920,7 @@ function completeAnswer(text, fallback) {
   if (/[.!?…]["”']?$/.test(clean)) return clean;
   const sentences = splitSentences(clean).filter((x) => /[.!?…]["”']?$/.test(x));
   const joined = sentences.join(' ');
-  return joined.length >= 80 ? joined : fallback;
+  return joined.length >= 40 ? joined : fallback;
 }
 
 // ---------- Pergunta livre ao Mestre (dúvidas de ficha e regras) ----------
@@ -3909,7 +4018,8 @@ async function groqAsk(room, c, question, fallback) {
       'Conhecimento D&D 2024 (resumos próprios):\n' + DND_2024_KNOWLEDGE,
       'Não peça rolagem, não consuma o turno, não invente números fora da ficha. Sem markdown nem listas.',
     ].join(' ') },
-    { role: 'user', content: `Ficha de quem perguntou:\n${sheetSummary(c)}\n\nPergunta do jogador: "${trunc(question, 400)}"\nResponda direto e prático.` },
+    ...chatHistoryMessages(room),
+    { role: 'user', content: `Ficha de quem perguntou:\n${sheetSummary(c)}\nCena atual: ${stageOf(room).title}, em ${stageOf(room).place}. Objetivo do momento: ${stageOf(room).goal}.\n\nPergunta do jogador agora: "${trunc(question, 400)}"\nResponda direto e prático, levando em conta a conversa dos turnos anteriores se a dúvida se referir a algo que aconteceu na mesa.` },
   ], { temperature: 0.5, maxTokens: 1000 });
   if (!result.ok) return fallback; // recusa/erro/timeout: roteirizado na hora, sem travar
   return completeAnswer(result.text, fallback);
@@ -4314,8 +4424,9 @@ async function handle(client, raw) {
         const allyTarget = presentCharacters(room).find((c) => c.id !== ch.id
           && lowText.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
         const endCombatAction = async (narrationText) => {
+          const written = await aiRewriteEngineNarration(room, narrationText, ch, text);
           advanceTurn(room);
-          await narrate(room, narrationText, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+          await narrate(room, written, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
           broadcastState(room); monsterTurns(room);
         };
         // Poupar os Moribundos / estabilizar aliado caído
@@ -4410,8 +4521,9 @@ async function handle(client, raw) {
               narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e FALHOU! ${dmg} de dano — ${spell.note} (${before} → ${mon.hp} PV).`;
             }
           }
+          const writtenSpell = await aiRewriteEngineNarration(room, narrationS, ch, text);
           advanceTurn(room);
-          await narrate(room, narrationS, 'combat', endingS);
+          await narrate(room, writtenSpell, 'combat', endingS);
           broadcastState(room);
           monsterTurns(room);
           break;
@@ -4446,8 +4558,10 @@ async function handle(client, raw) {
         }
         const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
         const ending = combatQuestion(room, nextEntry);
+        const engineAttackText = `${describeWrittenAttack(ch, text, mon, monkPlan)}!${monkPlan ? ` (${monkPlan.explain}.${monkPlan.focusNote ? ' ' + monkPlan.focusNote : ''})` : ''} ${strikeLines.join(' ')}${monkPlan && lastHitOut?.text ? ' ' + lastHitOut.text : ''}`;
+        const writtenAttack = await aiRewriteEngineNarration(room, engineAttackText, ch, text);
         advanceTurn(room);
-        await narrate(room, `${describeWrittenAttack(ch, text, mon, monkPlan)}!${monkPlan ? ` (${monkPlan.explain}.${monkPlan.focusNote ? ' ' + monkPlan.focusNote : ''})` : ''} ${strikeLines.join(' ')}${monkPlan && lastHitOut?.text ? ' ' + lastHitOut.text : ''}`, 'combat', ending);
+        await narrate(room, writtenAttack, 'combat', ending);
         broadcastState(room);
         monsterTurns(room);
         break;
@@ -4469,11 +4583,25 @@ async function handle(client, raw) {
       let result;
       if (npcAttack) {
         result = npcCombatResult(room, ch, npcAttack);
+        // O motor garante combate/consequência, mas quem ESCREVE a cena é a
+        // IA, reagindo à fala exata e à conversa — roteiro só de reserva.
+        if (result.kind === 'combat') {
+          const lead = await aiRewriteEngineNarration(room, result.lead, ch, text);
+          if (lead.toLowerCase().includes(String(npcAttack.short || npcAttack.name).toLowerCase().replace(/^o |^a /, '')))
+            result.lead = lead;
+        } else if (result.kind === 'answer') {
+          result.text = await groqNarrate(room, {
+            event: 'o jogador tentou atacar um NPC que não pode ser atacado agora (morto ou ausente): explique dentro da cena, com as consequências e opções, sem iniciar combate',
+            fallback: result.text, actor: ch, action: text, engine: result.text,
+            maxTokens: 220, maxChars: 700, ending: turnQuestion(room, ch.id) });
+          result.ai = true;
+        }
       } else if (aiDecision) {
         ensureStory(room).actions += 1;
         if (aiDecision.moveStage >= 0) setStage(room, aiDecision.moveStage);
         result = aiDecision;
       } else {
+        noteScriptedFallback(room);
         result = interpretAction(room, ch, text);
       }
       remember(room, `${ch.name} fez/disse: "${text.slice(0, 160)}"`);
@@ -4493,10 +4621,15 @@ async function handle(client, raw) {
         const ending = result.advance ? nextTurnQuestion(room) : turnQuestion(room, ch.id);
         // Cotidiano roteirizado (agradecer/despedir/sair/andar) vai direto:
         // re-narrar pela IA poderia trocar a despedida por texto genérico.
-        const narrationText = result.ai || everydayActionKind(text) ? result.text : await groqNarrate(room, {
+        let narrationText = result.ai ? result.text : await groqNarrate(room, {
           event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada e reação dos NPCs',
           fallback: result.text, actor: ch, action: text, engine: result.text,
           maxTokens: 220, maxChars: 700, ending });
+        // Cotidiano reescrito pela IA precisa continuar sendo o cotidiano
+        // dito (despedir/sair/agradecer); se ela trocar a cena, vale o fato.
+        if (!result.ai && everydayActionKind(text)
+            && !/(desped|sai|retira|agradece|obrigad|entra|anda|caminha|água|agua|senta|acena|cumprimenta|praça|praca|porta)/i.test(narrationText))
+          narrationText = result.text;
         if (result.advance) advanceTurn(room);
         broadcastState(room);
         await narrate(room, narrationText, 'scene', ending);
@@ -4510,10 +4643,15 @@ async function handle(client, raw) {
         }
         room.pendingTest = { charId: me.charId, action: text, ...test };
         const instruction = `Teste de ${test.skill}: d20 ${test.bonus >= 0 ? '+' : ''}${test.bonus}, precisa de ${test.dc} ou mais.`;
-        const lead = result.ai || stagedSceneDetails(text).length >= 2 ? test.lead : await groqNarrate(room, {
+        let lead = result.ai ? test.lead : await groqNarrate(room, {
           event: `ação do jogador que exige teste de ${test.skill}: narre a tentativa e a reação do NPC/mundo, sem dizer o resultado`,
           fallback: test.lead, actor: ch, action: text, engine: test.lead, maxTokens: 180, maxChars: 420,
           brevity: '1 a 2 frases curtas, no máximo 45 palavras' });
+        // Cena encenada reescrita precisa manter os detalhes do jogador.
+        const staged = stagedSceneDetails(text);
+        if (!result.ai && staged.length >= 2
+            && staged.filter((re) => re.test(lead.toLowerCase())).length < Math.min(2, staged.length))
+          lead = test.lead;
         await narrate(room, `${lead} ${instruction}`, 'test', rollQuestion(room, ch));
       }
       break;
@@ -4546,12 +4684,18 @@ async function handle(client, raw) {
         }
         if (aiOutcome.moveStage >= 0) setStage(room, aiOutcome.moveStage);
         if (aiOutcome.memory) remember(room, aiOutcome.memory);
+        if (ok && coinOffer(pt.action) > 0 && ['persuade', 'ai-test'].includes(pt.intent)) {
+          ensureCharacter(actor);
+          const paid = Math.min(coinOffer(pt.action), actor.gold);
+          if (paid > 0) { actor.gold -= paid; extra += ` As ${paid} po mudam de bolso (restam ${actor.gold} po na ficha).`; }
+        }
         remember(room, `${actor.name} ${ok ? 'conseguiu' : 'falhou'} num teste de ${pt.skill} (${total} contra CD ${pt.dc}).`);
         if (aiOutcome.xp > 0) extra += ` ${awardXp(room, aiOutcome.xp, 'descoberta importante')}`;
         const scaled = applyTestOutcome(room, actor, pt, roll, total, ok);
         advanceTurn(room);
         text = `${head}${aiOutcome.narration}${extra}${scaled.text ? ` ${scaled.text}` : ''}`;
       } else {
+        noteScriptedFallback(room);
         const scripted = resolveTest(room, actor, pt, roll, total, ok);
         advanceTurn(room);
         text = scripted;
@@ -4582,6 +4726,8 @@ async function handle(client, raw) {
       break;
     }
     case 'attack': case 'defend': case 'pass': case 'flee': case 'death_save': {
+      const ch0 = () => room.characters[me.charId];
+      const aiSay = async (txt) => aiRewriteEngineNarration(room, txt, ch0(), m.type);
       if (!room.combat) return err('Não há combate agora.');
       const entry = room.combat.order[room.combat.idx];
       if (entry.kind !== 'player' || entry.charId !== me.charId) return err(`Aguarde: agora é o turno de ${entry.label}.`);
@@ -4604,11 +4750,11 @@ async function handle(client, raw) {
           mon.hp = Math.max(0, mon.hp - dmg);
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV). ${out.text}`, 'combat', combatEnding);
+          await narrate(room, await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV). ${out.text}`), 'combat', combatEnding);
         } else {
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: ch.attack.name, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, `${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`, 'combat', combatEnding);
+          await narrate(room, await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`), 'combat', combatEnding);
         }
       } else if (m.type === 'death_save') {
         ch.deathSaves = ch.deathSaves || { s: 0, f: 0 };
@@ -4628,7 +4774,7 @@ async function handle(client, raw) {
         if (ch.deathSaves.f >= 3) { text += ` ${ch.name} não resistiu e cai de vez, fora de combate... mas o Mestre não encerra histórias assim: acorda depois do combate, com uma cicatriz e uma dívida com quem o salvou. Os aliados seguem lutando!`;
           ch.hp = 0; ch.stable = true; ch.deathSaves = { s: 0, f: 0 }; ch._wakeAfterCombat = true; }
         advanceTurn(room);
-        await narrate(room, text, 'combat', room.combat ? combatEnding : undefined);
+        await narrate(room, await aiSay(text), 'combat', room.combat ? combatEnding : undefined);
       } else if (m.type === 'flee') {
         const roll = d(20), bonus = attrMod(ch.attrs.DES), total = roll + bonus;
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} tenta fugir`, at: Date.now() } });
@@ -4636,19 +4782,19 @@ async function handle(client, raw) {
           const leftInCombat = room.combat.order.filter((o) => o.kind === 'player' && o.charId !== ch.id);
           if (!leftInCombat.length) {
             room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
-            await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`, 'scene');
+            await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`), 'scene');
           } else {
             room.combat.order = room.combat.order.filter((o) => !(o.kind === 'player' && o.charId === ch.id));
             if (room.combat.idx >= room.combat.order.length) room.combat.idx = 0;
             advanceTurn(room);
-            await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate e se afasta em segurança — mas os aliados continuam na luta!`, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+            await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate e se afasta em segurança — mas os aliados continuam na luta!`), 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
           }
         } else {
           advanceTurn(room);
-          await narrate(room, `${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar! O inimigo corta a saída e o turno passa.`, 'combat', combatEnding);
+          await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar! O inimigo corta a saída e o turno passa.`), 'combat', combatEnding);
         }
-      } else if (m.type === 'defend') { removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); advanceTurn(room); await narrate(room, `${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`, 'combat', combatEnding); }
-      else { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, `${ch.name} se recompõe e passa o turno, observando o campo de batalha.`, 'combat', combatEnding); }
+      } else if (m.type === 'defend') { removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); advanceTurn(room); await narrate(room, await aiSay(`${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`), 'combat', combatEnding); }
+      else { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, await aiSay(`${ch.name} se recompõe e passa o turno, observando o campo de batalha.`), 'combat', combatEnding); }
       broadcastState(room);
       monsterTurns(room);
       break;
@@ -4822,8 +4968,17 @@ async function handle(client, raw) {
       // Guarda: eco da correção ou pedido da rolagem anulada = cena refeita
       // pelo motor, sem loop.
       if (narrationEchoesCorrection(redone, correction)
-          || (annuls && /(você rola o d20|rola o d20 agora|teste de [a-zà-ÿ]+:)/i.test(redone)))
-        redone = ending && !redone.endsWith(ending) ? `${fallback} ${ending}` : fallback;
+          || (annuls && /(você rola o d20|rola o d20 agora|teste de [a-zà-ÿ]+:)/i.test(redone))) {
+        const retry = await groqNarrate(room, {
+          event: `o jogador corrigiu o Mestre e a primeira reescrita ecoou a correção. Reescreva a cena em terceira pessoa SEM repetir nenhuma frase da correção \"${correction}\" e sem pedir rolagem${annuls ? ' (o teste está cancelado)' : ''}. Cena de referência: \"${fallback}\"`,
+          fallback, actor: ch, action: correction, engine: fallback,
+          maxTokens: 260, maxChars: 750, brevity: '2 a 4 frases curtas, no máximo 90 palavras', ending });
+        redone = !narrationEchoesCorrection(retry, correction)
+          && !(annuls && /(você rola o d20|rola o d20 agora)/i.test(retry))
+          ? retry
+          : (ending && !redone.endsWith(ending) ? `${fallback} ${ending}` : fallback);
+        if (redone.startsWith(fallback)) noteScriptedFallback(room);
+      }
       broadcastState(room);
       await narrate(room, redone, 'scene', ending);
       broadcastState(room);
