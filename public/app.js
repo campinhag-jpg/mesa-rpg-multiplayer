@@ -1,4 +1,4 @@
-// Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure e Groq só no servidor.
+// Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini e Groq só no servidor.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ws = null, me = null, state = null, mode = 'create', selectedChar = 'daichi', myPhoto = '';
@@ -492,6 +492,7 @@ function render() {
     (isHost() ? hostConfigHtml() : '');
   const azureLink = $('#azurePortalLink'); if (azureLink) azureLink.onclick = () => toast('Crie o recurso Speech grátis (Free F0) lá e cole a Chave 1 na variável AZURE_SPEECH_KEY da hospedagem — nunca aqui na página.');
   const groqLink = $('#groqConsoleLink'); if (groqLink) groqLink.onclick = () => toast('Crie a chave grátis na Groq e cole na variável GROQ_API_KEY da hospedagem — nunca aqui na página.');
+  const geminiLink = $('#geminiStudioLink'); if (geminiLink) geminiLink.onclick = () => toast('Crie a chave grátis no Google AI Studio e cole na variável GEMINI_API_KEY da hospedagem — nunca aqui na página nem no chat.');
   const testBtn = $('#testServerVoiceBtn'); if (testBtn) testBtn.onclick = testServerVoice;
   const adultBtn = $('#adultModeBtn');
   if (adultBtn) adultBtn.onclick = () => {
@@ -1037,13 +1038,15 @@ function hostConfigHtml() {
     <p><a id="azurePortalLink" href="https://portal.azure.com" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Abrir o portal do Azure ↗</a></p>
     <p class="muted">Passo a passo: no portal, <strong>Criar um recurso → Speech</strong>, nível de preços <strong>Free F0</strong> (se Brazil South só mostrar Standard, use <strong>East US 2</strong>). Depois, em <strong>Chaves e ponto de extremidade</strong>, copie a <strong>Chave 1</strong> e a região. Cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>AZURE_SPEECH_KEY</code> = Chave 1, <code>AZURE_SPEECH_REGION</code> = <code>eastus2</code>, <code>AZURE_SPEECH_VOICE</code> = <code>pt-BR-AntonioNeural</code> (ou <code>pt-BR-FranciscaNeural</code>). Nunca cole a chave nesta página, no código ou no chat. Salve, reinicie o serviço e teste abaixo.</p>
     <p><button id="testServerVoiceBtn" class="btn gold" type="button">Testar a voz do servidor</button></p>
-    <p><strong>Mestre IA — Groq (grátis, sem cartão):</strong> ${ai.groq
-      ? (ai.active || ai.source === 'groq'
-        ? `✅ <strong>IA ATIVA e autônoma</strong> — modelo <code>${esc(ai.model || 'openai/gpt-oss-120b')}</code> decidindo testes, falas de NPC e consequências livremente`
-        : `⚠️ <strong>EM FALLBACK (roteirizado)</strong> — modelo <code>${esc(ai.model || 'openai/gpt-oss-120b')}</code>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
-      : '⚪ desligado (Mestre roteirizado narrando — configure GROQ_API_KEY para a IA autônoma)'}</p>
-    <p><a id="groqConsoleLink" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis na Groq ↗</a></p>
-    <p class="muted">Para ligar a IA de verdade: crie a conta grátis em <strong>console.groq.com</strong> (sem cartão), abra <strong>API Keys → Create API Key</strong>, copie a chave e cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole a chave nesta página, no código ou no chat. Salve e reinicie o serviço. Se a cota grátis bater o limite, o Mestre roteirizado assume sozinho, sem travar a mesa.</p>
+    <p><strong>Mestre IA — Gemini principal + Groq reserva (grátis, sem cartão):</strong> ${(ai.gemini || ai.groq)
+      ? ((ai.active || ['gemini', 'groq'].includes(ai.source))
+        ? `✅ <strong>IA ATIVA e autônoma</strong> — <strong>${ai.source === 'gemini' ? 'Gemini' : 'Groq'}</strong> no comando, modelo <code>${esc(ai.model || '')}</code>${ai.gemini && ai.groq ? ` · cadeia: Gemini → Groq (reserva) → roteirizado` : ''}${ai.reason ? ` · ${esc(ai.reason)}` : ''}`
+        : `⚠️ <strong>EM FALLBACK (roteirizado)</strong>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
+      : '⚪ desligado (Mestre roteirizado narrando — configure GEMINI_API_KEY e/ou GROQ_API_KEY para a IA autônoma)'}</p>
+    <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-2.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. O Gemini decide primeiro (melhor interpretação); se ele falhar ou bater o limite grátis, a Groq assume sozinha; o roteirizado só entra se os dois falharem.</p>
+    <p><a id="geminiStudioLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis do Gemini no Google AI Studio ↗</a>
+    · <a id="groqConsoleLink" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis na Groq ↗</a></p>
+    <p class="muted"><strong>Gemini (principal):</strong> entre em <strong>aistudio.google.com/apikey</strong> com sua conta Google, clique em <strong>Create API key</strong>, copie a chave e cole só no <strong>Render → seu serviço → Environment</strong>: <code>GEMINI_API_KEY</code> = sua chave, <code>GEMINI_MODEL</code> = <code>gemini-2.5-flash-lite</code>. <strong>Groq (reserva):</strong> conta grátis em <strong>console.groq.com</strong>, <strong>API Keys → Create API Key</strong>, e no Render: <code>GROQ_API_KEY</code> = sua chave, <code>GROQ_MODEL</code> = <code>openai/gpt-oss-120b</code>. Nunca cole chave nesta página, no código ou no chat. Salve no Render e aguarde republicar.</p>
   </div>`;
 }
 function renderCombat(myPlayer) {
