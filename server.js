@@ -18,8 +18,18 @@ const NARRATION_MIN_MS = Number(process.env.NARRATION_MIN_MS || 2600);
 const NARRATION_START_MS = Number(process.env.NARRATION_START_MS || 1500);
 const AZURE_KEY = process.env.AZURE_SPEECH_KEY || '';
 const AZURE_REGION = /^[a-z0-9]+$/.test(process.env.AZURE_SPEECH_REGION || '') ? process.env.AZURE_SPEECH_REGION : 'eastus2';
-const AZURE_VOICE = /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env.AZURE_SPEECH_VOICE || '')
-  ? process.env.AZURE_SPEECH_VOICE : 'pt-BR-AntonioNeural'; // opção: pt-BR-FranciscaNeural
+const azureVoiceEnv = (name, fallback) =>
+  /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env[name] || '') ? process.env[name] : fallback;
+// Voz do Mestre/narrador (Gabriel usa pt-BR-JulioNeural no Render). Falas
+// diretas de NPC ganham voz própria: feminina (Francisca) para Marta, Bruna
+// etc. e masculina (Antônio) para Tomás, Élio etc. — trocáveis por ambiente.
+const AZURE_VOICE = azureVoiceEnv('AZURE_SPEECH_VOICE', 'pt-BR-AntonioNeural');
+const AZURE_VOICE_FEMALE = azureVoiceEnv('AZURE_SPEECH_VOICE_FEMALE', 'pt-BR-FranciscaNeural');
+const AZURE_VOICE_MALE_NPC = azureVoiceEnv('AZURE_SPEECH_VOICE_MALE_NPC',
+  AZURE_VOICE === 'pt-BR-AntonioNeural' ? 'pt-BR-DonatoNeural' : 'pt-BR-AntonioNeural');
+// Base alternativa só para testes apontarem para um Azure simulado local.
+const AZURE_BASE = /^https?:\/\/[^\s]+$/.test(process.env.AZURE_SPEECH_BASE_URL || '')
+  ? process.env.AZURE_SPEECH_BASE_URL.replace(/\/$/, '') : '';
 // Mestre IA opcional, cadeia inteligente de provedores gratuitos:
 // 1) Google Gemini (Flash-Lite) — interpretação principal;
 // 2) Groq — reserva automática se o Gemini falhar/no limite;
@@ -4101,7 +4111,8 @@ function publicState(room, viewerPlayerId = null) {
     aiSuggestions: ownSuggestions ? room.story.aiSuggestions : [],
     aiSuggestionsFor: ownSuggestions ? room.story.aiSuggestionsFor : null };
   return { ...rest, players, scene: sceneOf(room, viewerCharId), voice: {
-    azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
+    azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureVoiceFemale: AZURE_VOICE_FEMALE,
+    azureVoiceMaleNpc: AZURE_VOICE_MALE_NPC, azureRegion: AZURE_REGION,
     server: !!AZURE_KEY, provider: AZURE_KEY ? 'azure' : 'device' },
     ai: aiPublicStatus() };
 }
@@ -4154,11 +4165,14 @@ const audioCache = new Map();
 const xmlEsc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 // Tags internas que a IA às vezes vaza no texto ([falha], [sucesso],
 // [crítico], [mode:test]...) nunca aparecem na narração exibida nem falada.
+// [voz:Nome] é a única marcação permitida (briefing de atuação): ela escolhe
+// a voz do trecho e some antes de mostrar/falar o texto.
+const stripVoiceMarkers = (text) => String(text || '').replace(/\[\s*voz\s*:[^\]]{1,40}\]\s*/gi, '');
 const stripInternalTags = (text) => String(text || '')
   .replace(/\[(?:falha|sucesso|cr[ií]tico|erro|mode|teste|resultado|outcome|success|failure)[^\]]*\]/gi, '')
-  .replace(/\[[a-zà-ÿ][a-zà-ÿ0-9 _:-]{0,30}\]/gi, '')
+  .replace(/\[(?!\s*voz\s*:)[a-zà-ÿ][a-zà-ÿ0-9 _:-]{0,30}\]/gi, '')
   .replace(/\s+([.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
-const speechText = (text) => stripInternalTags(text).replace(/\bPV\b/g, 'pontos de vida').replace(/\bCA\b/g, 'classe de armadura')
+const speechText = (text) => stripVoiceMarkers(stripInternalTags(text)).replace(/\bPV\b/g, 'pontos de vida').replace(/\bCA\b/g, 'classe de armadura')
   .replace(/[🎙️✍️🎲✅⏳🚪👋↺⏸▶]/gu, '').replace(/\s+/g, ' ').trim();
 
 function speechChunks(text, maxChars = 450) {
@@ -4178,11 +4192,139 @@ function speechChunks(text, maxChars = 450) {
   }
   return chunks.filter(Boolean);
 }
-async function azureSynthesize(text) {
-  const ssml = `<speak version="1.0" xml:lang="pt-BR"><voice name="${AZURE_VOICE}">${xmlEsc(text)}</voice></speak>`;
+// Vozes por personagem: a narração fora das aspas é do Mestre (Júlio);
+// fala direta entre aspas atribuída a NPC feminina vai com voz feminina
+// (Francisca) e a NPC masculino com outra voz masculina (Antônio). A
+// atribuição usa o nome/papel/pronome perto das aspas ("Marta diz: ...",
+// "...", responde ela). Sem atribuição clara, fica a voz do Mestre —
+// nunca trava nem inventa quem falou.
+const NPC_VOICE_SPEAKERS = [
+  { name: 'Marta', voice: 'female', pattern: 'marta|taverneira' },
+  { name: 'Bruna', voice: 'female', pattern: 'bruna|ferreira' },
+  { name: 'Iara', voice: 'female', pattern: 'iara' },
+  { name: 'Coruja Velha', voice: 'female', pattern: 'coruja velha|anciã|ancia' },
+  { name: 'Dagna', voice: 'female', pattern: 'dagna|engenheira' },
+  { name: 'Sefira', voice: 'female', pattern: 'sefira' },
+  { name: 'Madre Véu', voice: 'female', pattern: 'madre véu|madre veu|sacerdotisa' },
+  { name: 'Capitã Maré', voice: 'female', pattern: 'capitã maré|capita mare|capitã|capita' },
+  { name: 'Lirien', voice: 'female', pattern: 'lirien|embaixadora' },
+  { name: 'Tomás do Mar', voice: 'male', pattern: 'tomás do mar|tomas do mar|faroleiro' },
+  { name: 'Mercador de Nomes', voice: 'male', pattern: 'mercador de nomes' },
+  { name: 'Tomás', voice: 'male', pattern: 'tomás|tomas|prefeito' },
+  { name: 'Élio', voice: 'male', pattern: 'élio|elio|caçador|cacador' },
+  { name: 'Rak', voice: 'monster', profile: 'goblin-chief', pattern: 'rak|chefe goblin|chefe dos goblins' },
+  { name: 'Pipo', voice: 'male', pattern: 'pipo|aprendiz' },
+  { name: 'Breno', voice: 'male', pattern: 'breno|capataz' },
+  { name: 'Thrain', voice: 'male', pattern: 'thrain|patriarca' },
+  { name: 'Pip', voice: 'monster', profile: 'kobold', pattern: 'pip|kobold' },
+  { name: 'Espírito da Seiva', voice: 'monster', profile: 'spirit', pattern: 'espírito da seiva|espirito da seiva' },
+  { name: null, voice: 'monster', profile: 'dragon', pattern: 'dragão|dragao|dragoa' },
+  { name: null, voice: 'monster', profile: 'ogre', pattern: 'ogro|ogra' },
+  { name: null, voice: 'monster', profile: 'goblin', pattern: 'goblin|goblins|goblina' },
+  { name: null, voice: 'monster', profile: 'orc', pattern: 'orc|orcs|orca' },
+  { name: null, voice: 'monster', profile: 'troll', pattern: 'troll|trolls|trasgo' },
+  { name: null, voice: 'monster', profile: 'giant', pattern: 'gigante|gigantes' },
+  { name: null, voice: 'monster', profile: 'undead', pattern: 'esqueleto|zumbi|vampiro|morto-vivo|morta-viva|lich|fantasma|aparição|aparicao' },
+  { name: null, voice: 'monster', profile: 'elemental', pattern: 'elemental|demônio|demonio|diabo|diaba' },
+  { name: null, voice: 'monster', profile: 'beast', pattern: 'lobo|lobos|fera|monstro|criatura' },
+  { name: null, voice: 'female', pattern: '(?:uma|a) mulher|senhora|bruxa|caçadora|cacadora|aldeã|camponesa|mercadora|rainha|princesa' },
+  { name: null, voice: 'male', pattern: '(?:um|o) (?:guarda|mercador|morador|cliente|lenhador|bêbado|bebado|velho|homem|aldeão|camponês)' },
+];
+const SPEECH_VERB = '(?:diz|fala|grita|sussurra|responde|pergunta|murmura|rosna|acrescenta|continua|confessa|admite|avisa|pede|implora|exclama|retruca|cospe|negocia|conta|anuncia|ordena)';
+function voiceSegmentsForText(text, room = null) {
+  const clean = stripInternalTags(text);
+  const playerNames = room ? presentCharacters(room).map((c) => String(c.name || '').split(/[\s,]+/)[0]).filter((n) => n.length > 2) : [];
+  const candidatesIn = (context, side) => {
+    const found = [];
+    NPC_VOICE_SPEAKERS.forEach((speaker, order) => {
+      const re = new RegExp(`(?<![A-Za-zÀ-ÿ])(?:${speaker.pattern})(?![A-Za-zÀ-ÿ])`, 'gi');
+      for (const match of context.matchAll(re))
+        found.push({ ...speaker, order, index: match.index, end: match.index + match[0].length,
+          dist: side === 'before' ? context.length - (match.index + match[0].length) : match.index });
+    });
+    for (const name of playerNames) {
+      const re = new RegExp(`(?<![A-Za-zÀ-ÿ])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-zÀ-ÿ])`, 'gi');
+      for (const match of context.matchAll(re))
+        found.push({ name, voice: 'narrator', order: 99, index: match.index, end: match.index + match[0].length,
+          dist: side === 'before' ? context.length - (match.index + match[0].length) : match.index });
+    }
+    return found.sort((a, b) => a.dist - b.dist || a.order - b.order);
+  };
+  const speakerForQuote = (before, after, lastSpeaker) => {
+    // Marcação explícita da IA ([voz:Marta], [voz:goblin], [voz:dragão])
+    // manda na escolha da voz; sem marcação, vale a atribuição no texto.
+    const markers = [...before.matchAll(/\[\s*voz\s*:\s*([^\]]{1,40})\]/gi)];
+    const marker = markers.length && before.length - (markers[markers.length - 1].index + markers[markers.length - 1][0].length) <= 90
+      ? markers[markers.length - 1][1].trim() : '';
+    if (marker) {
+      if (/^(mestre|narrador)$/i.test(marker)) return { name: null, voice: 'narrator' };
+      const known = NPC_VOICE_SPEAKERS.find((s) =>
+        new RegExp(`(?<![A-Za-zÀ-ÿ])(?:${s.pattern})(?![A-Za-zÀ-ÿ])`, 'i').test(marker));
+      if (known) return { ...known, name: known.name || marker };
+      return { name: marker, voice: /a$/i.test(marker) ? 'female' : 'male' };
+    }
+    const afterHead = after.slice(0, 90);
+    const afterCandidate = candidatesIn(afterHead, 'after')
+      .find((c) => c.dist <= 70 && new RegExp(SPEECH_VERB, 'i').test(afterHead.slice(0, c.end + 30)));
+    const beforeTail = before.slice(-220);
+    const beforeCandidate = candidatesIn(beforeTail, 'before')
+      .find((c) => c.dist <= 140 && (c.dist <= 45 || /[:—-]\s*$/.test(beforeTail)
+        || new RegExp(SPEECH_VERB, 'i').test(beforeTail.slice(c.end))));
+    const pronounAfter = afterHead.match(new RegExp(`^\\s*[,—-]?\\s*(?:${SPEECH_VERB}\\s+(ela|ele)|(ela|ele)\\s+${SPEECH_VERB})\\b`, 'i'));
+    const pronounBefore = beforeTail.match(new RegExp(`\\b(ela|ele)\\s+${SPEECH_VERB}\\b[^.!?]{0,50}:?\\s*$`, 'i'));
+    if (afterCandidate && afterCandidate.dist <= 55) return afterCandidate;
+    if (beforeCandidate) return beforeCandidate;
+    if (afterCandidate) return afterCandidate;
+    const pronoun = pronounAfter?.[1] || pronounAfter?.[2] || pronounBefore?.[1];
+    if (pronoun) return { name: null, voice: pronoun.toLowerCase() === 'ela' ? 'female' : 'male' };
+    if (lastSpeaker && before.length <= 90) return lastSpeaker; // fala continua
+    return { name: null, voice: 'narrator' };
+  };
+  const segments = [];
+  const push = (raw, voice, speaker, profile = null) => {
+    const spoken = speechText(raw).replace(/^["“«]+|["”»]+$/g, '').trim();
+    if (!spoken) return;
+    const last = segments[segments.length - 1];
+    if (last && last.voice === voice && last.speaker === speaker && (last.profile || null) === profile) last.text += ` ${spoken}`;
+    else segments.push({ text: spoken, voice, speaker: speaker || null, ...(profile ? { profile } : {}) });
+  };
+  let cursor = 0, lastSpeaker = null, lastQuoteEnd = -999;
+  for (const match of clean.matchAll(/"([^"\n]{2,})"|“([^”\n]{2,})”|«([^»\n]{2,})»/g)) {
+    const quote = match[1] || match[2] || match[3] || '';
+    const before = clean.slice(cursor, match.index);
+    const after = clean.slice(match.index + match[0].length);
+    const gap = match.index - lastQuoteEnd;
+    const speaker = speakerForQuote(before, after, gap <= 90 ? lastSpeaker : null);
+    push(before, 'narrator', null);
+    push(quote, speaker.voice, speaker.name, speaker.profile || null);
+    if (speaker.voice !== 'narrator') lastSpeaker = speaker;
+    lastQuoteEnd = match.index + match[0].length;
+    cursor = lastQuoteEnd;
+  }
+  push(clean.slice(cursor), 'narrator', null);
+  return segments.length ? segments : [{ text: speechText(clean), voice: 'narrator', speaker: null }];
+}
+const azureVoiceForSegment = (segment) =>
+  segment?.voice === 'female' ? AZURE_VOICE_FEMALE
+    : segment?.voice === 'male' || segment?.voice === 'monster' ? AZURE_VOICE_MALE_NPC : AZURE_VOICE;
+// Tom por personagem via SSML prosody: goblin fino/rápido, ogro grosso/lento,
+// dragão grave/pausado. A base do monstro é a voz masculina de NPC.
+const VOICE_PROFILES = {
+  narrator: { pitch: '0%', rate: '0%' }, female: { pitch: '+4%', rate: '0%' },
+  male: { pitch: '-4%', rate: '0%' },
+  goblin: { pitch: '+35%', rate: '+10%' }, 'goblin-chief': { pitch: '+22%', rate: '+6%' },
+  kobold: { pitch: '+45%', rate: '+12%' }, ogre: { pitch: '-35%', rate: '-12%' },
+  dragon: { pitch: '-45%', rate: '-18%' }, orc: { pitch: '-25%', rate: '-5%' },
+  troll: { pitch: '-30%', rate: '-10%' }, giant: { pitch: '-40%', rate: '-15%' },
+  undead: { pitch: '-20%', rate: '-15%' }, elemental: { pitch: '-15%', rate: '-10%' },
+  spirit: { pitch: '-18%', rate: '-12%' }, beast: { pitch: '-30%', rate: '-5%' },
+};
+async function azureSynthesize(text, voiceName = AZURE_VOICE, profile = 'narrator') {
+  const prosody = VOICE_PROFILES[profile] || VOICE_PROFILES.narrator;
+  const ssml = `<speak version="1.0" xml:lang="pt-BR"><voice name="${voiceName}"><prosody pitch="${prosody.pitch}" rate="${prosody.rate}">${xmlEsc(text)}</prosody></voice></speak>`;
   let res;
   try {
-    res = await fetch(`https://${AZURE_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    res = await fetch(AZURE_BASE || `https://${AZURE_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`, {
       method: 'POST',
       headers: { 'Ocp-Apim-Subscription-Key': AZURE_KEY, 'content-type': 'application/ssml+xml',
         'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'mesa-rpg-multiplayer' },
@@ -4194,7 +4336,7 @@ async function azureSynthesize(text) {
     const hint = res.status === 401 || res.status === 403
       ? 'chave recusada: confira AZURE_SPEECH_KEY (Chave 1 do recurso) e se a região é a mesma do recurso'
       : res.status === 429 ? 'cota/limite do plano atingido: aguarde ou confira o recurso Speech'
-      : res.status === 400 ? `pedido recusado: confira AZURE_SPEECH_VOICE (${AZURE_VOICE})`
+      : res.status === 400 ? `pedido recusado: confira a voz Azure (${voiceName})`
       : 'erro do serviço Azure Speech';
     throw new Error(`Azure Speech respondeu ${res.status}: ${hint}.${detail ? ` Detalhe: ${detail}` : ''}`);
   }
@@ -4203,11 +4345,26 @@ async function azureSynthesize(text) {
 
 
 // Só Azure Speech (grátis F0, confirmado pelo Gabriel); sem chave/falha, voz do aparelho.
-async function synthesizeServerVoice(text) {
+async function synthesizeServerVoice(text, segments = null, room = null) {
   if (!AZURE_KEY) throw new Error('Nenhuma voz de servidor configurada (AZURE_SPEECH_KEY vazia).');
-  // Trechos curtos (<=450 caracteres) em paralelo: texto longo não trava a voz.
-  const parts = await Promise.all(speechChunks(text).map((chunk) => azureSynthesize(chunk)));
-  return { buf: Buffer.concat(parts), provider: 'azure' };
+  const voiceSegments = segments?.length ? segments : voiceSegmentsForText(text, room);
+  // Trechos curtos (<=450 caracteres) em paralelo, na ordem: Mestre narra,
+  // NPC feminina/masculina interpreta a fala dela/dele. Se a voz do NPC
+  // falhar, aquele trecho cai para a voz do Mestre — nunca trava a mesa.
+  const jobs = voiceSegments.flatMap((segment) =>
+    speechChunks(segment.text).map((chunk) => ({ chunk, voiceName: azureVoiceForSegment(segment),
+      profile: segment.profile || segment.voice || 'narrator', kind: segment.voice })));
+  const parts = await Promise.all(jobs.map(async ({ chunk, voiceName, profile, kind }) => {
+    try { return await azureSynthesize(chunk, voiceName, profile); }
+    catch (e) {
+      if (voiceName === AZURE_VOICE) throw e;
+      console.error(`Voz de NPC ${voiceName} falhou; trecho vai na voz do Mestre:`, e.message);
+      // Monstro mantém o tom mesmo na voz do Mestre; NPC humano volta ao normal.
+      return azureSynthesize(chunk, AZURE_VOICE, kind === 'monster' ? profile : 'narrator');
+    }
+  }));
+  return { buf: Buffer.concat(parts), provider: 'azure',
+    voices: [...new Set(jobs.map((j) => j.voiceName))], voiceSegments };
 }
 
 // Fila de narração: UMA fala por vez. A próxima só começa depois que a anterior
@@ -4255,13 +4412,14 @@ async function processNarrationQueue(room) {
     try {
       const { text, kind } = item;
       const id = uid(6);
+      const voiceSegments = voiceSegmentsForText(item.voiceText || text, room);
       let audioUrl = null, provider = null, voiceError = null, durationMs = estimateNarrationMs(text);
       // Painel sincroniza NA HORA: texto/log/estado vão antes da síntese de
       // voz — ninguém fica olhando narração velha enquanto o áudio gera.
       const startedAt0 = Math.max(Date.now() + NARRATION_START_MS, q.nextStartAt || 0);
       room.narration = { id, text, kind, paused: false, startedAt: startedAt0, durationMs,
         endsAt: startedAt0 + durationMs, audioUrl: null, provider: null, voiceError: null,
-        queued: q.items.length };
+        voiceSegments, queued: q.items.length };
       item.narration = room.narration;
       rememberNarration(room, text);
       log(room, `🎙️ Mestre: ${text}`);
@@ -4271,7 +4429,7 @@ async function processNarrationQueue(room) {
         // Sintetiza ANTES de anunciar: todos recebem o áudio junto e a duração
         // real (48 kbps) manda na fila, sem corte nem sobreposição.
         try {
-          const synth = await synthesizeServerVoice(text);
+          const synth = await synthesizeServerVoice(text, voiceSegments, room);
           audioCache.set(id, synth.buf);
           audioUrl = `/api/audio/${id}`; provider = synth.provider;
           durationMs = clamp(Math.round(synth.buf.length / 6), NARRATION_MIN_MS, 60000); // bytes -> ms a 48 kbps
@@ -4289,7 +4447,7 @@ async function processNarrationQueue(room) {
         Object.assign(room.narration, { startedAt, durationMs, endsAt: startedAt + durationMs,
           audioUrl, provider, voiceError, queued: q.items.length });
       else room.narration = { id, text, kind, paused: false, startedAt, durationMs,
-        endsAt: startedAt + durationMs, audioUrl, provider, voiceError, queued: q.items.length };
+        endsAt: startedAt + durationMs, audioUrl, provider, voiceError, voiceSegments, queued: q.items.length };
       item.narration = room.narration;
       // Segunda transmissão só quando o áudio/erro de voz chegou (mesmo id,
       // cliente funde); sem Azure, o texto já foi e nada se repete.
@@ -4320,10 +4478,13 @@ function narrate(room, text, kind = 'scene', ending = undefined) {
   if (ending === undefined && ['opening', 'scene', 'answer', 'outcome', 'levelup', 'xp'].includes(kind)) ending = turnQuestion(room);
   if (ending === undefined && kind === 'test' && room.pendingTest) ending = rollQuestion(room, room.characters[room.pendingTest.charId]);
   const solo = soloText(room, stripInternalTags(text));
-  const finalText = ending ? withEnding(solo, ending, cap) : shortenNarration(solo, cap);
+  const finalRaw = ending ? withEnding(solo, ending, cap) : shortenNarration(solo, cap);
+  const finalText = stripVoiceMarkers(finalRaw).replace(/\s+/g, ' ').trim();
   const q = queueFor(room);
   return new Promise((resolve) => {
-    q.items.push({ text: finalText, kind, resolve, skip: false, narration: null });
+    // voiceText guarda as marcações [voz:Nome] só para escolher as vozes;
+    // o texto exibido/logado vai sem marcação nenhuma.
+    q.items.push({ text: finalText, voiceText: finalRaw, kind, resolve, skip: false, narration: null });
     processNarrationQueue(room);
   });
 }
@@ -4524,7 +4685,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
 }
 // Briefing completo do papel do Mestre IA — vai no prompt de sistema de
 // TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
-const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. NUNCA inclua tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico] ou colchetes de qualquer tipo; o resultado do dado é narrado em palavras, dentro da cena.';
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de cada fala direta com [voz:Nome] imediatamente antes das aspas — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena.';
 // ABERTURA COMPLETA OBRIGATÓRIA: a primeira narração é a introdução da
 // campanha, não só a cena inicial. Sem isto a IA pula direto para a taverna
 // e o jogador não sabe quem é, por que está ali nem qual é o objetivo.
@@ -5415,6 +5576,32 @@ async function resolveOrderRoll(room) {
 }
 
 // ---------- Lógica de mensagens ----------
+// Sair da sala (botão nas Configurações ou desconexão): a ficha é salva na
+// biblioteca, o personagem NÃO é apagado, o jogador sai da ordem de turnos/
+// combate e solta teste pendente. Voltar é login + senha, na mesma sala ou
+// em outra. Sessão substituída na reconexão não derruba quem já voltou.
+function leaveRoom(client, intentional = false) {
+  const room = client.room;
+  if (!room) return null;
+  const playerId = client.playerId;
+  room.clients.delete(client);
+  client.room = null; client.playerId = null;
+  const stillHere = [...room.clients].some((c) => c.playerId === playerId);
+  const p = stillHere ? null : room.players[playerId];
+  if (!p) return { room, player: null, charName: null };
+  p.connected = false; p.ready = false;
+  syncLibraryFromRoom(room); writeLibrary(); // ficha salva ao sair
+  const charName = room.characters[p.charId]?.name || 'seu personagem';
+  log(room, intentional
+    ? `🚪 ${p.name} saiu da sala. A ficha de ${charName} fica salva na biblioteca da mesa — é só voltar com login e senha.`
+    : `👋 ${p.name} saiu. A ficha de ${charName} fica salva na biblioteca da mesa.`);
+  normalizePresence(room); // sai da ordem de turnos/combate e solta teste pendente
+  if (room.phase === 'order') resolveOrderRoll(room).catch((e) => console.error(e));
+  if (room.combat && room.combat.order[room.combat.idx]?.kind === 'monster')
+    monsterTurns(room).catch((e) => console.error(e));
+  broadcastState(room);
+  return { room, player: p, charName };
+}
 async function handle(client, raw) {
   const err = (text) => client.sendObj({ type: 'error', text });
   let m; try { m = JSON.parse(raw); } catch { return err('Mensagem inválida.'); }
@@ -5552,6 +5739,15 @@ async function handle(client, raw) {
   if (!room || !me) return err('Entre numa sala primeiro.');
 
   switch (m.type) {
+    case 'leave_room': {
+      // Botão "Sair da sala" (Configurações): salva a ficha, sai da sala e
+      // confirma para o cliente voltar à tela inicial. Personagem intacto.
+      const left = leaveRoom(client, true);
+      client.sendObj({ type: 'left_room', code: room.code,
+        charName: left?.charName || room.characters[me.charId]?.name || null,
+        text: 'Você saiu da sala. Sua ficha ficou salva — volte quando quiser com seu login e senha.' });
+      break;
+    }
     case 'choose_campaign': {
       if (!isHost) return err('Só o anfitrião escolhe a campanha da mesa.');
       const campaign = CAMPAIGNS.find((c) => c.id === String(m.campaignId || ''));
@@ -7157,7 +7353,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
     characters: Object.keys(characterLibrary).length,
-    azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
+    azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureVoiceFemale: AZURE_VOICE_FEMALE,
+    azureVoiceMaleNpc: AZURE_VOICE_MALE_NPC, azureRegion: AZURE_REGION,
     gemini: !!GEMINI_KEY, geminiModel: GEMINI_MODEL,
     groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus() });
   // Teste da voz do servidor: só o anfitrião da sala (token), para ninguém gastar a cota de fora.
@@ -7170,9 +7367,11 @@ const server = http.createServer(async (req, res) => {
     if (Date.now() - (lastVoiceTest.get(room.code) || 0) < 5000) return json(429, { ok: false, error: 'Aguarde alguns segundos entre testes de voz.' });
     lastVoiceTest.set(room.code, Date.now());
     try {
-      const { buf, provider } = await synthesizeServerVoice('Eu sou o Mestre. A taverna está cheia, os goblins atacaram a vila, e a aventura vai começar.');
+      const sample = 'Eu sou o Mestre. A taverna está cheia e a aventura vai começar. Marta cruza os braços atrás do balcão. [voz:Marta] "Na minha taverna, quem grita sou eu!" Um goblin aponta a lança da porta. [voz:goblin] "Parado! Paga ou morre!"';
+      const { buf, provider, voices } = await synthesizeServerVoice(sample, null, room);
       const id = 'test-' + uid(6); audioCache.set(id, buf);
-      return json(200, { ok: true, provider, voice: AZURE_VOICE, audioUrl: `/api/audio/${id}` });
+      return json(200, { ok: true, provider, voice: AZURE_VOICE, voices,
+        voiceFemale: AZURE_VOICE_FEMALE, voiceMaleNpc: AZURE_VOICE_MALE_NPC, audioUrl: `/api/audio/${id}` });
     } catch (e) { return json(502, { ok: false, provider: 'azure', error: e.message }); }
   }
   if (url.pathname.startsWith('/api/audio/')) {
@@ -7208,21 +7407,7 @@ server.on('upgrade', (req, socket) => {
   let closed = false;
   const onClose = () => {
     if (closed) return; closed = true;
-    if (client.room) {
-      client.room.clients.delete(client);
-      // Sessão substituída na reconexão: o fechamento do socket velho não
-      // derruba o jogador que já voltou pelo socket novo.
-      const stillHere = [...client.room.clients].some((c) => c.playerId === client.playerId);
-      const p = stillHere ? null : client.room.players[client.playerId];
-      if (p) { p.connected = false; p.ready = false;
-      syncLibraryFromRoom(client.room); writeLibrary(); // ficha salva ao sair
-      log(client.room, `👋 ${p.name} saiu. A ficha de ${client.room.characters[p.charId]?.name || 'seu personagem'} fica salva na biblioteca da mesa.`);
-      normalizePresence(client.room); // sai da ordem de turnos/combate e solta teste pendente
-      if (client.room.phase === 'order') resolveOrderRoll(client.room).catch((e) => console.error(e));
-      if (client.room.combat && client.room.combat.order[client.room.combat.idx]?.kind === 'monster')
-        monsterTurns(client.room);
-      broadcastState(client.room); }
-    }
+    leaveRoom(client, false); // mesma saída do botão, sem duplicar log
     try { socket.destroy(); } catch {}
   };
   socket.on('data', (chunk) => client.feed(chunk, (msg) => handle(client, msg).catch((e) => { console.error(e); client.sendObj({ type: 'error', text: 'Erro interno do servidor.' }); }), onClose));
