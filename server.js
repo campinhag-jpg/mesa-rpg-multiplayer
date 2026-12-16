@@ -279,7 +279,9 @@ function choicesFor(c, nextLevel) {
   }
   return [];
 }
-const hitDieFor = (c) => 8; // Monge, Druida e Bruxo usam d8 (genérico também)
+const hitDieFor = (c) => ({ Bárbaro: 12, Guerreiro: 10, Paladino: 10, Patrulheiro: 10,
+  Bardo: 8, Clérigo: 8, Druida: 8, Monge: 8, Ladino: 8, Bruxo: 8,
+  Feiticeiro: 6, Mago: 6 })[c.cls] || 8;
 const hpGainFor = (c) => Math.max(1, hitDieFor(c) / 2 + 1 + attrMod(c.attrs.CON));
 function xpInfo(c) {
   const level = clamp(c.level, 1, 10), xp = c.xp || 0;
@@ -297,7 +299,116 @@ function ensureCharacter(c) {
   c.spells ??= [...(seed.spells || [])];
   c.background ??= BACKGROUNDS[c.id] || '';
   c.extraFeatures ??= []; c.choicesTaken ??= []; c.conditions ??= []; c.nextTestBonus ??= 0;
+  c.dead = !!c.dead; c.stable = !!c.stable && !c.dead;
+  c.deathSaves = { s: clamp(Math.round(Number(c.deathSaves?.s) || 0), 0, 3),
+    f: clamp(Math.round(Number(c.deathSaves?.f) || 0), 0, 3) };
+  c.hitDiceUsed = clamp(Math.round(Number(c.hitDiceUsed) || 0), 0, Math.max(1, c.level || 1));
   return c;
+}
+// Levantar/curar de verdade: limpa morte, estabilização, testes de morte e
+// condições de caído/inconsciente. Cura comum NÃO revive quem morreu.
+function clearDownState(c) {
+  ensureCharacter(c);
+  c.dead = false; c.stable = false; c.deathSaves = { s: 0, f: 0 }; c._wakeAfterCombat = false;
+  c.conditions = (c.conditions || []).filter((x) => !/inconsciente|caído|caido|morto|morta/i.test(x));
+  return c;
+}
+function restoreCharacterFull(c) {
+  ensureCharacter(c); clearDownState(c);
+  c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; c.hitDiceUsed = 0;
+  c.slotsUsed = 0; c.focusUsed = 0; c.inspirationUsed = 0; c.inspirationDie = 0;
+  for (const field of ['wildShapeUsed', 'secondWindUsed', 'actionSurgeUsed', 'channelDivinityUsed', 'kiUsed'])
+    if (field in c) c[field] = 0;
+  return c;
+}
+function healCharacter(c, amount) {
+  ensureCharacter(c);
+  if (c.dead) return 0;
+  const before = c.hp;
+  c.hp = clamp(c.hp + Math.max(0, Math.round(Number(amount) || 0)), 0, c.maxHp);
+  if (c.hp > 0) clearDownState(c);
+  return c.hp - before;
+}
+function reviveCharacter(c, hp = 1) {
+  ensureCharacter(c); clearDownState(c);
+  c.hp = clamp(Math.round(Number(hp) || 1), 1, c.maxHp);
+  return c;
+}
+function spellSlotsMax(c) {
+  ensureCharacter(c);
+  return c.cls === 'Bruxo' ? (c.level >= 2 ? 2 : 1)
+    : (DRUID_SLOTS[clamp(c.level, 1, 10)] || [2]).reduce((a, b) => a + b, 0);
+}
+function knownSpell(c, names) {
+  ensureCharacter(c);
+  const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return (c.spells || []).find((x) => names.some((n) => norm(x).includes(norm(n)))) || null;
+}
+// Ajudar aliado caído/morto: caminho claro e determinístico (sem a IA
+// inventar). Retorna { text } ou { error }.
+function performAllyHelp(room, actor, target, mode, rawText = '') {
+  ensureCharacter(actor); ensureCharacter(target);
+  if (!target || target.id === actor.id) return { error: 'Escolha um aliado caído para ajudar.' };
+  if (mode === 'stabilize') {
+    if (target.dead) return { error: `${target.name} já morreu: estabilizar não basta. Use uma magia de reviver da ficha ou o anfitrião pode reviver em Configurações → Painel do anfitrião.` };
+    if (target.hp > 0) return { error: `${target.name} já está de pé com ${target.hp} PV.` };
+    target.stable = true; target.deathSaves = { s: 0, f: 0 };
+    return { text: `${actor.name} se ajoelha ao lado de ${target.name} e estabiliza o amigo caído: a respiração volta e o perigo de morte passa. ${target.name} continua inconsciente a 0 PV até ser curado — mas vivo. Para levantar de vez, cure com magia/poção ou peça ao anfitrião em Configurações.` };
+  }
+  if (mode === 'revive') {
+    if (!target.dead && target.hp > 0) return { error: `${target.name} já está de pé com ${target.hp} PV.` };
+    if (target.dead) {
+      const spell = knownSpell(actor, ['Revivificar', 'Revivify', 'Ressurreição', 'Resurrection', 'Levantar os Mortos', 'Raise Dead']);
+      if (!spell) return { error: `${actor.name} não tem magia de reviver na ficha para levantar ${target.name}. O anfitrião pode reviver agora em Configurações → Painel do anfitrião → Reviver, ou o grupo pode buscar um templo/clérigo na história.` };
+      const maxSlots = spellSlotsMax(actor); actor.slotsUsed = actor.slotsUsed || 0;
+      if (actor.slotsUsed >= maxSlots) return { error: `${actor.name} está sem espaços de magia para ${spell}. O anfitrião pode reviver em Configurações, ou descansem para recuperar espaços.` };
+      actor.slotsUsed += 1; reviveCharacter(target, 1);
+      return { text: `${actor.name} conjura ${spell} sobre ${target.name}: o coração volta a bater e o amigo abre os olhos com 1 PV, de volta à luta e à história! Espaço de magia consumido (${actor.slotsUsed} de ${maxSlots}).` };
+    }
+    // "Levantar" quem só está caído: estabiliza e orienta a cura.
+    target.stable = true; target.deathSaves = { s: 0, f: 0 };
+    return { text: `${actor.name} segura ${target.name}, limpa o sangue e estabiliza o amigo caído. Ele ainda está a 0 PV: uma cura (magia ou poção) levanta de vez, ou o anfitrião restaura em Configurações.` };
+  }
+  if (target.dead) return { error: `${target.name} morreu: cura comum não levanta. Use magia de reviver da ficha ou o anfitrião reviva em Configurações → Painel do anfitrião.` };
+  if (mode === 'potion') {
+    const idx = actor.equipment.findIndex((x) => /poção de cura/i.test(x));
+    if (idx < 0) return { error: `${actor.name} não tem poção de cura na ficha para dar a ${target.name}. Estabilize o amigo ou peça ao anfitrião em Configurações.` };
+    actor.equipment.splice(idx, 1);
+    const before = target.hp, healed = healCharacter(target, d(4) + d(4) + 2);
+    return { text: `${actor.name} levanta a cabeça de ${target.name} e despeja a poção de cura entre os lábios: recupera ${healed} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e abre os olhos, de volta!' : ''}. A poção sai da ficha de ${actor.name}.` };
+  }
+  if (mode === 'heal_spell') {
+    const wanted = /palavra curativa|healing word/i.test(rawText) ? ['Palavra Curativa', 'Healing Word']
+      : ['Curar Ferimentos', 'Cure Wounds', 'Palavra Curativa', 'Healing Word'];
+    const spell = knownSpell(actor, wanted);
+    if (!spell) return { error: `${actor.name} não conhece magia de cura na ficha (${(actor.spells || []).join(', ') || 'nenhuma'}). Estabilize ${target.name}, dê uma poção ou peça ao anfitrião em Configurações.` };
+    const maxSlots = spellSlotsMax(actor); actor.slotsUsed = actor.slotsUsed || 0;
+    if (actor.slotsUsed >= maxSlots) return { error: `${actor.name} está sem espaços de magia para curar ${target.name}. Estabilize o amigo, dê uma poção ou peça ao anfitrião em Configurações.` };
+    const castAttr = ['Bardo', 'Bruxo', 'Feiticeiro', 'Paladino'].includes(actor.cls) ? 'CAR'
+      : ['Druida', 'Clérigo', 'Patrulheiro'].includes(actor.cls) ? 'SAB' : 'INT';
+    const isWord = /palavra curativa|healing word/i.test(spell);
+    actor.slotsUsed += 1;
+    const before = target.hp;
+    const healed = healCharacter(target, Math.max(1, (isWord ? d(4) : d(8) + d(8)) + attrMod(actor.attrs[castAttr])));
+    return { text: `${actor.name} conjura ${spell} em ${target.name}: recupera ${healed} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e o amigo levanta, olhos abertos!' : ''}. Espaço de magia consumido (${actor.slotsUsed} de ${maxSlots}).` };
+  }
+  return { error: 'Ajuda desconhecida: use estabilizar, curar, dar poção ou reviver.' };
+}
+function allyHelpFromText(room, actor, rawText) {
+  const t = String(rawText || '').toLowerCase();
+  const fallen = presentCharacters(room).filter((c) => c.id !== actor.id && (c.hp <= 0 || c.dead));
+  if (!fallen.length) return null;
+  const named = fallen.find((c) => t.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
+  const mentionsFallen = !!named || /(amigo|aliado|companheiro|caído|caido|morto|morta|moribundo)/.test(t);
+  if (!mentionsFallen) return null;
+  let mode = null;
+  if (/(reviv|ressuscit|levantar os mortos|trazer de volta)/.test(t)) mode = 'revive';
+  else if (/(poupar os moribundos|spare the dying|estabiliz|primeiros socorros)/.test(t)) mode = 'stabilize';
+  else if (/poção/.test(t) && /(dou|dar|despejo|administro|uso|usar|tomo|bebo)/.test(t)) mode = 'potion';
+  else if (/(curar ferimentos|cure wounds|palavra curativa|healing word|curar|curando|curo)/.test(t)) mode = 'heal_spell';
+  else if (/(levantar|levanto|erguer|acordar|acordo|socorrer|ajudar|ajudo)/.test(t)) mode = 'revive';
+  if (!mode) return null;
+  return { target: named || fallen[0], mode };
 }
 // Cópia com tudo que a ficha/aba Level Up precisam mostrar (derivado, não salvo).
 function derivedCharacter(c) {
@@ -749,14 +860,14 @@ const campaignCatalog = () => CAMPAIGNS.map(publicCampaign);
 
 const newStory = (campaignId = DEFAULT_CAMPAIGN_ID) => ({ version: 2, campaign: campaignById(campaignId).id, stage: 0, clues: [], discoveries: [],
   flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null, npcAttitude: {}, recentNarrations: [],
-  corrections: [], customNpcs: [], improv: [], aiSuggestions: [], deadNpcs: [] });
+  corrections: [], customNpcs: [], improv: [], aiSuggestions: [], aiSuggestionsFor: null, deadNpcs: [] });
 function ensureStory(room) {
   // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
   if (!room.story || typeof room.story !== 'object' || room.story.version !== 2) room.story = newStory();
   const story = room.story;
   story.clues ??= []; story.discoveries ??= []; story.flags ??= {}; story.actions ??= 0;
   story.discoveredStages ??= [story.stage || 0]; story.memory ??= []; story.npcAttitude ??= {}; story.recentNarrations ??= [];
-  story.corrections ??= []; story.customNpcs ??= []; story.improv ??= []; story.aiSuggestions ??= []; story.deadNpcs ??= [];
+  story.corrections ??= []; story.customNpcs ??= []; story.improv ??= []; story.aiSuggestions ??= []; story.aiSuggestionsFor ??= null; story.deadNpcs ??= [];
   story.tableStyle ??= { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 };
   story.campaign = campaignById(story.campaign).id; // campanha salva na sala/save
   story.stage = clamp(story.stage || 0, 0, stagesOf(room).length - 1);
@@ -774,7 +885,7 @@ function switchCampaign(room, campaignId) {
   room.story = newStory(campaign.id);
   Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0, orderRoll: null,
     pendingTest: null, combat: null, narration: null, lastDmAnswer: null });
-  for (const c of Object.values(room.characters)) { c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; }
+  for (const c of Object.values(room.characters)) restoreCharacterFull(c);
   for (const pl of Object.values(room.players)) pl.ready = false;
   normalizePresence(room);
   return campaign;
@@ -876,7 +987,14 @@ function correctionsSummary(room) {
 // Improviso do Mestre IA: NPCs, reviravoltas e detalhes inventados na hora
 // ficam registrados e voltam no contexto — a história inventada vira cânone
 // da mesa, sem depender de ramos programados.
-function applyAiImprovisation(room, parsed) {
+// Sugestões da IA pertencem ao jogador que acabou de agir, no turno dele:
+// marcadas com o dono (aiSuggestionsFor) e expiradas quando a vez muda. Sem isso, sugestão do turno anterior (ex.: flerte do Daichi)
+// vazava para outro jogador no turno de um terceiro (Slash no turno do Vayl).
+function clearAiSuggestions(room) {
+  const story = ensureStory(room);
+  story.aiSuggestions = []; story.aiSuggestionsFor = null;
+}
+function applyAiImprovisation(room, parsed, actorCharId = null) {
   if (!parsed || typeof parsed !== 'object') return;
   const story = ensureStory(room);
   const clean = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -902,7 +1020,7 @@ function applyAiImprovisation(room, parsed) {
   }
   if (Array.isArray(parsed.suggestions)) {
     const sug = parsed.suggestions.map((x) => clean(x, 90)).filter(Boolean).slice(0, 4);
-    if (sug.length) story.aiSuggestions = sug;
+    if (sug.length) { story.aiSuggestions = sug; story.aiSuggestionsFor = actorCharId || null; }
   }
 }
 function customNpcSummary(room) {
@@ -1056,6 +1174,97 @@ function attackRollModifier(attacker, target, attackName = '', actionText = '') 
 }
 function consumeAttackModifiers(plan) {
   for (const [entity, name] of plan?.consume || []) removeCondition(entity, name);
+}
+// ---------- Emboscada e surpresa ----------
+// Quem embosca rola Furtividade contra a Percepção passiva de cada alvo.
+// Quem não percebe fica Surpreso: perde o primeiro turno, não pode reagir
+// e o primeiro golpe do lado emboscador contra ele tem vantagem de verdade
+// (2d20, fica o maior). Quem percebe age normalmente e não concede vantagem.
+const passivePerception = (char) => 10 + skillBonus(char, 'Percepção');
+function ambushIntent(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (declaresNoFight(t) || isConditionalFightOnly(t) || isFutureFightPlan(t)) return false;
+  return /(embosc\w*|ataque de surpresa|atac\w* de surpresa|surpreend\w*|bônus de surpresa|bonus de surpresa|pelas costas|sem ser visto|sem ele ver|sem ela ver|sem eles verem|escondid\w*[^.!?]{0,45}(atac\w*|golpe\w*|salto|pulo)|salto das sombras|saio das sombras|ataque furtivo)/.test(t);
+}
+function enemyAmbushNarration(rawText) {
+  return /(emboscada|emboscam|escondidos[^.!?]{0,50}(atacam|surgem|saltam)|surgem das sombras|saem das sombras|saltam das sombras|ataque de surpresa dos|surpreendem o grupo|caem sobre o grupo sem aviso|inimigos escondidos)/i.test(String(rawText || ''));
+}
+function sceneAmbushProne(room) {
+  const story = ensureStory(room);
+  if (story.encounter === 'wolves' || story.encounter === 'goblin-guards') return true;
+  return campaignOf(room).id === DEFAULT_CAMPAIGN_ID ? story.stage >= 2 : story.stage >= 1;
+}
+function monsterStealthBonus(kind, cfg = {}) {
+  if (Number.isFinite(Number(cfg.stealth))) return Number(cfg.stealth);
+  const name = String(cfg.name || '').toLowerCase();
+  if (kind === 'wolves' || /lobo/.test(name)) return 4;
+  if (kind === 'goblins' || kind === 'boss' || /goblin|rak/.test(name)) return 6;
+  if (/kobold/.test(name)) return 2;
+  if (/cultista|pirata/.test(name)) return 4;
+  if (/élio|elio|caçador|cacador/.test(name)) return 6;
+  if (kind === 'guards' || /guarda/.test(name)) return 2;
+  return 3;
+}
+function monsterPassivePerception(kind, cfg = {}) {
+  if (Number.isFinite(Number(cfg.passivePerception))) return Number(cfg.passivePerception);
+  const name = String(cfg.name || '').toLowerCase();
+  if (kind === 'wolves' || /lobo/.test(name)) return 13; // sentidos aguçados
+  if (kind === 'goblins' || /goblin/.test(name)) return 9;
+  if (kind === 'boss' || /rak/.test(name)) return 10;
+  if (/élio|elio|caçador|cacador/.test(name)) return 14;
+  if (kind === 'guards' || /guarda/.test(name)) return 12;
+  return 11;
+}
+function rollAttackD20(room, { advantage = false, label = 'Ataque' } = {}) {
+  const rolls = advantage ? [d(20), d(20)] : [d(20)];
+  const roll = Math.max(...rolls);
+  broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, rolls, advantage: !!advantage,
+    label: advantage ? `${label} — vantagem: ${rolls.join(' e ')}, fica ${roll}` : label, at: Date.now() } });
+  return { roll, rolls, advantage: !!advantage,
+    note: advantage ? ` VANTAGEM DA EMBOSCADA: 2d20 (${rolls.join(' e ')}), fica ${roll}.` : '' };
+}
+// Consome o primeiro golpe do lado emboscador. A vantagem vale contra quem
+// foi surpreendido na emboscada, mesmo se o turno perdido dele vier antes
+// do primeiro golpe na iniciativa; atacar quem percebeu gasta o golpe sem ela.
+function consumeAmbushAdvantage(room, attackerKey, targetId) {
+  const ambush = room.combat?.ambush;
+  if (!ambush?.advantagePending) return false;
+  const attackerMatches = ambush.side === 'players'
+    ? attackerKey === ambush.attackerId
+    : attackerKey === 'monster';
+  if (!attackerMatches) return false;
+  ambush.advantagePending = false;
+  ambush.firstStrikeDone = true;
+  return ambush.surprisedIds.includes(targetId);
+}
+function expireAmbushFirstStrike(room, attackerKey) {
+  const ambush = room.combat?.ambush;
+  if (!ambush?.advantagePending) return;
+  const attackerMatches = ambush.side === 'players'
+    ? attackerKey === ambush.attackerId
+    : attackerKey === 'monster';
+  if (attackerMatches) { ambush.advantagePending = false; ambush.firstStrikeDone = true; }
+}
+function ambushNarration(room) {
+  const ambush = room.combat?.ambush;
+  if (!ambush) return '';
+  const stealth = `Furtividade ${ambush.stealthRoll} ${ambush.stealthBonus >= 0 ? '+' : '−'} ${Math.abs(ambush.stealthBonus)} = ${ambush.stealthTotal}`;
+  if (ambush.side === 'players') {
+    const actor = room.characters[ambush.attackerId];
+    const surprised = room.combat.monsters.filter((m) => ambush.surprisedIds.includes(m.id));
+    const noticed = room.combat.monsters.filter((m) => ambush.noticedIds.includes(m.id));
+    if (!surprised.length)
+      return `Tentativa de emboscada percebida: ${actor?.name || 'O emboscador'} rolou ${stealth}, mas ${noticed.map((m) => `${m.name} (Percepção passiva ${m.passivePerception})`).join(', ')} percebeu a tempo. Ninguém fica surpreso e não há vantagem no primeiro golpe.`;
+    return `EMBOSCADA! ${actor?.name || 'O emboscador'} rolou ${stealth} contra a Percepção passiva dos alvos: ${surprised.map((m) => `${m.name} (${m.passivePerception})`).join(', ')} não percebeu e ${surprised.length > 1 ? 'estão SURPRESOS — perdem' : 'está SURPRESO — perde'} o primeiro turno, sem reação. O primeiro golpe de ${actor?.name || 'quem emboscou'} contra alvo surpreso tem VANTAGEM (2d20, fica o maior).${noticed.length ? ` ${noticed.map((m) => m.name).join(', ')} percebeu no último instante e age normalmente.` : ''}`;
+  }
+  const surprised = presentCharacters(room).filter((c) => ambush.surprisedIds.includes(c.id));
+  const noticed = presentCharacters(room).filter((c) => ambush.noticedIds.includes(c.id));
+  if (!surprised.length)
+    return `Os inimigos tentam uma emboscada, mas o grupo percebe os sinais: Furtividade inimiga ${stealth} contra Percepção passiva ${noticed.map((c) => `${c.name} ${passivePerception(c)}`).join(', ')}. Ninguém fica surpreso e o primeiro golpe inimigo não tem vantagem.`;
+  return `EMBOSCADA! Os inimigos estavam escondidos e saltam de surpresa: Furtividade ${stealth} contra Percepção passiva ${[...surprised, ...noticed].map((c) => `${c.name} ${passivePerception(c)}`).join(', ')}. ${surprised.map((c) => c.name).join(', ')} ${surprised.length > 1 ? 'estão SURPRESOS — perdem' : 'está SURPRESO — perde'} o primeiro turno, sem reação. O primeiro golpe inimigo contra alvo surpreso tem VANTAGEM (2d20, fica o maior).${noticed.length ? ` ${noticed.map((c) => c.name).join(', ')} percebeu a tempo e age normalmente.` : ''}`;
+}
+function clearSurprised(room) {
+  for (const c of Object.values(room.characters || {})) removeCondition(c, 'Surpreso');
 }
 // Narração de combate DESCREVE a ação — nunca ecoa a frase do jogador
 // entre aspas ("Daichi tenta: 'Vou utilizar meu golpe duplo...'").
@@ -1356,12 +1565,20 @@ function sceneImageFor(room) {
   story.sceneImage = { key, url, prompt, fallback: stage.image, generatedAt: Date.now() };
   return story.sceneImage;
 }
-function sceneOf(room) {
+function sceneOf(room, viewerCharId = null) {
   const story = ensureStory(room), s = stageOf(room), img = sceneImageFor(room);
   const campaign = campaignOf(room);
   const region = WORLD.regions.find((r) => r.id === campaign.regionId) || WORLD.regions[0];
+  // Sugestões só para quem está no turno agora: espectador fora da vez (ou
+  // lobby/ordem) recebe lista vazia. Quem está na vez recebe as sugestões
+  // da IA feitas para ELE neste turno; sem sugestão dele, as da cena atual.
+  const turnCharId = room.phase === 'playing' ? currentCharId(room) : null;
+  const suggestions = viewerCharId && turnCharId && viewerCharId === turnCharId
+    ? (story.aiSuggestions?.length && story.aiSuggestionsFor === turnCharId
+      ? story.aiSuggestions : s.suggestions)
+    : [];
   return { id: s.id, title: s.title, place: s.place, objective: soloText(room, objectiveOf(room)), text: soloText(room, s.desc[0]),
-    description: soloText(room, s.desc[0]), suggestions: story.aiSuggestions?.length ? story.aiSuggestions : s.suggestions,
+    description: soloText(room, s.desc[0]), suggestions,
     image: img.url, fallbackImage: img.fallback, imagePrompt: img.prompt, imageKey: img.key,
     campaign: publicCampaign(campaign), campaigns: campaignCatalog(),
     map: { image: WORLD.mapImage, world: WORLD.name, region: campaign.region,
@@ -1495,14 +1712,56 @@ function narrationFitsAction(text, narration) {
   if (target.wrong && target.wrong.test(narration)) return false;
   return target.match.test(narration);
 }
+// Apresentação de abertura de UM personagem, sempre com estrutura própria:
+// background conhecido manda; sem ele, modelos variados em rotação (nunca a
+// mesma frase-modelo para dois jogadores — era o erro ao vivo: Slash e Vayl
+// apresentados com "X, Classe de nível 1, chegou a Pedra Alta em busca de
+// aventura e respostas."). Espécie, subclasse, antecedente e objetivo da
+// ficha entram para cada apresentação soar como aquele personagem.
+function openingIntro(c, campaign, variant) {
+  const known = campaign.id === DEFAULT_CAMPAIGN_ID && BACKGROUNDS[c.id];
+  if (known) return known;
+  const bg = String(c.background || '').replace(/\s+/g, ' ').trim();
+  const antecedent = (bg.match(/^antecedente:\s*([^.;]+)/i)?.[1] || '').trim();
+  if (bg.length >= 40 && !antecedent) {
+    // Background de verdade da ficha importada: usa as primeiras frases,
+    // garantindo o nome na apresentação.
+    const firstName = c.name.split(/\s+/)[0].replace(/[,.;:!?]+$/, '');
+    const text = bg.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ').slice(0, 260).trim();
+    const withName = new RegExp(firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(text)
+      ? text : `${c.name}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+    return /[.!?]$/.test(withName) ? withName : withName + '.';
+  }
+  const goalRaw = String(c.objective || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+  const goal = goalRaw && goalRaw.length <= 90 && !/^(a definir|indefinido)/i.test(goalRaw)
+    ? goalRaw.charAt(0).toLowerCase() + goalRaw.slice(1) : '';
+  const species = String(c.species || '').trim();
+  const subclass = String(c.subclass || '').trim();
+  const past = antecedent ? `passado de ${antecedent.charAt(0).toLowerCase()}${antecedent.slice(1)}` : '';
+  const place = campaign.place;
+  const templates = [
+    () => `${c.name}, ${c.cls} de nível ${c.level}, chegou a ${place} em busca de aventura e respostas.`,
+    () => `Quem também pisa em ${place} é ${c.name}${species ? `, ${species}` : ''}, ${c.cls} de nível ${c.level}${goal ? `, com um objetivo claro: ${goal}` : ', de olho no que este lugar esconde'}.`,
+    () => `De outro caminho vem ${c.name}: ${c.cls} de nível ${c.level}${subclass ? ` (${subclass})` : ''}, que acaba de chegar a ${place}${goal ? ` para ${goal}` : ' e já fareja problema no ar'}.`,
+    () => `${c.name} traz para ${place} suas habilidades de ${c.cls} (nível ${c.level})${past ? ` — e um ${past}` : goal ? ` — e uma meta: ${goal}` : ' — e a certeza de que algo está errado por aqui'}.`,
+    () => `Entre os recém-chegados a ${place} está ${c.name}, ${c.cls} de nível ${c.level}${species ? `, ${species}` : ''}, ${goal ? `com a meta de ${goal}` : past ? `carregando um ${past}` : 'de olho aberto para o perigo'}.`,
+    () => `A história também chama ${c.name}: ${c.cls} de nível ${c.level} que o destino empurrou para ${place}${goal ? `, onde pretende ${goal}` : ', bem na hora em que ajuda faz falta'}.`,
+  ];
+  return templates[Math.abs(variant) % templates.length]();
+}
 function openingText(room) {
   const chars = presentCharacters(room);
   const campaign = campaignOf(room), stages = campaign.stages, solo = chars.length === 1;
   // Grupo grande: background em uma frase curta por personagem, para a
-  // abertura caber na narração sem cortar a cena inicial.
+  // abertura caber na narração sem cortar a cena inicial. A rotação de
+  // modelos conta só quem usa modelo (background próprio já é único),
+  // então dois jogadores nunca recebem a mesma estrutura de frase.
+  let variant = 0;
   const intros = chars.map((c) => {
-    const full = (campaign.id === DEFAULT_CAMPAIGN_ID && BACKGROUNDS[c.id])
-      || `${c.name}, ${c.cls} de nível ${c.level}, chegou a ${campaign.place} em busca de aventura e respostas.`;
+    const bgText = String(c.background || '').trim();
+    const usesBackground = (campaign.id === DEFAULT_CAMPAIGN_ID && BACKGROUNDS[c.id])
+      || (bgText.length >= 40 && !/^antecedente:/i.test(bgText));
+    const full = openingIntro(c, campaign, usesBackground ? 0 : variant++);
     return chars.length >= 3 ? full.split(';')[0].replace(/\.$/, '') + '.' : full;
   });
   return [
@@ -1556,7 +1815,7 @@ function nextTurnQuestion(room) {
   return turnQuestion(room, room.turnOrder[(room.turnIdx + 1) % room.turnOrder.length]);
 }
 function combatQuestion(room, entry) {
-  return entry?.kind === 'player' ? turnQuestion(room, entry.charId) : null;
+  return entry?.kind === 'player' && !entry.surprised ? turnQuestion(room, entry.charId) : null;
 }
 function rollQuestion(room, char) {
   const player = playerNameFor(room, char.id);
@@ -2120,6 +2379,94 @@ function unknownNamedSpell(char, rawText) {
   const known = hit[2].some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(sheetNorm));
   return known ? null : hit[1];
 }
+// Descansar/meditar PARA SE RECUPERAR é descanso pelas regras, decidido
+// pelo motor antes da IA e das perícias: nunca vira Teste de Medicina,
+// descoberta ou XP. Medicina só entra com tratamento explícito de alguém
+// ("trato os ferimentos do Vayl", "primeiros socorros", "uso Medicina").
+function restIntent(rawText) {
+  const t = String(rawText || '').toLowerCase().trim();
+  if (!t || isQuestion(t)) return null;
+  // Negação, hipótese e plano futuro não são descansar agora.
+  if (/(não|nao|nunca|sem)\b[^.!?]{0,24}\b(descans\w*|dorm\w*|repous\w*|medit\w*)/.test(t)) return null;
+  if (/(depois (de|do|da)|antes (de|do|da)|quando|se|caso)\b[^.!?]{0,32}\b(descans\w*|dorm\w*|repous\w*)/.test(t)) return null;
+  if (/\b(descans\w*|dorm\w*|repous\w*)\b[^.!?]{0,32}\b(depois|amanhã|amanha|mais tarde|quando der)\b/.test(t)) return null;
+  // Magia de cura nomeada continua sendo conjuração, não descanso.
+  if (/(curar ferimentos|cure wounds|palavra curativa|healing word)/.test(t)) return null;
+  const explicitMedicine = /\b(medicina|primeiros socorros)\b/.test(t)
+    || /(trato|tratar|cuid\w*|aplic\w*|examin\w*|estabiliz\w*)\b[^.!?]{0,48}\b(ferimentos?|machucad\w*|doente|aliad\w*|companheir\w*|animal)\b/.test(t)
+      && !/(meus?|minhas?|próprios?|proprios?)\s+(ferimentos?|machucados?)/.test(t);
+  if (explicitMedicine) return null;
+  const long = /(descanso longo|dorm\w*|passar a noite|passamos a noite|noite inteira|noite toda|até amanhecer|ate amanhecer|oito horas|8 horas|acampar e dormir|sono de verdade)/.test(t);
+  const short = /(descanso curto|descans\w*|repous\w*|acamp\w*|pausa (para|pra) (me )?recuperar|recuperar (o )?fôlego|recuperar (o )?folego|medit\w*[^.!?]{0,56}(recuper\w*|descans\w*|ferimentos?|pv|foco|forças|forcas)|(?:recuper\w*|descans\w*)[^.!?]{0,56}medit\w*)/.test(t);
+  if (!long && !short) return null;
+  return {
+    type: long ? 'long' : 'short',
+    group: long || /(vamos|descansamos|dormimos|acampamos|passamos|grupo|todos|todo mundo|a gente)/.test(t),
+    meditation: /medit\w*/.test(t),
+  };
+}
+function restoreRestResources(c, long) {
+  ensureCharacter(c);
+  c.focusUsed = 0;
+  if (long || c.cls === 'Bruxo') c.slotsUsed = 0;
+  if (long || (c.cls === 'Bardo' && c.level >= 5)) c.inspirationUsed = 0;
+  for (const field of ['wildShapeUsed', 'secondWindUsed', 'actionSurgeUsed', 'channelDivinityUsed', 'kiUsed'])
+    if (field in c) c[field] = 0;
+  if (long) {
+    const regained = Math.max(1, Math.floor((c.level || 1) / 2));
+    c.hitDiceUsed = Math.max(0, c.hitDiceUsed - regained);
+    c.stable = false;
+    c.deathSaves = { s: 0, f: 0 };
+    c.conditions = (c.conditions || []).filter((x) => !/exaust/i.test(x));
+  }
+}
+function restResult(room, char, rawText, intent = restIntent(rawText)) {
+  if (!intent) return null;
+  const s = stageOf(room);
+  const targets = intent.group ? presentCharacters(room) : [char];
+  const details = [];
+  for (const c of targets) {
+    ensureCharacter(c);
+    const before = c.hp;
+    if (c.dead) {
+      details.push(`${c.name} continua morto (descanso não revive: magia de reviver ou anfitrião em Configurações)`);
+    } else if (intent.type === 'long') {
+      c.hp = c.maxHp;
+      c.conditions = [];
+      restoreRestResources(c, true);
+      details.push(`${c.name} ${before}→${c.hp} PV`);
+    } else if (c.hp <= 0) {
+      restoreRestResources(c, false);
+      details.push(`${c.name} continua inconsciente a 0 PV (descanso curto não substitui cura/estabilização)`);
+    } else if (c.hp < c.maxHp && c.hitDiceUsed < c.level) {
+      const die = hitDieFor(c);
+      const roll = d(die);
+      const con = attrMod(c.attrs.CON);
+      const healed = Math.max(0, roll + con);
+      c.hitDiceUsed += 1;
+      c.hp = Math.min(c.maxHp, c.hp + healed);
+      restoreRestResources(c, false);
+      details.push(`${c.name} gasta 1 Dado de Vida (d${die}: rolou ${roll} ${con >= 0 ? '+' : '−'} ${Math.abs(con)} de CON) e recupera ${c.hp - before} PV (${before}→${c.hp}/${c.maxHp}; restam ${c.level - c.hitDiceUsed} Dados de Vida)`);
+    } else {
+      restoreRestResources(c, false);
+      details.push(c.hp >= c.maxHp
+        ? `${c.name} já está com PV cheio (${c.hp}/${c.maxHp})`
+        : `${c.name} não tem Dados de Vida restantes para recuperar PV (${c.hp}/${c.maxHp})`);
+    }
+  }
+  if (intent.type === 'long') {
+    remember(room, `O grupo fez um descanso longo em ${s.place} e recuperou PV e recursos.`);
+    return { kind: 'narrate', advance: true, rest: true,
+      text: `${char.name} organiza o descanso longo em ${s.place}: vigia combinada, comida quente e sono de verdade. Ao acordar, o grupo está inteiro de novo (${details.join(', ')}) e os recursos diários voltaram. O mundo, porém, não dormiu: o tempo passou e o perigo continua lá fora.` };
+  }
+  remember(room, `${char.name} fez um descanso curto em ${s.place} e recuperou PV/recursos pelas regras.`);
+  const who = intent.group ? 'O grupo faz' : `${char.name} faz`;
+  const how = intent.meditation
+    ? ', meditando em silêncio enquanto o corpo se recupera'
+    : ', comendo, bebendo água e respirando com calma';
+  return { kind: 'narrate', advance: true, rest: true,
+    text: `${who} um descanso curto em ${s.place}${how}. ${details.join('. ')}. Os recursos que voltam em descanso curto estão restaurados.` };
+}
 function interpretActionInner(room, char, rawText) {
   const story = ensureStory(room), s = stageOf(room);
   const t = rawText.toLowerCase().trim();
@@ -2146,6 +2493,11 @@ function interpretActionInner(room, char, rawText) {
   const socialAction = /(flert|seduz|charme|galante|convers|intimid|ameaç|ameac|agarr|grit|berr|anunci|subo numa cadeira|subir na mesa|oferecer|suborn|pagar uma rodada)/.test(t);
   if (isQuestion(t) && !socialAction)
     return { kind: 'answer', text: answerQuestion(room, char, t) };
+
+  // 1a2) Descansar/meditar para se recuperar: descanso curto/longo pelas
+  // regras, antes de qualquer perícia — "ferimentos" aqui não é Medicina.
+  const rest = restResult(room, char, rawText);
+  if (rest) return rest;
 
   // 1b) Fala ambígua sem alvo: o Mestre pergunta, nunca inventa.
   if (/^(faço isso|fazer isso|ataco ele|falo com ele|falo com ela|vou lá|pego aquilo|uso aquilo|nele|nela)[.!]?$/.test(t)
@@ -2203,7 +2555,7 @@ function interpretActionInner(room, char, rawText) {
   // 2) Ataque criativo específico (chutar o saco, socar, esfaquear...).
   const creativeAttack = /(chut|soc|murro|joelhada|cabeçada|cabecada|esfaque|apunhal|mord|arranc|quebr.*(nariz|dente|braço|braco|perna))/.test(t)
     && /(goblin|rak|lobo|guarda|inimigo|ele|nele|saco|bolas|nariz|rosto|barriga)/.test(t);
-  if (creativeAttack && (/(goblin|rak)/.test(t) || story.stage >= 3))
+  if (creativeAttack && !ambushIntent(rawText) && (/(goblin|rak)/.test(t) || story.stage >= 3))
     return { kind: 'test', test: makeTest('creative-attack', 'Ataque criativo', 13,
       `${char.name} não pensa duas vezes: ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}! O goblin arregala os olhos — tarde demais para fugir do golpe.`, char, { npcId: 'goblin' }) };
 
@@ -2488,10 +2840,8 @@ function interpretActionInner(room, char, rawText) {
     if (idx < 0)
       return { kind: 'answer', text: `Espera, ${char.name}: você não tem poção de cura na ficha. Dá para comprar com um mercador, pedir ajuda a quem cura, ou descansar. O que você prefere?` };
     char.equipment.splice(idx, 1);
-    const heal = d(4) + d(4) + 2;
-    const before = char.hp; char.hp = Math.min(char.maxHp, char.hp + heal);
-    if (char.hp > 0) char.conditions = (char.conditions || []).filter((x) => !/inconsciente/i.test(x));
-    return { kind: 'narrate', advance: true, text: `${char.name} desarrolha a poção de cura e bebe de uma vez: gosto de cereja e ferro, calor subindo pelo peito. Recupera ${char.hp - before} PV (de ${before} para ${char.hp}/${char.maxHp}) e a poção sai da ficha.` };
+    const before = char.hp, healed = healCharacter(char, d(4) + d(4) + 2);
+    return { kind: 'narrate', advance: true, text: `${char.name} desarrolha a poção de cura e bebe de uma vez: gosto de cereja e ferro, calor subindo pelo peito. Recupera ${healed} PV (de ${before} para ${char.hp}/${char.maxHp}) e a poção sai da ficha.` };
   }
   // Vender item da ficha: sai do equipamento, ouro entra (preço justo, sem
   // inventar item que o personagem não tem).
@@ -2549,12 +2899,13 @@ function interpretActionInner(room, char, rawText) {
     const ally = presentCharacters(room).find((c) => c.id !== char.id
       && t.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
     const target = ally || char;
+    if (target.dead)
+      return { kind: 'answer', text: `Espera, ${char.name}: ${target.name} morreu e ${spellName} não levanta quem morreu. Use magia de reviver da ficha ou peça ao anfitrião para reviver em Configurações → Painel do anfitrião.` };
     const castAttr = ['Bardo', 'Bruxo'].includes(char.cls) ? 'CAR' : 'SAB';
     char.slotsUsed += 1;
-    let healed = Math.max(1, (spellName === 'Curar Ferimentos' ? d(8) + d(8) : d(4)) + attrMod(char.attrs[castAttr]));
-    const before = target.hp; target.hp = Math.min(target.maxHp, target.hp + healed);
-    if (target.hp > 0) { target.stable = false; target.deathSaves = { s: 0, f: 0 }; }
-    return { kind: 'narrate', advance: true, text: `${char.name} conjura ${spellName} em ${target.name}: luz quente fecha os ferimentos e ${target.name} recupera ${target.hp - before} PV (${before} → ${target.hp} PV). Espaço de magia consumido (${char.slotsUsed} de ${maxSlots} usados; descanso longo recupera).` };
+    const before = target.hp;
+    const healed = healCharacter(target, Math.max(1, (spellName === 'Curar Ferimentos' ? d(8) + d(8) : d(4)) + attrMod(char.attrs[castAttr])));
+    return { kind: 'narrate', advance: true, text: `${char.name} conjura ${spellName} em ${target.name}: luz quente fecha os ferimentos e ${target.name} recupera ${healed} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e levanta, olhos abertos' : ''}. Espaço de magia consumido (${char.slotsUsed} de ${maxSlots} usados; descanso longo recupera).` };
   }
   if (/(bola de fogo|fireball|relâmpago|relampago|desintegrar|meteoro)/.test(t) && char.level < 5)
     return { kind: 'answer', text: `Espera, ${char.name}: essa é magia de círculo alto e você, nível ${char.level}, ainda não alcança esse poder (magias da ficha: ${(char.spells || []).join(', ') || 'nenhuma'}). Quer conjurar uma que conhece?` };
@@ -2825,7 +3176,7 @@ function interpretActionInner(room, char, rawText) {
     [/(rastro|pegada|seguir.*(trilha|pegadas|rastros|cheiro)|farejar|cheiro de)/, 'track', 'Sobrevivência', 12, 'se abaixa e lê o chão: pegadas, marcas e o caminho que elas contam'],
     [/(procur|investig|examin|revist|vasculh|armadilha|pista|procurar)/, 'search', 'Investigação', 12, 'examina o lugar de perto, procurando o que os outros olhos deixaram passar'],
     [/(percep|escut|ouvir|prestar atenção|prestar atencao|observ\w*|vigiar|olho ao redor|olhar ao redor)/, 'perceive', 'Percepção', 12, 'para, escuta e observa cada detalhe ao redor'],
-    [/(curar|medicina|ferimento|primeiros socorros|estabilizar|animal doente|animal ferido)/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
+    [/(\bmedicina\b|primeiros socorros|(?:trato|tratar|cuid\w*|aplic\w*|examin\w*|estabiliz\w*)\b[^.!?]{0,48}\b(?:ferimentos?|machucad\w*|doente|aliad\w*|companheir\w*|animal)\b|animal (?:doente|ferido))/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
     [/(rez|medit|oraç|orac|morto|espírito|espirito|myrkul|religião|religiao|sagrado|cemitério|cemiterio|deus|deusa|alma)/, 'religion', 'Religião', 12, 'fecha os olhos, respira fundo e busca orientação no sagrado'],
     [/(se esconder|escondido|furtiv|\bsilêncio\b|\bsilencio\b|sombra|mansinho|fininho|sem ser visto)/, 'sneak', 'Furtividade', 13, 'se mistura às sombras, controlando até a respiração'],
     [/(natureza|animal|planta|floresta|equilíbrio|equilibrio|terra|árvore|arvore|tronco|raízes|raizes|seiva|folhas)/, 'nature', 'Natureza', 12, 'lê os sinais vivos do lugar: cheiros, silêncios e o que a terra guarda'],
@@ -2836,7 +3187,7 @@ function interpretActionInner(room, char, rawText) {
     [/(equilibr|acrobac|cambalhota|desviar|esquivar)/, 'acrobatics', 'Acrobacia', 12, 'se move com leveza e precisão, quase dançando'],
     [/(roubar|furtar|bolso|fechadura|destrancar|prestidigitação|prestidigitacao|mão leve|mao leve)/, 'sleight', 'Prestidigitação', 13, 'deixa os dedos trabalharem rápido e discretos'],
     [/(cantar|tocar|dançar|dancar|apresentar|performance|contar história|contar historia)/, 'performance', 'Atuação', 12, 'solta a voz e a presença; todo mundo para para olhar'],
-    [/(curar|medicina|ferimento|primeiros socorros|estabilizar)/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
+    [/(\bmedicina\b|primeiros socorros|(?:trato|tratar|cuid\w*|aplic\w*|examin\w*|estabiliz\w*)\b[^.!?]{0,48}\b(?:ferimentos?|machucad\w*|doente|aliad\w*|companheir\w*|animal)\b)/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
     [/(acalm.*animal|domar|montar|cavalo|lobo)/, 'animal', 'Lidar com Animais', 12, 'se aproxima devagar, respeitando o animal'],
   ];
   for (const [match, intent, skill, dc, verb] of skillRules) {
@@ -2851,16 +3202,10 @@ function interpretActionInner(room, char, rawText) {
     }
   }
 
-  // 9) Dormir/descansar/comprar: consequência de verdade, sem rolagem.
-  if (/(dormir|descanso longo|passar a noite|acampar e dormir)/.test(t)) {
-    const healed = presentCharacters(room).map((c) => { const before = c.hp; c.hp = c.maxHp; c.conditions = []; c.stable = false; c.slotsUsed = 0; c.focusUsed = 0; c.deathSaves = { s: 0, f: 0 }; return `${c.name} ${before}→${c.hp} PV`; }).join(', ');
-    remember(room, `O grupo fez um descanso longo em ${s.place} e recuperou PV e recursos.`);
-    return { kind: 'narrate', advance: true, text: `${char.name} organiza o descanso longo em ${s.place}: vigia combinada, comida quente e sono de verdade. Ao acordar, o grupo está inteiro de novo (${healed}) e os recursos diários voltaram. O mundo, porém, não dormiu: o tempo passou e o perigo continua lá fora.` };
-  }
-  if (/(descans|acamp|comer|beber|preparar)/.test(t)) {
-    const gain = Math.min(char.maxHp - char.hp, Math.max(1, char.level + attrMod(char.attrs.CON)));
-    char.hp += gain; char.focusUsed = 0;
-    return { kind: 'narrate', advance: true, text: `${char.name} faz uma pausa de verdade em ${s.place}: come, bebe água, trata os ferimentos e respira. Recupera ${gain} PV (agora ${char.hp}/${char.maxHp}) e os recursos de descanso curto voltam. Aventureiro descansado volta vivo.` };
+  // 9) Descanso já foi resolvido no início (restResult). Comer/beber/
+  // preparar sem descansar é pausa narrativa, sem curar PV do nada.
+  if (/(comer|beber|preparar)/.test(t)) {
+    return { kind: 'narrate', advance: true, text: `${char.name} faz uma pausa breve em ${s.place}: come, bebe água e se prepara com calma. Sem um descanso curto de verdade, PV e recursos continuam como estão.` };
   }
   // 10) Qualquer outra ação livre: o mundo reage, sem recusar e sem loop.
   const reactions = [
@@ -3242,6 +3587,15 @@ const SEED_SHEET_HASHES = {
   destruidor: process.env.SHEET_PASSWORD_HASH_DESTRUIDOR || 'e998566af417d27e339f51c893f566cf99d1fae7217f944614c83b413c9f85d9',
   vayl: process.env.SHEET_PASSWORD_HASH_VAYL || '80cd4bf85c3cf80742e621ebbd73a736c17c8d0937ec946d002af07fe7ea40a2',
 };
+// Donos conhecidos das fichas antigas do grupo: a senha sozinha NÃO vincula
+// a ficha a qualquer nome (senhas iguais entre jogadores colidiam e quem
+// entrava caía na ficha de outro). Vincular exige nome correspondente +
+// confirmação explícita mostrando de quem é a ficha.
+const SEED_SHEET_OWNERS = {
+  daichi: ['gabriel', 'camps', 'c4mpsg', 'daichi'],
+  destruidor: ['druida', 'mortalidade', 'odestruidordeeons', 'destruidor'],
+  vayl: ['leo', 'leoyamanaka121', 'vayl'],
+};
 let sheetAccounts = {}; // characterId -> { playerName, passwordHash, saltId, createdAt }
 try { sheetAccounts = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))?.accounts || {}; } catch { sheetAccounts = {}; }
 if (!sheetAccounts || typeof sheetAccounts !== 'object' || Array.isArray(sheetAccounts)) sheetAccounts = {};
@@ -3290,15 +3644,34 @@ function verifySheetPassword(charId, pin, origin) {
     : 'Senha da ficha incorreta. Confira os 8 dígitos e tente de novo.' };
 }
 
+// O nome de jogador corresponde ao dono conhecido desta ficha antiga?
+// (fichas do grupo: apelidos do dono; demais: dono salvo na biblioteca)
+function nameCorrespondsToSheet(charId, playerName) {
+  const norm = normalizePlayerName(playerName);
+  if (!norm) return false;
+  if (SEED_SHEET_OWNERS[charId]) return SEED_SHEET_OWNERS[charId].includes(norm);
+  const owner = characterLibrary[charId]?.ownerName;
+  return !!owner && normalizePlayerName(owner) === norm;
+}
+// Vínculo válido = conta com nome que corresponde à ficha. Vínculo antigo
+// errado (ex.: nome de outro jogador colado numa ficha do grupo por colisão
+// de senha) não vale: não entra, e o dono de verdade pode revincular.
+function bindingIsValid(charId, record) {
+  if (!record?.playerName) return false;
+  if (SEED_SHEET_OWNERS[charId]) return nameCorrespondsToSheet(charId, record.playerName);
+  return true;
+}
+
 // Login pela conta (nome de jogador + senha), sem lista pública de fichas:
-// acha a ficha do dono. Contas importadas já têm nome; as fichas antigas do
-// grupo (sem nome vinculado) são reconhecidas pela senha e ganham o nome de
-// quem entrou — daí em diante, nome + senha recuperam a mesma ficha.
-function resolveAccountLogin(playerName, pin, origin) {
+// só recupera a ficha da própria conta. Ficha antiga sem vínculo (ou com
+// vínculo errado) só é vinculada com nome correspondente E confirmação
+// explícita (confirmBind) — nunca automaticamente pela senha, senão uma
+// senha igual à de outro jogador joga a pessoa na ficha dele.
+function resolveAccountLogin(playerName, pin, origin, confirmBind) {
   const given = String(pin || '');
   if (!/^\d{8}$/.test(given)) return { ok: false, error: 'Digite a senha de 8 dígitos da sua conta.' };
   const byName = accountByPlayerName(playerName);
-  if (byName) {
+  if (byName && bindingIsValid(byName[0], byName[1])) {
     const check = verifySheetPassword(byName[0], given, origin);
     return check.ok ? { ok: true, charId: byName[0] } : check;
   }
@@ -3308,12 +3681,21 @@ function resolveAccountLogin(playerName, pin, origin) {
     return { ok: false, error: `Muitas tentativas de senha. Aguarde ${Math.ceil((att.until - now) / 60000)} minuto(s) e tente de novo.` };
   const matches = Object.keys(characterLibrary).filter((id) => {
     const record = passwordRecordFor(id);
-    return record && !record.playerName
-      && crypto.timingSafeEqual(Buffer.from(sheetHash(record.saltId || id, given)), Buffer.from(record.passwordHash));
+    if (!record) return false;
+    // apelido do mesmo dono (ex.: Gabriel/CAMPS) também pode revincular
+    const aliasSwap = SEED_SHEET_OWNERS[id] && record.playerName
+      && nameCorrespondsToSheet(id, record.playerName) && nameCorrespondsToSheet(id, playerName);
+    if (bindingIsValid(id, record) && !aliasSwap) return false;
+    return crypto.timingSafeEqual(Buffer.from(sheetHash(record.saltId || id, given)), Buffer.from(record.passwordHash));
   });
-  if (matches.length === 1) {
+  const mine = matches.filter((id) => nameCorrespondsToSheet(id, playerName));
+  if (mine.length === 1) {
+    const charId = mine[0];
+    if (confirmBind !== charId)
+      return { ok: false, needsConfirmation: true, charId,
+        charName: characterLibrary[charId]?.name || charId,
+        error: `A senha confere com a ficha antiga de ${characterLibrary[charId]?.name || charId}. Confirme que ela é sua para vincular ao seu login.` };
     passwordAttempts.delete(key);
-    const charId = matches[0];
     const record = passwordRecordFor(charId);
     sheetAccounts[charId] = { playerName, passwordHash: record.passwordHash, saltId: record.saltId || charId,
       createdAt: sheetAccounts[charId]?.createdAt || now, updatedAt: now };
@@ -3434,6 +3816,7 @@ function sanitizeStory(raw) {
     discoveredStages: Array.isArray(raw.discoveredStages)
       ? [...new Set(raw.discoveredStages.map((x) => clamp(Math.round(Number(x) || 0), 0, campaign.stages.length - 1)))].slice(0, 12) : [0],
     improv: strList(raw.improv, 40), aiSuggestions: strList(raw.aiSuggestions, 12),
+    aiSuggestionsFor: typeof raw.aiSuggestionsFor === 'string' ? raw.aiSuggestionsFor.slice(0, 80) : null,
     sceneImage: null, recentNarrations: strList(raw.recentNarrations, 8),
     tableStyle: raw.tableStyle && typeof raw.tableStyle === 'object' && !Array.isArray(raw.tableStyle)
       ? Object.fromEntries(['humor','ousadia','cautela','social','combate','exploracao','criatividade','perguntas']
@@ -3448,10 +3831,16 @@ function sanitizeCombat(raw, characters = {}) {
     name: m.name.slice(0, 80),
     hp: clamp(Math.round(Number(m.hp) || 1), 0, 999), maxHp: clamp(Math.round(Number(m.maxHp) || 1), 1, 999),
     ac: clamp(Math.round(Number(m.ac) || 10), 5, 30),
-    attack: { name: String(m.attack?.name || 'Ataque').slice(0, 60),
-      bonus: clamp(Math.round(Number(m.attack?.bonus) || 0), -5, 20),
-      dice: [4, 6, 8, 10, 12, 20].includes(+m.attack?.dice) ? +m.attack.dice : 6,
-      dmgBonus: clamp(Math.round(Number(m.attack?.dmgBonus) || 0), -5, 20) },
+    bonus: clamp(Math.round(Number(m.bonus ?? m.attack?.bonus) || 0), -5, 20),
+    dice: [4, 6, 8, 10, 12, 20].includes(+(m.dice ?? m.attack?.dice)) ? +(m.dice ?? m.attack?.dice) : 6,
+    dmgBonus: clamp(Math.round(Number(m.dmgBonus ?? m.attack?.dmgBonus) || 0), -5, 20),
+    attackName: String(m.attackName || m.attack?.name || 'atacar').slice(0, 60),
+    stealth: clamp(Math.round(Number(m.stealth) || 0), -5, 20),
+    passivePerception: clamp(Math.round(Number(m.passivePerception) || 11), 5, 30),
+    surprised: !!m.surprised, noReaction: !!m.noReaction,
+    pronoun: m.pronoun === 'ela' ? 'ela' : 'ele', gender: m.gender === 'f' ? 'f' : m.gender === 'm' ? 'm' : null,
+    npcId: typeof m.npcId === 'string' ? m.npcId.slice(0, 40) : null,
+    short: String(m.short || m.name).slice(0, 80),
     art: /^\/(img\/)?[A-Za-z0-9_-]+\.(jpg|jpeg|png|svg)$/.test(String(m.art || '')) ? m.art : '/goblin.svg',
     conditions: Array.isArray(m.conditions) ? m.conditions.filter((x) => typeof x === 'string').map((x) => x.slice(0, 40)).slice(0, 10) : [],
   }));
@@ -3459,9 +3848,21 @@ function sanitizeCombat(raw, characters = {}) {
   const order = raw.order.slice(0, 20).filter((o) => o && typeof o.label === 'string'
     && ((o.kind === 'player' && characters[o.charId]) || (o.kind === 'monster' && monsters.some((m) => m.id === o.monsterId))))
     .map((o) => ({ kind: o.kind, charId: o.charId || null, monsterId: o.monsterId || null,
-      label: o.label.slice(0, 80), init: clamp(Math.round(Number(o.init) || 0), -10, 40) }));
+      label: o.label.slice(0, 80), init: clamp(Math.round(Number(o.init) || 0), -10, 40),
+      surprised: !!o.surprised, noReaction: !!o.noReaction }));
   if (!order.length) return null;
-  return { kind: String(raw.kind || 'goblins').slice(0, 40), monsters, order,
+  const rawAmbush = raw.ambush && typeof raw.ambush === 'object' ? raw.ambush : null;
+  const ambush = rawAmbush && ['players', 'enemies'].includes(rawAmbush.side) ? {
+    side: rawAmbush.side,
+    attackerId: rawAmbush.side === 'players' && characters[rawAmbush.attackerId] ? rawAmbush.attackerId : null,
+    stealthRoll: clamp(Math.round(Number(rawAmbush.stealthRoll) || 0), 0, 20),
+    stealthBonus: clamp(Math.round(Number(rawAmbush.stealthBonus) || 0), -10, 20),
+    stealthTotal: clamp(Math.round(Number(rawAmbush.stealthTotal) || 0), -10, 40),
+    surprisedIds: Array.isArray(rawAmbush.surprisedIds) ? rawAmbush.surprisedIds.filter((x) => typeof x === 'string').map((x) => x.slice(0, 40)).slice(0, 20) : [],
+    noticedIds: Array.isArray(rawAmbush.noticedIds) ? rawAmbush.noticedIds.filter((x) => typeof x === 'string').map((x) => x.slice(0, 40)).slice(0, 20) : [],
+    advantagePending: !!rawAmbush.advantagePending, firstStrikeDone: !!rawAmbush.firstStrikeDone,
+  } : null;
+  return { kind: String(raw.kind || 'goblins').slice(0, 40), monsters, order, ambush,
     idx: clamp(Math.round(Number(raw.idx) || 0), 0, order.length - 1) };
 }
 function sanitizePendingTest(raw, characters = {}) {
@@ -3567,7 +3968,9 @@ function resetCharacterSheet(room, id, clearPhoto) {
   fresh.name = current.name; // reset mantém o nome atual da ficha
   fresh.photo = clearPhoto ? (DEFAULT_PHOTOS[id] || '') : (current.photo || DEFAULT_PHOTOS[id] || '');
   fresh.level = 1; fresh.xp = 0; fresh.hp = fresh.maxHp;
-  fresh.conditions = []; fresh.nextTestBonus = 0;
+  fresh.conditions = []; fresh.nextTestBonus = 0; fresh.dead = false; fresh.stable = false;
+  fresh.deathSaves = { s: 0, f: 0 }; fresh.hitDiceUsed = 0; fresh.slotsUsed = 0;
+  fresh.focusUsed = 0; fresh.inspirationUsed = 0;
   ensureCharacter(fresh);
   if (seed) { fresh.extraFeatures = []; fresh.choicesTaken = []; fresh.subclass = ''; }
   return putCharacterEverywhere(room, fresh);
@@ -3614,6 +4017,10 @@ function sanitizeCharacter(raw) {
     choicesTaken: Array.isArray(raw.choicesTaken) ? raw.choicesTaken.slice(0, 20).map((x) => ({
       level: num(x?.level, 1, 1, 10), id: text(x?.id, '', 40), name: text(x?.name, '', 80) })) : [],
     conditions: lines(raw.conditions, 10),
+    dead: !!raw.dead, stable: !!raw.stable && !raw.dead,
+    deathSaves: { s: num(raw.deathSaves?.s, 0, 0, 3), f: num(raw.deathSaves?.f, 0, 0, 3) },
+    hitDiceUsed: num(raw.hitDiceUsed, 0, 0, 10), slotsUsed: num(raw.slotsUsed, 0, 0, 20),
+    focusUsed: num(raw.focusUsed, 0, 0, 20), inspirationUsed: num(raw.inspirationUsed, 0, 0, 20),
     nextTestBonus: num(raw.nextTestBonus, 0, 0, 10),
     savedAt: Date.now(),
   };
@@ -3648,7 +4055,8 @@ function publicCharacterSummary(room, c) {
     ownerId: c.ownerId || null,
     ownerName: (c.ownerId && room.players[c.ownerId]?.name) || c.ownerName || null,
     present, absent: !present,
-    conditions: [...(c.conditions || [])], nextTestBonus: c.nextTestBonus || 0,
+    conditions: [...(c.conditions || [])], dead: !!c.dead, stable: !!c.stable,
+    deathSaves: { ...(c.deathSaves || { s: 0, f: 0 }) }, nextTestBonus: c.nextTestBonus || 0,
     inspirationDie: c.inspirationDie || 0, inspirationUsed: c.inspirationUsed || 0,
     xp: c.xp || 0, canLevelUp: xpInfo(c).canLevelUp,
   };
@@ -3682,8 +4090,17 @@ function publicState(room, viewerPlayerId = null) {
     if (!viewerIsHost && !p.connected && id !== viewerPlayerId) continue; // ausente não aparece para os jogadores
     const { token, ...pub } = p; players[id] = pub;
   }
-  ensureStory(room); rest.story = { ...room.story, tableStyleSummary: tableStyleSummary(room) };
-  return { ...rest, players, scene: sceneOf(room), voice: {
+  ensureStory(room);
+  // Sugestões da IA também não vazam pelo story bruto: só o dono do turno
+  // atual as recebe (mesma regra do sceneOf); os outros veem lista vazia.
+  const viewerCharId = viewerPlayerId ? room.players[viewerPlayerId]?.charId : null;
+  const turnCharId = room.phase === 'playing' ? currentCharId(room) : null;
+  const ownSuggestions = viewerCharId && turnCharId && viewerCharId === turnCharId
+    && room.story.aiSuggestionsFor === turnCharId;
+  rest.story = { ...room.story, tableStyleSummary: tableStyleSummary(room),
+    aiSuggestions: ownSuggestions ? room.story.aiSuggestions : [],
+    aiSuggestionsFor: ownSuggestions ? room.story.aiSuggestionsFor : null };
+  return { ...rest, players, scene: sceneOf(room, viewerCharId), voice: {
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
     server: !!AZURE_KEY, provider: AZURE_KEY ? 'azure' : 'device' },
     ai: aiPublicStatus() };
@@ -4111,7 +4528,7 @@ const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Me
 // ABERTURA COMPLETA OBRIGATÓRIA: a primeira narração é a introdução da
 // campanha, não só a cena inicial. Sem isto a IA pula direto para a taverna
 // e o jogador não sabe quem é, por que está ali nem qual é o objetivo.
-const OPENING_BRIEFING = 'ABERTURA OBRIGATÓRIA — esta é a PRIMEIRA narração da campanha e ela é uma INTRODUÇÃO COMPLETA, exceção à regra de brevidade (7 a 9 frases curtas, até 200 palavras). NESTA ORDEM, sem pular nenhum item: (1) apresente o MUNDO e o lugar — Verkalis, a região/reino e a vila/local onde a história começa, com uma pincelada viva; (2) apresente CADA personagem presente pelo nome, com a essência do background dele e POR QUE ele está ali; (3) diga por que o grupo está junto (ou, se houver um só jogador, que a história é dele); (4) apresente o problema/ameaça que move a campanha; (5) diga o OBJETIVO concreto e a RECOMPENSA; (6) só então descreva a cena inicial com os NPCs presentes e o clima do lugar. Os fatos recebidos do motor contêm tudo isso: reescreva com suas palavras e seu estilo, mas NÃO omita nenhum item — começar direto na cena, sem apresentar mundo, personagem e objetivo, é erro grave de abertura.';
+const OPENING_BRIEFING = 'ABERTURA OBRIGATÓRIA — esta é a PRIMEIRA narração da campanha e ela é uma INTRODUÇÃO COMPLETA, exceção à regra de brevidade (7 a 9 frases curtas, até 200 palavras). NESTA ORDEM, sem pular nenhum item: (1) apresente o MUNDO e o lugar — Verkalis, a região/reino e a vila/local onde a história começa, com uma pincelada viva; (2) apresente CADA personagem presente pelo nome, com a essência do background dele e POR QUE ele está ali; (3) diga por que o grupo está junto (ou, se houver um só jogador, que a história é dele); (4) apresente o problema/ameaça que move a campanha; (5) diga o OBJETIVO concreto e a RECOMPENSA; (6) só então descreva a cena inicial com os NPCs presentes e o clima do lugar. Os fatos recebidos do motor contêm tudo isso: reescreva com suas palavras e seu estilo, mas NÃO omita nenhum item — começar direto na cena, sem apresentar mundo, personagem e objetivo, é erro grave de abertura. VARIE A APRESENTAÇÃO DE CADA PERSONAGEM: estrutura de frase diferente para cada um, ligada ao background, à classe e ao objetivo dele — NUNCA repita a mesma frase-modelo para dois jogadores (proibido apresentar dois personagens com "X, Classe de nível 1, chegou a Pedra Alta em busca de aventura e respostas" ou qualquer molde idêntico trocando só nome e classe).';
 const BACKGROUND_KEYWORDS = {
   daichi: /lobos|thuli|templo|monge/i,
   destruidor: /barim|druida|237|dragonborn/i,
@@ -4125,16 +4542,34 @@ function openingMissing(room, text) {
   if (!/verkalis/i.test(t) || !new RegExp(campaign.region, 'i').test(t))
     missing.push(`apresentar o mundo (Verkalis) e a região (${campaign.region})`);
   for (const c of presentCharacters(room)) {
-    const first = c.name.split(' ')[0];
-    if (!new RegExp(first, 'i').test(t)) missing.push(`apresentar ${c.name} pelo nome`);
+    // "Slash, o Cronista Errante": primeiro nome sem a vírgula do título.
+    const first = c.name.split(/\s+/)[0].replace(/[,.;:!?]+$/, '');
+    const firstRe = new RegExp(first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    if (!firstRe.test(t)) missing.push(`apresentar ${c.name} pelo nome`);
     else {
       const kw = BACKGROUND_KEYWORDS[c.id];
       const bgWords = String(c.background || '').toLowerCase().split(/[^a-zà-ÿ]+/)
-        .filter((w) => w.length >= 6);
-      const hasBg = kw ? kw.test(t) : bgWords.some((w) => t.toLowerCase().includes(w));
+        .filter((w) => w.length >= 6 && w !== 'antecedente');
+      // Ficha importada sem background longo: classe/espécie/objetivo na
+      // apresentação contam como essência — sem isso a abertura da IA era
+      // sempre rejeitada e caía na frase-modelo do roteirizado.
+      const essenceWords = [c.cls, c.species, c.subclass,
+        ...String(c.objective || '').toLowerCase().split(/[^a-zà-ÿ]+/).filter((w) => w.length >= 6)]
+        .filter(Boolean);
+      const hasBg = kw ? kw.test(t)
+        : bgWords.length ? bgWords.some((w) => t.toLowerCase().includes(w))
+        : essenceWords.length ? essenceWords.some((w) => t.toLowerCase().includes(String(w).toLowerCase()))
+        : true;
       if (!hasBg) missing.push(`a essência do background de ${c.name} e por que ele está ali`);
     }
   }
+  // Frase-modelo repetida entre jogadores (erro ao vivo Slash/Vayl): a IA
+  // regenera variando; se insistir, vale a abertura do motor (já variada).
+  const templateHits = Math.max(
+    (t.match(/em busca de aventura e respostas/gi) || []).length,
+    (t.match(/, [^,.]{2,40} de nível \d+, chegou a /gi) || []).length);
+  if (templateHits >= 2)
+    missing.push('variar a apresentação de cada personagem, sem repetir a mesma frase-modelo para dois jogadores');
   if (!/objetivo|missão|missao/i.test(t)) missing.push('dizer o objetivo concreto da campanha');
   if (!/recompensa|peças de ouro|pecas de ouro|gratidão|gratidao/i.test(t))
     missing.push('dizer a recompensa');
@@ -4214,6 +4649,7 @@ async function aiRewriteEngineNarration(room, fallback, actor, action) {
     brevity: '2 a 4 frases curtas, no máximo 90 palavras' });
   const numbers = String(fallback).match(/\d+/g) || [];
   const kept = numbers.every((n) => new RegExp(`(^|\\D)${n}(\\D|$)`).test(text));
+  if (/VANTAGEM DA EMBOSCADA/.test(fallback) && !/vantagem/i.test(text)) return fallback;
   return kept && text.length >= 40 ? text : fallback;
 }
 
@@ -4235,6 +4671,8 @@ async function groqDecideAction(room, char, text) {
     'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira, perguntar "quem sabe...?" em voz alta ou intimidar/confrontar um GRUPO de frequentadores é cena com a MULTIDÃO/GRUPO — o grupo reage (silêncio, olhares cruzados, alguém responde ou não), NUNCA vira conversa privada com a Marta nem agarrar um NPC nomeado. Só agarra/encurrala alguém se o jogador disser explicitamente que agarra; intimidar com cara séria e poucas palavras é presença e ameaça velada, sem mão em ninguém. Conversa com NPC específico só quando o jogador mira nele.',
     'CENA ENCENADA PELO JOGADOR: se a fala encena a cena (ex.: entra na taverna com olhar calmo e concentrado, todos em volta ficam em silêncio, aproxima-se do balcão, pede um copo de água e tenta conversar com a Marta para reunir informações), a narration DEVE narrar essa entrada, o silêncio/olhares da sala, a aproximação e a Marta servindo a água reagindo a ele, incorporando os detalhes do jogador, ANTES de anunciar qualquer teste. Nunca resuma para "puxa conversa" nem pule direto para o teste.',
     'AÇÃO COTIDIANA SEM OPOSIÇÃO = mode "narrate" com advance:false, NUNCA teste: agradecer (ex.: "Agradeço Marta pelas informações e me retiro da taverna"), se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida. Narre a reação dos NPCs e a transição de cena (sair da taverna leva à praça; moveTo só se realmente muda de local) e devolva a vez ao mesmo jogador. Teste só com oposição, risco ou incerteza real — agradecer e sair não é abordagem social.',
+    'DESCANSAR/MEDITAR PARA SE RECUPERAR É DESCANSO, NUNCA MEDICINA: "Descansar para se recuperar dos ferimentos enquanto faço minha meditação" é descanso curto (dormir/passar a noite é descanso longo), sem teste, sem descoberta e sem XP; o motor recupera PV com Dado de Vida e recursos pelas regras. Medicina só quando o jogador tratar explicitamente o ferimento de alguém (ex.: "trato os ferimentos do Vayl", primeiros socorros, uso Medicina).',
+    'EMBOSCADA CRIA VANTAGEM DE VERDADE: se o jogador emboscar/atacar de surpresa, use mode "combat" e narre a emboscada; o motor rola Furtividade contra Percepção passiva, quem não perceber perde o primeiro turno sem reação e o primeiro golpe do emboscador tem vantagem (2d20, fica o maior). Quando a cena tiver inimigos escondidos (floresta, trilha, entrada/interior de dungeon, ruínas, beco) e o grupo entrar/disparar a armadilha sem atacar primeiro, você pode decidir mode "combat" com narration dizendo claramente que é uma EMBOSCADA dos inimigos escondidos; o motor compara a Furtividade deles com a Percepção passiva do grupo e aplica surpresa/vantagem só em quem não perceber. Não invente emboscada em conversa pacífica nem contra quem já está alertado e atacando.',
     'ATITUDE DOS NPCs: respeite a memória social do contexto. NPC desconfiado/hostil exige CD maior, fala mais seca e pode recusar; sugira outros caminhos sem travar a história.',
     'NARRAÇÃO DE COMBATE DESCREVE, NÃO ECOA: nunca repita a frase do jogador entre aspas ("Daichi tenta: \'vou utilizar meu golpe duplo...\'"); narre a ação acontecendo (gira o corpo, mão espalmada, chute). Monge com golpe duplo/rajada faz vários ataques (ação + bônus de Artes Marciais/Rajada gastando Foco) — o motor rola cada um; narre a sequência como sequência.',
     'DOMAR/ACALMAR ANIMAIS É CALMA, NÃO GRITO: "vou tentar domar eles, pois tenho intimidade com lobos, e quero deixar eles tranquilos, mostrando que sou o alfa, o chefe da alcateia" = teste de Lidar com Animais narrando postura calma de alfa e linguagem corporal — NUNCA grito na cara dos lobos nem Intimidação, a menos que o jogador diga assustar/gritar/berrar explicitamente.',
@@ -4254,6 +4692,7 @@ async function groqDecideAction(room, char, text) {
   const history = chatHistoryMessages(room, { excludeText: text });
   const crowd = isCrowdAnnouncement(text.toLowerCase());
   const everyday = everydayActionKind(text);
+  const resting = restIntent(text);
   const stagedGroups = stagedSceneDetails(text);
   let lastProvider = null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -4274,7 +4713,10 @@ async function groqDecideAction(room, char, text) {
     // persistir, o roteirizado assume — cotidiano virando teste, combate
     // sem ataque explícito, grito inventado em animal calmo, morto vivo.
     if (everyday && (parsed.mode === 'test' || parsed.mode === 'combat' || parsed.advance !== false)) continue;
-    if (parsed.mode === 'combat' && !hasExplicitCombatIntent(room, text)) continue;
+    if (resting && (parsed.mode === 'test' || parsed.mode === 'combat')) continue;
+    const aiEnemyAmbush = parsed.mode === 'combat' && enemyAmbushNarration(narration)
+      && sceneAmbushProne(room) && !declaresNoFight(text) && !isConditionalFightOnly(text.toLowerCase());
+    if (parsed.mode === 'combat' && !hasExplicitCombatIntent(room, text) && !aiEnemyAmbush) continue;
     // Informação-chave antes do dado: na narração que pede o teste, o NPC
     // não entrega o esconderijo/segredo — só depois do sucesso/pagamento.
     if (parsed.mode === 'test' && !ensureStory(room).flags.knowsDungeon
@@ -4298,7 +4740,7 @@ async function groqDecideAction(room, char, text) {
       }
       if (tooSimilarToRecent(room, narration)) continue;
     }
-    applyAiImprovisation(room, parsed);
+    applyAiImprovisation(room, parsed, char.id);
     const moveStage = stagesOf(room).findIndex((st) => st.id === parsed.moveTo);
     if (parsed.mode === 'test') {
       const skill = SKILLS[parsed.skill] ? parsed.skill : 'Percepção';
@@ -4316,7 +4758,8 @@ async function groqDecideAction(room, char, text) {
     }
     if (parsed.mode === 'combat') {
       const kind = ['wolves', 'goblins', 'boss', 'guards'].includes(parsed.combatKind) ? parsed.combatKind : 'goblins';
-      return { kind: 'combat', ai: true, combatKind: kind, lead: narration, moveStage };
+      return { kind: 'combat', ai: true, combatKind: kind, lead: narration, moveStage,
+        enemyAmbush: aiEnemyAmbush && !ambushIntent(text) };
     }
     return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && !everyday, moveStage };
   }
@@ -4359,7 +4802,7 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     if (narrationRevivesDead(room, narration)) continue; // dura: morto não volta
     // Suaves: só regeneram na 1ª tentativa; na 2ª a IA vale.
     if (attempt === 0 && (!narrationFitsAction(pt.action || '', narration) || tooSimilarToRecent(room, narration))) continue;
-    applyAiImprovisation(room, parsed);
+    applyAiImprovisation(room, parsed, char.id);
     return { narration, revealInfo: ok && !!parsed.revealInfo,
       attitudeDelta: clamp(Math.round(Number(parsed.attitudeDelta) || 0), -2, 2),
       moveStage: stagesOf(room).findIndex((st) => st.id === parsed.moveTo),
@@ -4517,47 +4960,120 @@ function currentCharId(room) {
 }
 function advanceTurn(room) {
   normalizePresence(room);
+  // Sugestão da IA é do turno de quem agiu: quando a vez muda de jogador
+  // (ou vai para um monstro), ela expira e nunca reaparece para outro —
+  // nem quando a vez der a volta completa. Solo (mesmo jogador) mantém.
+  const beforeId = room.combat
+    ? room.combat.order[room.combat.idx]?.charId
+    : room.turnOrder[room.turnIdx];
+  const expireIfTurnChanged = () => {
+    const afterId = room.combat
+      ? room.combat.order[room.combat.idx]?.charId
+      : room.turnOrder[room.turnIdx];
+    if (beforeId && afterId !== beforeId) clearAiSuggestions(room);
+  };
   if (room.combat) {
     const cur = room.combat.order[room.combat.idx];
-    if (cur?.kind === 'player') room.lastActorId = cur.charId;
+    if (cur?.kind === 'player' && !cur.surprised) room.lastActorId = cur.charId;
     for (let i = 0; i < room.combat.order.length; i++) {
       room.combat.idx = (room.combat.idx + 1) % room.combat.order.length;
       const e = room.combat.order[room.combat.idx];
-      if (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable)) return;
+      if (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable && !room.characters[e.charId]?.dead)) {
+        expireIfTurnChanged(); return;
+      }
     }
-    return;
+    expireIfTurnChanged(); return;
   }
   if (!room.turnOrder.length) return;
   for (let i = 0; i < room.turnOrder.length; i++) {
     room.turnIdx = (room.turnIdx + 1) % room.turnOrder.length;
-    if (isPresent(room, room.turnOrder[room.turnIdx])) return;
+    if (isPresent(room, room.turnOrder[room.turnIdx])) { expireIfTurnChanged(); return; }
   }
+  expireIfTurnChanged();
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Regra da mesa do Gabriel: caído tem até 3 chances, uma por turno.
+// QUALQUER sucesso (10+, na primeira ou na última chance) levanta com 1 PV.
+// Só morre com 3 falhas. O turno sempre progride depois da rolagem.
+function resolveDeathSave(room, ch) {
+  ensureCharacter(ch);
+  const roll = d(20);
+  broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — salvaguarda contra morte`, at: Date.now() } });
+  const chance = Math.min(3, (ch.deathSaves.f || 0) + 1);
+  if (roll >= 10) {
+    reviveCharacter(ch, 1);
+    return roll === 20
+      ? `${ch.name} rolou 20 natural na salvaguarda contra morte (chance ${chance} de 3): abre os olhos com 1 PV e volta à luta!`
+      : `${ch.name} rolou ${roll} na salvaguarda contra morte (chance ${chance} de 3): SUCESSO! Recupera a consciência e levanta com 1 PV.`;
+  }
+  ch.deathSaves.f += 1;
+  let text = roll === 1
+    ? `${ch.name} rolou 1 natural na salvaguarda contra morte (chance ${chance} de 3): falha (${ch.deathSaves.f} de 3 falhas). A respiração falha...`
+    : `${ch.name} rolou ${roll} na salvaguarda contra morte (chance ${chance} de 3): falha (${ch.deathSaves.f} de 3 falhas).`;
+  if (ch.deathSaves.f >= 3) {
+    text += ` ${ch.name} MORREU depois das 3 chances. Os aliados seguem lutando — e ainda há caminho: magia de reviver de um aliado, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`;
+    ch.hp = 0; ch.dead = true; ch.stable = false; ch.deathSaves = { s: 0, f: 0 }; ch._wakeAfterCombat = false;
+    addCondition(ch, 'Morto');
+  } else {
+    text += ` Ainda ${3 - ch.deathSaves.f === 1 ? 'resta 1 chance' : `restam ${3 - ch.deathSaves.f} chances`}: qualquer sucesso levanta com 1 PV.`;
+  }
+  return text;
+}
 async function monsterTurns(room) {
   // Trava de reentrância: chamadas simultâneas (ação do jogador + narração
   // que resolve depois) NÃO rodam dois loops — era isso que pulava turno.
-  if (room._monsterTurnsRunning) return;
+  if (room._monsterTurnsRunning) { room._monsterTurnsAgain = true; return; }
   room._monsterTurnsRunning = true;
-  try { await monsterTurnsInner(room); } finally { room._monsterTurnsRunning = false; }
+  try {
+    do { room._monsterTurnsAgain = false; await monsterTurnsInner(room); }
+    while (room._monsterTurnsAgain && room.combat);
+  } finally { room._monsterTurnsRunning = false; }
 }
 async function monsterTurnsInner(room) {
   // Roda turnos de monstros (totalmente descritos) até voltar a um jogador ou o combate acabar.
   while (room.combat) {
     const entry = room.combat.order[room.combat.idx];
-    if (!entry || entry.kind === 'player') break;
+    if (!entry) break;
+    if (entry.kind === 'player' && entry.surprised) {
+      const char = room.characters[entry.charId];
+      entry.surprised = false; entry.noReaction = false;
+      if (char) removeCondition(char, 'Surpreso');
+      const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
+      await narrate(room, `${entry.label} foi pego pela emboscada e perde o primeiro turno, sem conseguir reagir!`, 'combat', combatQuestion(room, next));
+      advanceTurn(room); broadcastState(room); continue;
+    }
+    if (entry.kind === 'player') {
+      const char = room.characters[entry.charId];
+      // Caído a 0 PV rola a salvaguarda contra morte AUTOMATICAMENTE no
+      // próprio turno e a vez progride — nunca trava esperando clique.
+      if (char && isPresent(room, entry.charId) && char.hp <= 0 && !char.stable && !char.dead) {
+        const text = resolveDeathSave(room, char);
+        advanceTurn(room);
+        const next = room.combat?.order[room.combat.idx];
+        await narrate(room, text, 'combat', next ? combatQuestion(room, next) : undefined);
+        broadcastState(room); continue;
+      }
+      // Estabilizado/morto/ausente: turno pula sozinho para o próximo.
+      if (!char || !isPresent(room, entry.charId) || char.stable || char.dead) {
+        advanceTurn(room); broadcastState(room); continue;
+      }
+      break;
+    }
     const mon = room.combat.monsters.find((m) => m.id === entry.monsterId);
     if (!mon || mon.hp <= 0) { advanceTurn(room); continue; }
-    if (mon.surprised) {
-      mon.surprised = false;
-      await narrate(room, `${mon.name} ainda está atordoado pela surpresa e perde este turno, sem conseguir reagir!`, 'combat');
+    if (mon.surprised || entry.surprised) {
+      mon.surprised = false; mon.noReaction = false;
+      entry.surprised = false; entry.noReaction = false;
+      removeCondition(mon, 'Surpreso');
+      const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
+      await narrate(room, `${mon.name} ainda está ${adjGender(mon, 'atordoado', 'atordoada')} pela emboscada e perde o primeiro turno, sem conseguir reagir!`, 'combat', combatQuestion(room, next));
       advanceTurn(room); broadcastState(room); continue;
     }
     const targets = presentCharacters(room).filter((c) => c.hp > 0);
     if (!targets.length) {
       const solo = presentCharacters(room).length === 1;
-      for (const c of presentCharacters(room)) { c.hp = Math.max(c.hp, 1); c.conditions = []; c.deathSaves = { s: 0, f: 0 }; c.stable = false; c._wakeAfterCombat = false; }
+      for (const c of presentCharacters(room)) if (!c.dead) { c.hp = Math.max(c.hp, 1); c.conditions = []; c.deathSaves = { s: 0, f: 0 }; c.stable = false; c._wakeAfterCombat = false; }
       room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
       await narrate(room, solo
         ? 'Você caiu... mas a história não termina aqui. Acorda horas depois, machucado e com 1 PV, arrastado para um canto seguro. O combate acabou — descanse, cure-se e pense no próximo passo.'
@@ -4566,8 +5082,13 @@ async function monsterTurnsInner(room) {
     }
     // Alvo espalhado: monstros não focam todos no mesmo personagem (era
     // morte em um turno); preferem quem está mais inteiro, com sorteio no empate.
-    const bestRatio = Math.max(...targets.map((c) => c.hp / Math.max(1, c.maxHp)));
-    const spread = targets.filter((c) => c.hp / Math.max(1, c.maxHp) >= bestRatio - 0.01);
+    // Na emboscada, o primeiro golpe mira quem ainda está surpreso.
+    const ambushTargets = room.combat.ambush?.side === 'enemies' && room.combat.ambush.advantagePending
+      ? targets.filter((c) => room.combat.ambush.surprisedIds.includes(c.id))
+      : [];
+    const pool = ambushTargets.length ? ambushTargets : targets;
+    const bestRatio = Math.max(...pool.map((c) => c.hp / Math.max(1, c.maxHp)));
+    const spread = pool.filter((c) => c.hp / Math.max(1, c.maxHp) >= bestRatio - 0.01);
     const target = spread[crypto.randomInt(spread.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
     broadcastState(room); // painel mostra o turno do monstro já, sem esperar voz
@@ -4575,7 +5096,10 @@ async function monsterTurnsInner(room) {
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
     const plan = attackRollModifier(mon, target, mon.attackName || '');
-    const roll = d(20), total = roll + mon.bonus + plan.mod;
+    const targetSurprised = room.combat.order.some((o) => o.kind === 'player' && o.charId === target.id && o.surprised);
+    const advantage = consumeAmbushAdvantage(room, 'monster', target.id, targetSurprised);
+    const attackRoll = rollAttackD20(room, { advantage, label: `${mon.name} ataca ${target.name}` });
+    const roll = attackRoll.roll, total = roll + mon.bonus + plan.mod;
     consumeAttackModifiers(plan);
     const crit = roll === 20, hit = crit || (roll !== 1 && total >= target.ac);
     const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
@@ -4591,13 +5115,16 @@ async function monsterTurnsInner(room) {
       }
       target.hp = Math.max(0, target.hp - dmg);
       const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: target.ac, dmg, before, attackName: mon.attackName || '', againstEnemy: false });
-      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV).${mercyNote} ${out.text}`, 'combat');
+      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV).${attackRoll.note}${mercyNote} ${out.text}`, 'combat');
     } else {
       const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: target.ac, dmg: 0, before: target.hp, attackName: mon.attackName || '', againstEnemy: false });
-      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ERROU! ${out.text || `${target.name} desvia no último instante.`}`, 'combat');
+      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ERROU!${attackRoll.note} ${out.text || `${target.name} desvia no último instante.`}`, 'combat');
     }
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
-    advanceTurn(room); broadcastState(room);
+    // Se o anfitrião moveu o turno durante a narração, respeita a escolha
+    // dele (caído rola a salvaguarda) em vez de avançar por cima.
+    if (room.combat && room.combat.order[room.combat.idx] === entry) advanceTurn(room);
+    broadcastState(room);
   }
   if (room.combat && room.combat.monsters.every((m) => m.hp <= 0)) {
     // Fim do combate: a vez fora de combate continua DEPOIS de quem agiu
@@ -4606,10 +5133,11 @@ async function monsterTurnsInner(room) {
     const lastAt = room.turnOrder.indexOf(room.lastActorId);
     if (lastAt >= 0 && room.turnOrder.length > 1)
       room.turnIdx = (lastAt + 1) % room.turnOrder.length;
-    for (const c of presentCharacters(room)) if (c._wakeAfterCombat) { c.hp = Math.max(c.hp, 1); c.stable = false; c._wakeAfterCombat = false; }
+    for (const c of presentCharacters(room)) if (c._wakeAfterCombat && !c.dead) { c.hp = Math.max(c.hp, 1); c.stable = false; c._wakeAfterCombat = false; }
     const kind = room.combat.kind || 'goblins';
     const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40, campaign: 50, 'campaign-boss': 250, npc: 25 }[kind] || 50;
     const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * baseXp / Math.max(1, ownedCharacters(room).length)));
+    clearSurprised(room);
     room.combat = null; room.phase = 'playing';
     const story = ensureStory(room);
     story.encounter = null;
@@ -4707,32 +5235,70 @@ function startCombat(room, kind = 'goblins', opts = {}) {
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
     art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
     dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2,
+    stealth: monsterStealthBonus(kind, cfg), passivePerception: monsterPassivePerception(kind, cfg),
     pronoun: cfg.pronoun || entityPronoun(cfg), gender: cfg.gender || null, npcId: cfg.npcId || null, short: cfg.short || cfg.name }));
   if (kind === 'npc' && room.pendingNpcCombat?.guardJoins && players.length > 1) {
     const g = scaledEnemy(MONSTER_KINDS.guards, players, false);
     monsters = monsters.concat([{ id: 'guarda-ajudando', name: 'Guarda da vila', art: g.art, hp: g.hp,
       maxHp: g.hp, ac: g.ac, bonus: g.bonus, dice: g.dice, dmgBonus: g.dmgBonus,
-      attackName: g.attackName, conditions: [], init: d(20) + 2 }]);
+      attackName: g.attackName, conditions: [], init: d(20) + 2,
+      stealth: monsterStealthBonus('guards', g), passivePerception: monsterPassivePerception('guards', g) }]);
   }
   if (kind === 'boss' || kind === 'campaign-boss') {
-    const lac = scaledEnemy(kind === 'boss' ? MONSTER_KINDS.goblins
-      : { ...(campaignOf(room).enemies?.common || MONSTER_KINDS.goblins) }, players, false);
+    const lacBase = kind === 'boss' ? MONSTER_KINDS.goblins
+      : { ...(campaignOf(room).enemies?.common || MONSTER_KINDS.goblins) };
+    const lac = scaledEnemy(lacBase, players, false);
     monsters = monsters.concat(Array.from({ length: bossMinions(players) }, (_, k) => k + 1).map((i) => ({ id: `boss-lacaio${i}`, name: `${lac.name} ${i}`,
       art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
-      dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2 })));
+      dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2,
+      stealth: monsterStealthBonus(kind === 'boss' ? 'goblins' : 'campaign', lac),
+      passivePerception: monsterPassivePerception(kind === 'boss' ? 'goblins' : 'campaign', lac) })));
   }
-  if (opts.surpriseBy) for (const m of monsters) m.surprised = true;
+  clearSurprised(room);
+  let ambush = null;
+  const playerAmbushId = opts.playerAmbush?.charId || opts.surpriseBy || null;
+  if (playerAmbushId && players.some((c) => c.id === playerAmbushId)) {
+    const actor = players.find((c) => c.id === playerAmbushId);
+    const stealthBonus = skillBonus(actor, 'Furtividade');
+    const stealthRoll = d(20), stealthTotal = stealthRoll + stealthBonus;
+    broadcast(room, { type: 'dice', dice: { sides: 20, result: stealthRoll, rolls: [stealthRoll],
+      label: `${actor.name} — Furtividade da emboscada`, at: Date.now() } });
+    const surprisedIds = [], noticedIds = [];
+    for (const m of monsters) {
+      m.surprised = stealthTotal >= m.passivePerception;
+      m.noReaction = !!m.surprised;
+      if (m.surprised) { addCondition(m, 'Surpreso'); surprisedIds.push(m.id); }
+      else noticedIds.push(m.id);
+    }
+    ambush = { side: 'players', attackerId: actor.id, stealthRoll, stealthBonus, stealthTotal,
+      surprisedIds, noticedIds, advantagePending: surprisedIds.length > 0, firstStrikeDone: false };
+  } else if (opts.enemyAmbush) {
+    const stealthBonus = Math.max(...monsters.map((m) => m.stealth ?? monsterStealthBonus(kind, cfg)));
+    const stealthRoll = d(20), stealthTotal = stealthRoll + stealthBonus;
+    broadcast(room, { type: 'dice', dice: { sides: 20, result: stealthRoll, rolls: [stealthRoll],
+      label: 'Inimigos escondidos — Furtividade da emboscada', at: Date.now() } });
+    const surprisedIds = [], noticedIds = [];
+    for (const c of players) {
+      if (stealthTotal >= passivePerception(c)) { addCondition(c, 'Surpreso'); surprisedIds.push(c.id); }
+      else noticedIds.push(c.id);
+    }
+    ambush = { side: 'enemies', attackerId: null, stealthRoll, stealthBonus, stealthTotal,
+      surprisedIds, noticedIds, advantagePending: surprisedIds.length > 0, firstStrikeDone: false };
+  }
   const order = [
-    ...players.map((c) => ({ kind: 'player', charId: c.id, label: c.name, init: d(20) + (c.init || 0) })),
-    ...monsters.map((m) => ({ kind: 'monster', monsterId: m.id, label: m.name, init: m.init })),
+    ...players.map((c) => ({ kind: 'player', charId: c.id, label: c.name, init: d(20) + (c.init || 0),
+      surprised: !!ambush?.side && ambush.side === 'enemies' && ambush.surprisedIds.includes(c.id),
+      noReaction: !!ambush?.side && ambush.side === 'enemies' && ambush.surprisedIds.includes(c.id) })),
+    ...monsters.map((m) => ({ kind: 'monster', monsterId: m.id, label: m.name, init: m.init,
+      surprised: !!m.surprised, noReaction: !!m.noReaction })),
   ].sort((a, b) => b.init - a.init);
-  if (opts.surpriseBy) {
-    const at = order.findIndex((o) => o.kind === 'player' && o.charId === opts.surpriseBy);
+  if (ambush?.side === 'players' && ambush.surprisedIds.length) {
+    const at = order.findIndex((o) => o.kind === 'player' && o.charId === ambush.attackerId);
     if (at > 0) order.unshift(order.splice(at, 1)[0]);
   }
-  room.combat = { kind, monsters, order, idx: 0 };
+  room.combat = { kind, monsters, order, idx: 0, ambush };
   room.phase = 'combat';
-  remember(room, `Combate começou contra ${monsters.map((m) => m.name).join(', ')}.`);
+  remember(room, `Combate começou contra ${monsters.map((m) => m.name).join(', ')}.${ambush ? ` Emboscada de ${ambush.side === 'players' ? 'jogador' : 'inimigos'}: Furtividade ${ambush.stealthTotal}, surpresos: ${ambush.surprisedIds.join(', ') || 'ninguém'}.` : ''}`);
   return order;
 }
 
@@ -4879,8 +5445,12 @@ async function handle(client, raw) {
       charId = imported.id;
     } else if (!charId) {
       // Entrada nova: nome de jogador + senha recuperam a própria ficha.
-      const login = resolveAccountLogin(playerName, m.sheetPassword ?? m.password, origin);
-      if (!login.ok) return err(login.error);
+      const login = resolveAccountLogin(playerName, m.sheetPassword ?? m.password, origin, m.confirmBind);
+      if (!login.ok) {
+        if (login.needsConfirmation)
+          return client.sendObj({ type: 'login_confirm', charId: login.charId, charName: login.charName, text: login.error });
+        return err(login.error);
+      }
       charId = login.charId;
     } else {
       if (!characterLibrary[charId] && !Object.values(rooms).some((r) => r.characters[charId]))
@@ -4888,8 +5458,27 @@ async function handle(client, raw) {
       const check = verifySheetPassword(charId, m.sheetPassword ?? m.password, origin);
       if (!check.ok) return err(check.error);
       const accName = check.record?.playerName;
-      if (accName && normalizePlayerName(accName) !== normalizePlayerName(playerName))
+      const aliasSwap = SEED_SHEET_OWNERS[charId] && accName
+        && nameCorrespondsToSheet(charId, accName) && nameCorrespondsToSheet(charId, playerName);
+      if (accName && normalizePlayerName(accName) !== normalizePlayerName(playerName) && !aliasSwap
+        && bindingIsValid(charId, check.record))
         return err('Essa ficha pertence a outra conta. Entre com o nome de jogador e a senha da conta dela.');
+      if (!bindingIsValid(charId, check.record) || aliasSwap) {
+        // Ficha antiga sem vínculo válido: só com nome correspondente +
+        // confirmação — senha igual à de outro jogador nunca entra nela.
+        if (!nameCorrespondsToSheet(charId, playerName))
+          return err('Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e os 8 dígitos; se é novo, use “Importar ficha nova”.');
+        if (m.confirmBind !== charId)
+          return client.sendObj({ type: 'login_confirm', charId,
+            charName: characterLibrary[charId]?.name || charId,
+            text: `A senha confere com a ficha antiga de ${characterLibrary[charId]?.name || charId}. Confirme que ela é sua para vincular ao seu login.` });
+        if (check.record) {
+          sheetAccounts[charId] = { playerName, passwordHash: check.record.passwordHash,
+            saltId: check.record.saltId || charId,
+            createdAt: sheetAccounts[charId]?.createdAt || Date.now(), updatedAt: Date.now() };
+          writeAccounts();
+        }
+      }
     }
     const r = m.type === 'create_room' ? newRoom() : rooms[String(m.code || '').toUpperCase()];
     if (!r) return err('Sala não encontrada. Confira o código do convite.');
@@ -5064,6 +5653,8 @@ async function handle(client, raw) {
         const entry = room.combat.order[room.combat.idx];
         if (entry.kind !== 'player' || entry.charId !== me.charId)
           return err(`Aguarde: agora é o turno de ${entry.label}. Cada jogador comanda só o próprio personagem.`);
+        if (entry.surprised)
+          return err(`${ch.name} foi pego pela emboscada: perde o primeiro turno e não pode reagir. O Mestre passa a vez automaticamente.`);
         log(room, `✍️ ${ch.name}: ${text}`);
         const lowText = text.toLowerCase();
         const namedMon = room.combat.monsters.find((x) => x.hp > 0 && lowText.includes(x.name.toLowerCase()))
@@ -5073,20 +5664,24 @@ async function handle(client, raw) {
         const mon = namedMon || room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
         if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente. Role o teste de morte na aba Combate.`);
+        if (restIntent(text))
+          return err('Descanso curto leva cerca de 1 hora e descanso longo a noite: não cabe no meio do combate. Defenda-se, fuja, cure-se ou termine a luta primeiro — o turno não foi gasto.');
         const allyTarget = presentCharacters(room).find((c) => c.id !== ch.id
           && lowText.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
         const endCombatAction = async (narrationText) => {
+          expireAmbushFirstStrike(room, ch.id);
           const written = await aiRewriteEngineNarration(room, narrationText, ch, text);
           advanceTurn(room);
           await narrate(room, written, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
           broadcastState(room); monsterTurns(room);
         };
-        // Poupar os Moribundos / estabilizar aliado caído
-        if (/(poupar os moribundos|spare the dying|estabiliz)/.test(lowText)) {
-          const fallen = allyTarget || presentCharacters(room).find((c) => c.hp <= 0 && c.id !== ch.id);
-          if (!fallen) return err('Ninguém caído para estabilizar agora.');
-          fallen.stable = true; fallen.deathSaves = { s: 0, f: 0 };
-          await endCombatAction(`${ch.name} se ajoelha ao lado de ${fallen.name} e estabiliza o aliado caído: respiração volta, perigo de morte passa. ${fallen.name} continua inconsciente a 0 PV até ser curado — mas vivo.`);
+        // Levantar amigo caído/morto em combate: estabilizar, poção, cura
+        // ou reviver — determinístico, sem virar ataque nem travar.
+        const helpIntent = allyHelpFromText(room, ch, text);
+        if (helpIntent) {
+          const helped = performAllyHelp(room, ch, helpIntent.target, helpIntent.mode, text);
+          if (helped.error) return err(helped.error);
+          await endCombatAction(helped.text);
           break;
         }
         // Beber poção em combate consome e cura (não vira ataque)
@@ -5095,9 +5690,8 @@ async function handle(client, raw) {
           const idx = ch.equipment.findIndex((x) => /poção de cura/i.test(x));
           if (idx < 0) return err(`${ch.name} não tem poção de cura na ficha.`);
           ch.equipment.splice(idx, 1);
-          const heal = d(4) + d(4) + 2, before = ch.hp;
-          ch.hp = Math.min(ch.maxHp, ch.hp + heal); ch.stable = false;
-          await endCombatAction(`${ch.name} bebe a poção de cura no meio da luta: recupera ${ch.hp - before} PV (${before} → ${ch.hp} PV). A poção sai da ficha.`);
+          const before = ch.hp, healed = healCharacter(ch, d(4) + d(4) + 2);
+          await endCombatAction(`${ch.name} bebe a poção de cura no meio da luta: recupera ${healed} PV (${before} → ${ch.hp} PV). A poção sai da ficha.`);
           break;
         }
         // Conversar/entregar item em combate não vira ataque
@@ -5145,6 +5739,8 @@ async function handle(client, raw) {
           let narrationS;
           if (spell.heal) {
             const target = allyTarget || ch;
+            if (target.dead) return err(`${target.name} morreu: ${spell.name} não levanta quem morreu. Use magia de reviver da ficha ou o anfitrião reviva em Configurações → Painel do anfitrião.`);
+            expireAmbushFirstStrike(room, ch.id);
             let healed = attrMod(ch.attrs[castAttr]);
             for (let i = 0; i < (spell.count || 1); i++) healed += d(spell.dice);
             healed = Math.max(1, healed);
@@ -5152,14 +5748,16 @@ async function handle(client, raw) {
             if (target.hp > 0) { target.stable = false; target.deathSaves = { s: 0, f: 0 }; }
             narrationS = `${ch.name} conjura ${spell.name} em ${target.name}: recupera ${target.hp - before} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e volta à luta, olhos abertos!' : ''}. Espaço de magia consumido (${ch.slotsUsed} usados).`;
           } else if (spell.attack) {
-            const roll = d(20), total = roll + spellAtk;
-            broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${spell.name}`, at: Date.now() } });
+            const advantage = consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised);
+            const attackRoll = rollAttackD20(room, { advantage, label: `${ch.name} — ${spell.name}` });
+            const roll = attackRoll.roll, total = roll + spellAtk;
             if (roll === 20 || (roll !== 1 && total >= mon.ac)) {
               const dmg = d(spell.dice) + (roll === 20 ? d(spell.dice) : 0), before = mon.hp;
               mon.hp = Math.max(0, mon.hp - dmg);
-              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).`;
-            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ERROU, a magia passa raspando.`;
+              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).${attackRoll.note}`;
+            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ERROU, a magia passa raspando.${attackRoll.note}`;
           } else {
+            expireAmbushFirstStrike(room, ch.id);
             const saveRoll = d(20), saveBonus = 1, saveTotal = saveRoll + saveBonus;
             broadcast(room, { type: 'dice', dice: { sides: 20, result: saveRoll, label: `${mon.name} resiste a ${spell.name}`, at: Date.now() } });
             let dmg = 0; for (let i = 0; i < (spell.count || 1); i++) dmg += d(spell.dice);
@@ -5195,7 +5793,9 @@ async function handle(client, raw) {
           if (mon.hp <= 0) { strikeLines.push(`O ${i + 1}º golpe nem precisa sair: ${mon.name} já caiu.`); break; }
           const plan = attackRollModifier(ch, mon, strike || ch.attack.name, text);
           const atk = weaponOverride || ch.attack;
-          const roll = d(20);
+          const advantage = i === 0 && consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised);
+          const attackRoll = rollAttackD20(room, { advantage, label: `${ch.name} — ${strike || atk.name} contra ${mon.name}` });
+          const roll = attackRoll.roll;
           let total = roll + atk.bonus + plan.mod;
           let inspNote = '';
           if (roll !== 1 && total < mon.ac && ch.inspirationDie) {
@@ -5206,7 +5806,6 @@ async function handle(client, raw) {
           }
           consumeAttackModifiers(plan);
           const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
-          broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${strike || atk.name} contra ${mon.name}`, at: Date.now() } });
           const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
           const prefix = monkPlan ? `${i + 1}º golpe (${strike}): ` : '';
           if (hit) {
@@ -5216,10 +5815,10 @@ async function handle(client, raw) {
             lastHitOut = out;
             // Sequência: linha compacta por golpe (o gore entra uma vez no
             // fim) para nenhum ataque sumir no teto da narração de combate.
-            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}${inspNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${monkPlan ? '' : ' ' + out.text}`);
+            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}${inspNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${attackRoll.note}${monkPlan ? '' : ' ' + out.text}`);
           } else {
             const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: strike || atk.name, actionText: text, againstEnemy: true });
-            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
+            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${attackRoll.note}${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
           }
         }
         const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
@@ -5232,9 +5831,22 @@ async function handle(client, raw) {
         monsterTurns(room);
         break;
       }
+      // Socorrer amigo caído/morto fora de combate não espera a vez:
+      // estabilizar, dar poção, curar ou reviver resolve na hora.
+      const outsideHelp = ch.hp > 0 && !ch.dead ? allyHelpFromText(room, ch, text) : null;
+      if (outsideHelp) {
+        const helped = performAllyHelp(room, ch, outsideHelp.target, outsideHelp.mode, text);
+        if (helped.error) return err(helped.error);
+        log(room, `✍️ ${ch.name}: ${text}`);
+        broadcastState(room);
+        await narrate(room, helped.text, 'scene', turnQuestion(room));
+        broadcastState(room);
+        break;
+      }
       if (currentCharId(room) !== me.charId) return err(`Aguarde: agora é o turno de ${room.characters[currentCharId(room)]?.name}. Cada jogador comanda só o próprio personagem.`);
       if (room.pendingTest) return err('Role o dado do teste pedido antes de outra ação.');
-      if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente: não consegue agir. Um aliado pode curar/estabilizar, o grupo pode descansar, ou o anfitrião restaura PV no painel.`);
+      if (ch.dead) return err(`${ch.name} morreu e não consegue agir. Um aliado com magia de reviver pode levantar, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`);
+      if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente: não consegue agir. Um aliado pode estabilizar/curar (botões na aba Combate ou escrevendo a ação), ou o anfitrião levanta em Configurações → Painel do anfitrião.`);
       log(room, `✍️ ${ch.name}: ${text}`);
       // IA PRIMEIRO, de verdade: com a Groq ativa, nenhum ramo roteirizado
       // roda antes nem engessa a decisão — o Mestre improvisa a partir da
@@ -5268,15 +5880,22 @@ async function handle(client, raw) {
       const presentEnemyAttack = !unknownSpell && !npcAttack && hasExplicitCombatIntent(room, text)
         && campaignOf(room).id === DEFAULT_CAMPAIGN_ID && stageNow >= 3
         && /(rak|chefe goblin|goblin|goblins)/.test(text.toLowerCase());
-      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack) ? null
+      const ambushAttack = !unknownSpell && !npcAttack && ambushIntent(text)
+        && hasExplicitCombatIntent(room, text);
+      const restingAction = restIntent(text);
+      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack || ambushAttack || restingAction) ? null
         : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
       let result;
-      if (inspirationNote && !unknownSpell
+      if (restingAction) {
+        // Descanso é mecânica do motor (PV/Dado de Vida/recursos), sem a IA
+        // transformar em Medicina, descoberta ou XP.
+        result = interpretAction(room, ch, text);
+      } else if (inspirationNote && !unknownSpell
           && !/(conjuro|lanço|lanco|ataco|ataque|zombaria|magia|golpe)/i.test(text)) {
         result = { kind: 'narrate', advance: true, text: inspirationNote.trim() };
       } else if (unknownSpell) {
         result = { kind: 'answer', text: `Espera, ${ch.name}: você não conhece ${unknownSpell} — ela não está na sua ficha${unknownSpell.startsWith('Explosão') && ch.cls === 'Bruxo' ? ' (a invocação Explosão Mística libera no nível 2, na aba Level Up)' : ''}. Magias da ficha: ${(ch.spells || []).join(', ') || 'nenhuma'}. Quer conjurar uma dessas, ou fazer outra coisa? O turno continua seu.` };
-      } else if (presentEnemyAttack) {
+      } else if (presentEnemyAttack || ambushAttack) {
         result = interpretAction(room, ch, text);
         if (result.kind === 'combat' && result.lead)
           result.lead = await aiRewriteEngineNarration(room, result.lead, ch, text);
@@ -5323,20 +5942,23 @@ async function handle(client, raw) {
           brevity: '2 a 3 frases curtas, no máximo 70 palavras', ending: answerEnding }), 'answer', answerEnding);
       } else if (result.kind === 'combat') {
         ensureStory(room).encounter = null;
-        const surprise = /(surpresa|surpreend|desprevenid|pelas costas|sem ele ver|sem ser visto|emboscada)/i.test(text)
-          || /surpresa/i.test(result.lead || '');
+        const playerAmbush = ambushIntent(text);
+        const enemyAmbush = !playerAmbush && (result.enemyAmbush || enemyAmbushNarration(result.lead))
+          && sceneAmbushProne(room) && !hasExplicitCombatIntent(room, text);
         const order = startCombat(room, result.combatKind || 'goblins',
-          surprise ? { surpriseBy: me.charId } : {});
-        if (surprise) result.lead = `${result.lead || `${ch.name} ataca de surpresa!`} Os inimigos estão surpresos: ${ch.name} age primeiro e eles perdem o primeiro turno.`.trim();
+          playerAmbush ? { playerAmbush: { charId: me.charId } }
+            : enemyAmbush ? { enemyAmbush: true } : {});
         const lead = result.lead || `${ch.name} parte para o ataque!`;
-        await narrate(room, `${lead} Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
+        const ambushText = ambushNarration(room);
+        const firstActing = order.find((o) => !o.surprised) || order[0];
+        await narrate(room, `${lead}${ambushText ? ` ${ambushText}` : ''} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
         broadcastState(room);
         monsterTurns(room);
       } else if (result.kind === 'narrate') {
         const ending = result.advance ? nextTurnQuestion(room) : turnQuestion(room, ch.id);
         // Cotidiano roteirizado (agradecer/despedir/sair/andar) vai direto:
         // re-narrar pela IA poderia trocar a despedida por texto genérico.
-        let narrationText = result.ai ? result.text : await groqNarrate(room, {
+        let narrationText = (result.ai || result.rest) ? result.text : await groqNarrate(room, {
           event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada e reação dos NPCs',
           fallback: result.text, actor: ch, action: text, engine: result.text,
           maxTokens: 220, maxChars: 700, ending });
@@ -5447,13 +6069,45 @@ async function handle(client, raw) {
       if (room.combat) return err('O combate já começou.');
       const storyNow = ensureStory(room);
       const kindByStage = { 2: 'wolves', 5: 'boss' };
+      const enemyAmbush = sceneAmbushProne(room);
       const order = startCombat(room, campaignOf(room).id === DEFAULT_CAMPAIGN_ID
         ? (kindByStage[storyNow.stage] || 'goblins')
-        : (storyNow.stage >= stagesOf(room).length - 2 ? 'campaign-boss' : 'campaign'));
+        : (storyNow.stage >= stagesOf(room).length - 2 ? 'campaign-boss' : 'campaign'),
+        enemyAmbush ? { enemyAmbush: true } : {});
       ensureStory(room).encounter = null;
-      await narrate(room, `Combate! Os inimigos avançam. Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
+      const ambushText = ambushNarration(room);
+      const firstActing = order.find((o) => !o.surprised) || order[0];
+      await narrate(room, `${ambushText || 'Combate! Os inimigos avançam.'} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
       broadcastState(room);
       monsterTurns(room);
+      break;
+    }
+    case 'help_ally': {
+      // Botões claros para levantar amigo: estabilizar, poção, cura, reviver.
+      const actor = room.characters[me.charId];
+      const target = room.characters[String(m.targetId || '')];
+      if (!actor || actor.hp <= 0 || actor.dead) return err('Você precisa estar de pé para socorrer um aliado.');
+      if (!target || !isPresent(room, target.id)) return err('Aliado não está nesta sessão.');
+      const mode = ['stabilize', 'potion', 'heal_spell', 'revive'].includes(m.mode) ? m.mode : 'stabilize';
+      if (room.combat) {
+        const entry = room.combat.order[room.combat.idx];
+        if (entry.kind !== 'player' || entry.charId !== me.charId)
+          return err(`Aguarde: agora é o turno de ${entry.label}. Socorrer em combate usa a sua ação no seu turno.`);
+        if (entry.surprised) return err(`${actor.name} foi pego pela emboscada e perde o primeiro turno.`);
+        const helped = performAllyHelp(room, actor, target, mode, String(m.text || ''));
+        if (helped.error) return err(helped.error);
+        expireAmbushFirstStrike(room, actor.id);
+        const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
+        advanceTurn(room);
+        await narrate(room, helped.text, 'combat', combatQuestion(room, nextEntry));
+        broadcastState(room); monsterTurns(room);
+      } else {
+        const helped = performAllyHelp(room, actor, target, mode, String(m.text || ''));
+        if (helped.error) return err(helped.error);
+        broadcastState(room);
+        await narrate(room, helped.text, 'scene', turnQuestion(room));
+        broadcastState(room);
+      }
       break;
     }
     case 'attack': case 'defend': case 'pass': case 'flee': case 'death_save': {
@@ -5463,8 +6117,10 @@ async function handle(client, raw) {
       const entry = room.combat.order[room.combat.idx];
       if (entry.kind !== 'player' || entry.charId !== me.charId) return err(`Aguarde: agora é o turno de ${entry.label}.`);
       const ch = room.characters[me.charId];
+      if (entry.surprised) return err(`${ch.name} foi pego pela emboscada: perde o primeiro turno e não pode reagir. O Mestre passa a vez automaticamente.`);
+      if (ch.dead) return err(`${ch.name} morreu. Um aliado com magia de reviver pode levantar, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`);
       if (ch.hp <= 0 && m.type !== 'death_save')
-        return err(`${ch.name} está a 0 PV, inconsciente. Role o teste de morte (d20: 10+ sucesso; 3 sucessos estabiliza, 3 falhas morre; 20 natural levanta com 1 PV).`);
+        return err(`${ch.name} está a 0 PV, inconsciente. Você tem até 3 chances, uma por turno: qualquer sucesso (10+) levanta com 1 PV; só morre com 3 falhas. Aliados podem estabilizar/curar nos botões da aba Combate.`);
       const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
       const combatEnding = combatQuestion(room, nextEntry);
       if (m.type === 'attack') {
@@ -5472,7 +6128,9 @@ async function handle(client, raw) {
         if (!mon) return err('Nenhum inimigo de pé.');
         const plan = attackRollModifier(ch, mon, ch.attack.name, '');
         const atk = ch.attack;
-        const roll = d(20);
+        const advantage = consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised);
+        const attackRoll = rollAttackD20(room, { advantage, label: `${ch.name} ataca ${mon.name}` });
+        const roll = attackRoll.roll;
         let total = roll + atk.bonus + plan.mod;
         let inspNote = '';
         if (roll !== 1 && total < mon.ac && ch.inspirationDie) {
@@ -5483,45 +6141,30 @@ async function handle(client, raw) {
         }
         consumeAttackModifiers(plan);
         const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
-        broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} ataca ${mon.name}`, at: Date.now() } });
         const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
         if (hit) {
           const dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus, before = mon.hp;
           mon.hp = Math.max(0, mon.hp - dmg);
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV). ${out.text}`), 'combat', combatEnding);
+          await narrate(room, await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${attackRoll.note} ${out.text}`), 'combat', combatEnding);
         } else {
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: ch.attack.name, againstEnemy: true });
           advanceTurn(room);
-          await narrate(room, await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`), 'combat', combatEnding);
+          await narrate(room, await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${attackRoll.note} ${out.text || 'O inimigo desvia no último instante.'}`), 'combat', combatEnding);
         }
       } else if (m.type === 'death_save') {
-        ch.deathSaves = ch.deathSaves || { s: 0, f: 0 };
-        const roll = d(20);
-        broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — teste de morte`, at: Date.now() } });
-        let text;
-        if (roll === 20) { ch.hp = 1; ch.deathSaves = { s: 0, f: 0 }; removeCondition(ch, 'Inconsciente');
-          text = `${ch.name} rolou 20 natural no teste de morte: abre os olhos com 1 PV e volta à luta!`; }
-        else if (roll === 1) { ch.deathSaves.f += 2;
-          text = `${ch.name} rolou 1 natural no teste de morte: duas falhas de uma vez (${ch.deathSaves.s} sucessos, ${ch.deathSaves.f} falhas). A respiração falha...`; }
-        else if (roll >= 10) { ch.deathSaves.s += 1;
-          text = `${ch.name} rolou ${roll} no teste de morte: sucesso (${ch.deathSaves.s} de 3 para estabilizar, ${ch.deathSaves.f} falhas).`; }
-        else { ch.deathSaves.f += 1;
-          text = `${ch.name} rolou ${roll} no teste de morte: falha (${ch.deathSaves.s} sucessos, ${ch.deathSaves.f} de 3 falhas).`; }
-        if (ch.deathSaves.s >= 3) { ch.stable = true; ch.deathSaves = { s: 0, f: 0 };
-          text += ` ${ch.name} ESTABILIZA: continua inconsciente a 0 PV, fora de perigo, até alguém curar. Os aliados seguem lutando.`; }
-        if (ch.deathSaves.f >= 3) { text += ` ${ch.name} não resistiu e cai de vez, fora de combate... mas o Mestre não encerra histórias assim: acorda depois do combate, com uma cicatriz e uma dívida com quem o salvou. Os aliados seguem lutando!`;
-          ch.hp = 0; ch.stable = true; ch.deathSaves = { s: 0, f: 0 }; ch._wakeAfterCombat = true; }
+        const text = resolveDeathSave(room, ch);
         advanceTurn(room);
         await narrate(room, await aiSay(text), 'combat', room.combat ? combatEnding : undefined);
       } else if (m.type === 'flee') {
+        expireAmbushFirstStrike(room, ch.id);
         const roll = d(20), bonus = attrMod(ch.attrs.DES), total = roll + bonus;
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} tenta fugir`, at: Date.now() } });
         if (roll === 20 || total >= 12) {
           const leftInCombat = room.combat.order.filter((o) => o.kind === 'player' && o.charId !== ch.id);
           if (!leftInCombat.length) {
-            room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
+            clearSurprised(room); room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
             await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`), 'scene');
           } else {
             room.combat.order = room.combat.order.filter((o) => !(o.kind === 'player' && o.charId === ch.id));
@@ -5533,8 +6176,8 @@ async function handle(client, raw) {
           advanceTurn(room);
           await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar! O inimigo corta a saída e o turno passa.`), 'combat', combatEnding);
         }
-      } else if (m.type === 'defend') { removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); advanceTurn(room); await narrate(room, await aiSay(`${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`), 'combat', combatEnding); }
-      else { removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, await aiSay(`${ch.name} se recompõe e passa o turno, observando o campo de batalha.`), 'combat', combatEnding); }
+      } else if (m.type === 'defend') { expireAmbushFirstStrike(room, ch.id); removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); advanceTurn(room); await narrate(room, await aiSay(`${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`), 'combat', combatEnding); }
+      else { expireAmbushFirstStrike(room, ch.id); removeCondition(ch, 'Caído'); advanceTurn(room); await narrate(room, await aiSay(`${ch.name} se recompõe e passa o turno, observando o campo de batalha.`), 'combat', combatEnding); }
       broadcastState(room);
       monsterTurns(room);
       break;
@@ -5577,7 +6220,6 @@ async function handle(client, raw) {
     case 'level_up': {
       const ch = room.characters[m.characterId || me.charId];
       if (!ch || ch.level >= 10) return err('Personagem inválido ou já está no nível 10.');
-      if (ch.hp <= 0) return err(`${ch.name} está a 0 PV. Estabilize, cure-se ou descanse antes de subir de nível.`);
       ensureCharacter(ch);
       const info = xpInfo(ch);
       const isOwner = ch.ownerId === client.playerId;
@@ -5593,7 +6235,8 @@ async function handle(client, raw) {
       const choice = alreadyChose ? null : (choices.find((x) => x.id === m.choiceId) || choices.find((x) => x.recommended) || choices[0] || null);
       const before = { level: ch.level, hp: ch.hp, maxHp: ch.maxHp, prof: profBonusFor(ch.level) };
       const gain = hpGainFor(ch);
-      ch.level = nextLevel; ch.maxHp += gain; ch.hp += gain;
+      const wasDown = ch.dead || ch.hp <= 0;
+      ch.level = nextLevel; ch.maxHp += gain;
       if (choice) {
         const fx = choice.effects || {};
         if (fx.attrs) for (const [k, v] of Object.entries(fx.attrs)) ch.attrs[k] = clamp(ch.attrs[k] + v, 3, 20);
@@ -5615,9 +6258,12 @@ async function handle(client, raw) {
       } else if (ch.cls === 'Bruxo' && ch.attack.name === 'Explosão Mística') {
         ch.attack = { ...ch.attack, bonus: prof + attrMod(ch.attrs.CAR), dmgBonus: attrMod(ch.attrs.CAR) };
       }
+      // Subir de nível cura automaticamente: PV cheio no novo máximo,
+      // recursos restaurados e caído/morto levanta junto.
+      restoreCharacterFull(ch);
       const newFeatures = featuresFor(ch, nextLevel).filter((f) => f.level === nextLevel);
       const after = xpInfo(ch);
-      const text = `${ch.name} subiu para o nível ${nextLevel}! PV ${before.hp}/${before.maxHp} → ${ch.hp}/${ch.maxHp} (+${gain}), proficiência +${before.prof} → +${prof}.`
+      const text = `${ch.name} subiu para o nível ${nextLevel}! PV ${before.hp}/${before.maxHp} → ${ch.hp}/${ch.maxHp} (PV cheio, cura automática ao subir; máximo +${gain}), proficiência +${before.prof} → +${prof}. Recursos restaurados.${wasDown ? ` ${ch.name} levanta de novo, de pé e inteiro!` : ''}`
         + (choice ? ` Escolha: ${choice.name}.` : '')
         + (newFeatures.length ? ` Habilidades novas: ${newFeatures.map((f) => `${f.name} — ${f.desc}`).join(' ')}` : '')
         + ` Recursos: ${resourcesFor(ch).map((r) => `${r.name} ${r.value}`).join(', ') || '—'}.`
@@ -5774,9 +6420,20 @@ async function handle(client, raw) {
       // Painel do anfitrião: resetar/organizar saves. Servidor valida sempre.
       // A biblioteca é GLOBAL: só o anfitrião jogando com um personagem
       // principal da mesa mexe nela (criar sala própria não vira admin).
-      if (!isHost) return err('Só o anfitrião reseta e organiza os saves das fichas.');
-      if (!isTableAdmin && !['snapshot_create', 'snapshot_export'].includes(String(m.action || '')))
-        return err('O painel global de fichas/saves é só do anfitrião da mesa principal (Daichi, Destruidor ou Vayl). Nesta sala você pode salvar/exportar a sua campanha.');
+      if (!isHost) return err('Só o anfitrião usa o painel de autonomia da sala.');
+      // Autonomia total do anfitrião NESTA sala: reviver, curar, PV/XP/nível
+      // de quem está presente, mover turno, encerrar combate etc. A
+      // biblioteca GLOBAL (fichas ausentes, backup de todos) continua só do
+      // anfitrião da mesa principal — criar sala própria não vira admin global.
+      const roomHostActions = ['revive_character', 'heal_character', 'set_hp', 'stabilize_character',
+        'move_turn', 'next_turn', 'end_combat', 'clear_pending_test', 'clear_conditions',
+        'reset_xp', 'set_xp', 'set_level', 'restore_resources', 'reset_character',
+        'reset_xp_all', 'reset_all_characters', 'snapshot_create', 'snapshot_export', 'list'];
+      if (!isTableAdmin && !roomHostActions.includes(String(m.action || '')))
+        return err('Isso mexe na biblioteca global de fichas e é só do anfitrião da mesa principal (Daichi, Destruidor ou Vayl). Na sua sala, use o painel de autonomia: reviver, curar, ajustar PV/XP/nível de quem está presente, mover turno e encerrar combate.');
+      if (!isTableAdmin && m.characterId && !isPresent(room, String(m.characterId))
+          && !['list', 'snapshot_create', 'snapshot_export'].includes(String(m.action || '')))
+        return err('Nesta sala o anfitrião só ajusta quem está presente na sessão. Fichas ausentes são da biblioteca global da mesa principal.');
       const action = String(m.action || '');
       const charId = String(m.characterId || '');
       const target = room.characters[charId] || characterLibrary[charId];
@@ -5793,7 +6450,8 @@ async function handle(client, raw) {
       if (action === 'reset_xp_all') {
         if (!m.confirm) return err('Confirme para zerar o XP de todos os personagens.');
         syncLibraryFromRoom(room);
-        for (const c of Object.values(characterLibrary)) putCharacterEverywhere(room, { ...clone(c), xp: 0 });
+        const xpTargets = isTableAdmin ? Object.values(characterLibrary) : presentCharacters(room);
+        for (const c of xpTargets) putCharacterEverywhere(room, { ...clone(c), xp: 0 });
         done('⭐ O anfitrião zerou o XP de todos os personagens.');
         break;
       }
@@ -5814,10 +6472,10 @@ async function handle(client, raw) {
         if (diff !== 0) {
           const delta = hpGainFor(c) * diff;
           c.maxHp = clamp(c.maxHp + delta, 1, 300);
-          c.hp = clamp(c.hp + Math.max(delta, 0), 0, c.maxHp);
-          if (diff > 0 && c.hp > 0 && c.hp < c.maxHp) c.hp = c.maxHp;
+          c.hp = clamp(c.hp, 0, c.maxHp);
         }
         c.level = level;
+        if (diff > 0) restoreCharacterFull(c); // subir cura: PV cheio + recursos
         if ((c.xp || 0) < XP_THRESHOLDS[level - 1]) c.xp = XP_THRESHOLDS[level - 1];
         c.extraFeatures = (c.extraFeatures || []).filter((f) => f.level <= level);
         // escolhas já feitas ficam registradas: baixar e re-subir não concede ASI de novo
@@ -5836,7 +6494,9 @@ async function handle(client, raw) {
       if (action === 'reset_all_characters') {
         if (!m.confirm || !m.confirmAgain) return err('Resetar todas as fichas exige confirmação dupla.');
         syncLibraryFromRoom(room);
-        for (const id of Object.keys(characterLibrary)) resetCharacterSheet(room, id, !!m.clearPhoto);
+        const resetIds = isTableAdmin ? Object.keys(characterLibrary)
+          : presentCharacters(room).map((c) => c.id);
+        for (const id of resetIds) resetCharacterSheet(room, id, !!m.clearPhoto);
         done('↺ O anfitrião resetou TODAS as fichas para o nível 1 (0 XP, PV cheio).');
         break;
       }
@@ -5881,9 +6541,92 @@ async function handle(client, raw) {
       }
       if (action === 'restore_resources') {
         if (needTarget()) break;
-        const c = putCharacterEverywhere(room, { ...clone(target),
-          hp: target.maxHp, conditions: [], nextTestBonus: 0 });
-        done(`💚 O anfitrião restaurou PV e recursos de ${c.name} (${c.hp}/${c.maxHp} PV, sem condições).`);
+        const c = putCharacterEverywhere(room, restoreCharacterFull(clone(target)));
+        done(`💚 O anfitrião restaurou PV e recursos de ${c.name} (${c.hp}/${c.maxHp} PV, sem condições${target.dead ? ', revivido' : ''}).`);
+        break;
+      }
+      if (action === 'revive_character') {
+        if (needTarget()) break;
+        const hp = m.full ? target.maxHp : clamp(Math.round(Number(m.hp) || 1), 1, target.maxHp);
+        const wasDead = !!target.dead;
+        const c = putCharacterEverywhere(room, reviveCharacter(clone(target), hp));
+        done(`✨ O anfitrião ${wasDead ? 'REVIVEU' : 'levantou'} ${c.name}: de pé com ${c.hp}/${c.maxHp} PV.`);
+        break;
+      }
+      if (action === 'heal_character' || action === 'set_hp') {
+        if (needTarget()) break;
+        const c0 = clone(target); ensureCharacter(c0);
+        if (action === 'heal_character') {
+          const amount = clamp(Math.round(Number(m.amount) || 0), 1, 300);
+          if (c0.dead) reviveCharacter(c0, 0 + Math.min(amount, c0.maxHp));
+          else healCharacter(c0, amount);
+        } else {
+          const hp = clamp(Math.round(Number(m.hp) || 0), 0, c0.maxHp);
+          if (hp > 0) reviveCharacter(c0, hp);
+          else { c0.hp = 0; c0.stable = false; c0.deathSaves = { s: 0, f: 0 }; }
+        }
+        const c = putCharacterEverywhere(room, c0);
+        done(`💚 O anfitrião ajustou ${c.name} para ${c.hp}/${c.maxHp} PV${c.hp > 0 ? ' (de pé)' : ' (caído, testes de morte)'}.`);
+        break;
+      }
+      if (action === 'stabilize_character') {
+        if (needTarget()) break;
+        const c0 = clone(target); ensureCharacter(c0);
+        if (c0.dead) return err(`${c0.name} morreu: use Reviver no painel do anfitrião.`);
+        if (c0.hp > 0) return err(`${c0.name} já está de pé com ${c0.hp} PV.`);
+        c0.stable = true; c0.deathSaves = { s: 0, f: 0 };
+        const c = putCharacterEverywhere(room, c0);
+        done(`🩹 O anfitrião estabilizou ${c.name}: vivo a 0 PV, fora de perigo até ser curado.`);
+        break;
+      }
+      if (action === 'clear_conditions') {
+        if (needTarget()) break;
+        const c0 = clone(target); ensureCharacter(c0);
+        c0.conditions = []; c0.nextTestBonus = 0;
+        if (c0.hp > 0) clearDownState(c0);
+        const c = putCharacterEverywhere(room, c0);
+        done(`🧹 O anfitrião limpou as condições de ${c.name}.`);
+        break;
+      }
+      if (action === 'move_turn') {
+        if (needTarget()) break;
+        if (!isPresent(room, charId)) return err(`${target.name} não está presente nesta sessão.`);
+        if (room.combat) {
+          const idx = room.combat.order.findIndex((o) => o.kind === 'player' && o.charId === charId);
+          if (idx < 0) return err(`${target.name} não está na ordem deste combate.`);
+          room.combat.idx = idx;
+          done(`🎯 O anfitrião passou o turno do combate para ${target.name}.`);
+          monsterTurns(room); // caído rola salvaguarda e a vez progride
+        } else {
+          normalizePresence(room);
+          const idx = room.turnOrder.indexOf(charId);
+          if (idx < 0) return err(`${target.name} não está na ordem de jogada.`);
+          room.turnIdx = idx;
+          done(`🎯 O anfitrião passou a vez para ${target.name}.`);
+        }
+        break;
+      }
+      if (action === 'next_turn') {
+        advanceTurn(room);
+        const who = room.combat ? room.combat.order[room.combat.idx]?.label
+          : room.characters[currentCharId(room)]?.name;
+        done(`⏭️ O anfitrião avançou o turno${who ? ` para ${who}` : ''}.`);
+        if (room.combat) monsterTurns(room);
+        break;
+      }
+      if (action === 'end_combat') {
+        if (!room.combat) return err('Não há combate agora para encerrar.');
+        if (!m.confirm) return err('Confirme para encerrar o combate agora.');
+        clearSurprised(room);
+        room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
+        done('🏳️ O anfitrião encerrou o combate. Quem estava caído continua caído até ser estabilizado/curado; quem morreu pode ser revivido no painel.');
+        break;
+      }
+      if (action === 'clear_pending_test') {
+        if (!room.pendingTest) return err('Nenhum teste pendente para cancelar.');
+        const who = room.characters[room.pendingTest.charId]?.name || 'jogador';
+        room.pendingTest = null;
+        done(`🧹 O anfitrião cancelou o teste pendente de ${who}.`);
         break;
       }
       if (action === 'snapshot_create') {
@@ -6069,7 +6812,7 @@ function normalizeNewCharacterInput(n) {
     id: 'c' + uid(4),
     name: n.name, cls: n.cls, species: n.species, subclass: n.subclass,
     level: n.level, hp: n.hp, maxHp: n.maxHp ?? n.hp, ac: n.ac, init: n.init,
-    speed: n.speed, xp: n.xp, attrs: n.attrs,
+    speed: n.speed, xp: n.xp, gold: n.gold, attrs: n.attrs,
     attack: n.attack && typeof n.attack === 'object' ? n.attack
       : { name: n.attackName, bonus: n.attackBonus, dice: n.attackDice, dmgBonus: n.dmgBonus },
     photo: n.photo, objective: n.objective, background: n.background,
