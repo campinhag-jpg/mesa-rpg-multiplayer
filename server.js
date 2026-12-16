@@ -35,7 +35,7 @@ const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1'
 // Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o próximo
 // provedor (ou o roteirizado) assume na hora. (Testes encurtam via ambiente.)
 const GROQ_TIMEOUT_MS = Math.max(200, Number(process.env.GROQ_TIMEOUT_MS || 8000));
-const GEMINI_TIMEOUT_MS = Math.max(200, Number(process.env.GEMINI_TIMEOUT_MS || GROQ_TIMEOUT_MS));
+const GEMINI_TIMEOUT_MS = Math.max(200, Number(process.env.GEMINI_TIMEOUT_MS || Math.max(GROQ_TIMEOUT_MS, 15000)));
 const AI_PROVIDERS = [
   { id: 'gemini', label: 'Gemini', key: GEMINI_KEY, model: GEMINI_MODEL, base: GEMINI_BASE,
     timeoutMs: GEMINI_TIMEOUT_MS, reasoning: false, cooldownUntil: 0, lastError: null },
@@ -86,6 +86,11 @@ function groqUnavailableReason() { return aiUnavailableReason(); }
 const uid = (n = 8) => crypto.randomBytes(n).toString('hex');
 const roomCode = () => Array.from({ length: 6 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[crypto.randomInt(31)]).join('');
 const d = (sides) => (sides === 20 && process.env.FORCE_D20) ? clamp(Number(process.env.FORCE_D20)||10,1,20) : 1 + crypto.randomInt(sides);
+// Rolagem de ordem de turno: d20 puro (sem bônus). FORCE_ORDER_ROLLS é só
+// para testes automatizados determinísticos (fila "18,10,5"); em produção
+// é aleatório de verdade e ignora FORCE_D20 para não empatar todo mundo.
+const forcedOrderRolls = String(process.env.FORCE_ORDER_ROLLS || '').split(',').map((x) => Number(x)).filter((x) => x >= 1 && x <= 20);
+const orderD20 = () => forcedOrderRolls.length ? forcedOrderRolls.shift() : 1 + crypto.randomInt(20);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ---------- Personagens iniciais (fichas reais do grupo) ----------
@@ -384,11 +389,12 @@ const DND_2024_KNOWLEDGE = [
   'Descanso curto (1 hora): gastar Dados de Vida para curar; recupera recursos de descanso curto (Pontos de Foco do monge, espaços de pacto do bruxo, Forma Selvagem). Descanso longo (8 horas): PV cheio, metade dos Dados de Vida, espaços e recursos diários de volta.',
   'A 0 PV: inconsciente e testes de morte (d20, 10+ sucesso; 3 sucessos estabiliza, 3 falhas morre; 20 natural levanta com 1 PV; dano sofrido conta falha). Qualquer cura levanta.',
   'XP acumulado por nível: 2=300, 3=900, 4=2.700, 5=6.500, 6=14.000, 7=23.000, 8=34.000, 9=48.000, 10=64.000. Recompensa deve combinar com o risco: moedas, itens úteis e favores; tesouro mágico é raro e marcante nos níveis baixos.',
-  'Encontros balanceados: para grupo de nível 1-2, poucos goblins por vez; chefe com lacaios só se o grupo estiver descansado. Ajuste pela mesa: se estiver fácil demais, reforços chegam; se estiver mortal, inimigos fogem, negociam ou capturam em vez de matar.',
-  'Monstros (resumo de jogo): Goblin — CA 15, 7 PV, cimitarra +4 (d6+2), arco curto +4 (d6+2), pode Desengajar/Esconder como ação bônus. Lobo — CA 13, 11 PV, mordida +4 (d6+2) e pode derrubar (teste de Força CD 11). Chefe goblin — CA 15, cerca de 30 PV, ataques +5, lidera e foge se ficar sozinho.',
+  'Encontros balanceados: para grupo de nível 1-2, um inimigo comum por jogador e chefe com no máximo 1 lacaio (solo, nenhum); o motor já escala os números. Ajuste pela mesa: se estiver fácil demais, reforços chegam; se estiver mortal, inimigos fogem, negociam ou capturam em vez de matar.',
+  'Monstros (resumo de jogo): Goblin — 7 PV, cimitarra/arco curto d6; Lobo — 11 PV, mordida d6 e pode derrubar (Força CD 11); Chefe goblin — lidera e foge se ficar sozinho. O motor escala CA/ataque/dano/PV pelo nível e tamanho do grupo (nível 1 mais justo, sem morte em um golpe) — nunca invente números de monstro.',
   'Classes do grupo: Monge — Artes Marciais, Defesa sem Armadura (CA 10+DES+SAB), Pontos de Foco no nível 2, subclasse no 3 (Daichi: Guerreiro dos Elementos, golpes com alcance e dano elemental narrado como terra). Druida — magias com Sabedoria, Forma Selvagem no nível 2, círculo no 3. Bruxo — Magia de Pacto (poucos espaços, descanso curto), invocações (Explosão Mística + Agonizante é o ataque principal), patrono no nível 3 (Vayl: Myrkul).',
   'Magias: CD = 8 + proficiência + modificador do atributo de conjuração; ataque de magia = proficiência + modificador. Concentração: ao sofrer dano, teste de Constituição CD 10 ou metade do dano, o maior. Truques não gastam espaço.',
 ].join('\n');
+const DND_2024_KNOWLEDGE_SHORT = 'CDs de teste: 10 fácil, 15 médio, 20 difícil. Turno: movimento + ação + ação bônus (se houver) + 1 reação. Crítico 20 dobra dados de dano; 1 natural erra e pune (regra da casa escalonada: baixo pune, raspando custa, alto impressiona com +2 no próximo teste, 20 é lendário; gore proporcional só em combate contra inimigos). Caído: levantar custa metade do movimento. A 0 PV: testes de morte (10+ sucesso; 3 sucessos estabiliza, 3 falhas morre; 20 levanta com 1 PV). Descanso curto 1h (Dados de Vida, recursos curtos), longo 8h (PV cheio). XP: nível 2=300, 3=900, 4=2.700, 5=6.500, 6=14.000, 7=23.000, 8=34.000, 9=48.000, 10=64.000. Magia: CD 8+proficiência+atributo; truque não gasta espaço; magia fora da ficha não conjura. Encontro justo nível 1-2: 1 inimigo comum por jogador, chefe com no máximo 1 lacaio — o motor escala os números, nunca invente PV/CA/dano de monstro.';
 const BACKGROUNDS = {
   daichi: 'Daichi no Ikari, monge criado por lobos após perder a aldeia e treinado pelo mestre Thuli num templo nas encostas de Mondor; desceu para Mirendel protegendo viajantes e parou em Pedra Alta; busca equilíbrio e só ataca para se defender ou proteger alguém.',
   destruidor: 'O Destruidor de Éons, dragonborn verde de 237 anos e druida do Druida Ancião; veio de Barim porque a mata de Pedra Alta, em Mirendel, está em desequilíbrio e os animais fugiram dos goblins.',
@@ -762,7 +768,7 @@ function switchCampaign(room, campaignId) {
   const campaign = campaignById(campaignId);
   clearNarrationQueue(room);
   room.story = newStory(campaign.id);
-  Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0,
+  Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0, orderRoll: null,
     pendingTest: null, combat: null, narration: null, lastDmAnswer: null });
   for (const c of Object.values(room.characters)) { c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; }
   for (const pl of Object.values(room.players)) pl.ready = false;
@@ -1393,7 +1399,21 @@ function normalizePresence(room) {
   const ordered = [...(room.turnOrder || []).filter((id) => presentIds.includes(id)),
     ...presentIds.filter((id) => !(room.turnOrder || []).includes(id))];
   room.turnOrder = ordered;
-  room.turnIdx = ordered.length ? Math.max(0, ordered.indexOf(currentId)) : 0;
+  if (!ordered.length) room.turnIdx = 0;
+  else if (ordered.includes(currentId)) room.turnIdx = ordered.indexOf(currentId);
+  else {
+    // Quem estava na vez saiu (inclusive com teste pendente): a vez passa
+    // para o próximo presente na ordem, nunca volta ao primeiro repetindo.
+    const old = room._lastTurnOrder || [];
+    const at = old.indexOf(currentId);
+    let next = ordered[0];
+    for (let i = 1; i <= old.length; i++) {
+      const cand = old[(at + i) % old.length];
+      if (ordered.includes(cand)) { next = cand; break; }
+    }
+    room.turnIdx = ordered.indexOf(next);
+  }
+  room._lastTurnOrder = [...ordered];
   if (room.pendingTest && !presentIds.includes(room.pendingTest.charId)) room.pendingTest = null;
   if (room.combat) {
     const currentEntry = room.combat.order[room.combat.idx];
@@ -2062,6 +2082,40 @@ function narrationEchoesCorrection(narration, correction) {
 // Interpreta a ação livre com liberdade total. Retorna
 // {kind:'answer'|'narrate'|'test'|'combat', ...}. Nada é recusado: ação
 // criativa vira teste apropriado, combate ou consequência narrada.
+const NAMED_SPELLS = [
+  [/(eldritch blast|explosão mística|explosao mistica)/, 'Explosão Mística (Eldritch Blast)', ['explosao mistica', 'eldritch']],
+  [/\b(conjuro|conjurar|lanço|lanco|uso|usar)\b[^.!?]{0,20}\bluz\b|\blight\b/, 'Luz', ['luz', 'light']],
+  [/(fire bolt|raio de fogo)/, 'Raio de Fogo', ['raio de fogo', 'fire bolt']],
+  [/(mãos mágicas|maos magicas|mage hand)/, 'Mãos Mágicas', ['maos magicas', 'mage hand']],
+  [/(guidance|\borientação\b|\borientacao\b)/, 'Orientação', ['orientacao', 'guidance']],
+  [/(thaumaturgy|taumaturgia)/, 'Taumaturgia', ['taumaturgia', 'thaumaturgy']],
+  [/(mold earth|moldar terra|mover terra)/, 'Moldar Terra', ['moldar terra', 'mold earth']],
+  [/(\bentangle\b|enredar|emaranhar)/, 'Enredar', ['enredar', 'entangle']],
+  [/(faerie fire|fogo das fadas)/, 'Fogo das Fadas', ['fogo das fadas', 'faerie fire']],
+  [/(fog cloud|névoa obscurecente|nevoa obscurecente)/, 'Névoa Obscurecente', ['nevoa obscurecente', 'fog cloud']],
+  [/(thunderwave|onda trovejante)/, 'Onda Trovejante', ['onda trovejante', 'thunderwave']],
+  [/(charm person|encantar pessoa)/, 'Encantar Pessoa', ['encantar pessoa', 'charm person']],
+  [/(vicious mockery|zombaria cruel)/, 'Zombaria Cruel', ['zombaria cruel', 'vicious mockery']],
+  [/(dancing lights|luzes dançantes|luzes dancantes)/, 'Luzes Dançantes', ['luzes dancantes', 'dancing lights']],
+  [/(minor illusion|ilusão menor|ilusao menor)/, 'Ilusão Menor', ['ilusao menor', 'minor illusion']],
+  [/(spare the dying|poupar os moribundos)/, 'Poupar os Moribundos', ['poupar os moribundos', 'spare the dying']],
+  [/(detect magic|detectar magia)/, 'Detectar Magia', ['detectar magia', 'detect magic']],
+  [/(find familiar|encontrar familiar|invocar familiar|invoco meu familiar|invoco o familiar)/, 'Encontrar Familiar', ['encontrar familiar', 'find familiar']],
+  [/(elementalism|elementalismo)/, 'Elementalismo', ['elementalismo', 'elementalism']],
+  [/(color spray|leque cromático|leque cromatico)/, 'Leque Cromático', ['leque cromatico', 'color spray']],
+  [/(dissonant whispers|sussurros dissonantes)/, 'Sussurros Dissonantes', ['sussurros dissonantes', 'dissonant whispers']],
+];
+// Magia nomeada que NÃO está na ficha: o motor barra antes da IA decidir
+// (era assim que Fogo das Fadas virava Teste de Arcanismo com XP indevido).
+function unknownNamedSpell(char, rawText) {
+  const t = String(rawText || '').toLowerCase();
+  const hit = NAMED_SPELLS.find(([re]) => re.test(t));
+  if (!hit) return null;
+  ensureCharacter(char);
+  const sheetNorm = normalizeText([...(char.spells || []), char.attack?.name || ''].join(' | '));
+  const known = hit[2].some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(sheetNorm));
+  return known ? null : hit[1];
+}
 function interpretActionInner(room, char, rawText) {
   const story = ensureStory(room), s = stageOf(room);
   const t = rawText.toLowerCase().trim();
@@ -2203,6 +2257,17 @@ function interpretActionInner(room, char, rawText) {
       lead: `${char.name} decide resolver na força. Vocês seguem os rosnados entre as árvores e os lobos famintos surgem da mata, cercando o grupo!` };
   }
   if (wantsFight && /(rak|chefe)/.test(t) && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
+    if (story.stage >= 4) {
+      // Já dentro da dungeon, Rak está ao alcance: o ataque (surpresa ou
+      // não) resolve AQUI, na cena atual — nada de avançar cena por cena
+      // até o trono enquanto o jogador já está atacando.
+      story.encounter = null;
+      const surprise = /(surpresa|surpreend|desprevenid|pelas costas|sem ele ver|sem ser visto)/.test(t);
+      return { kind: 'combat', combatKind: 'boss',
+        lead: surprise
+          ? `${char.name} ataca Rak de surpresa, aqui mesmo em ${s.place}, antes que o chefe goblin entenda o que houve! Rak cambaleia, saca a cimitarra aos berros e os lacaios correm para ajudar.`
+          : `${char.name} parte para cima de Rak aqui mesmo, em ${s.place}! O chefe goblin levanta a cimitarra e os lacaios correm para ajudar.` };
+    }
     if (story.stage < 5) {
       // Sem teleporte: Rak está no trono, dentro da dungeon. Querer lutar
       // com ele avança UMA cena por vez em direção ao esconderijo.
@@ -2492,28 +2557,7 @@ function interpretActionInner(room, char, rawText) {
   // Magia NOMEADA fora da ficha não conjura do nada ("Conjuro Luz" sendo
   // monge sem Luz; "Eldritch Blast" no nível 1, antes da invocação do
   // nível 2): o Mestre avisa e lista o que a ficha realmente conhece.
-  const namedSpells = [
-    [/(eldritch blast|explosão mística|explosao mistica)/, 'Explosão Mística (Eldritch Blast)', ['explosao mistica', 'eldritch']],
-    [/\b(conjuro|conjurar|lanço|lanco|uso|usar)\b[^.!?]{0,20}\bluz\b|\blight\b/, 'Luz', ['luz', 'light']],
-    [/(fire bolt|raio de fogo)/, 'Raio de Fogo', ['raio de fogo', 'fire bolt']],
-    [/(mãos mágicas|maos magicas|mage hand)/, 'Mãos Mágicas', ['maos magicas', 'mage hand']],
-    [/(guidance|\borientação\b|\borientacao\b)/, 'Orientação', ['orientacao', 'guidance']],
-    [/(thaumaturgy|taumaturgia)/, 'Taumaturgia', ['taumaturgia', 'thaumaturgy']],
-    [/(mold earth|moldar terra|mover terra)/, 'Moldar Terra', ['moldar terra', 'mold earth']],
-    [/(\bentangle\b|enredar|emaranhar)/, 'Enredar', ['enredar', 'entangle']],
-    [/(faerie fire|fogo das fadas)/, 'Fogo das Fadas', ['fogo das fadas', 'faerie fire']],
-    [/(fog cloud|névoa obscurecente|nevoa obscurecente)/, 'Névoa Obscurecente', ['nevoa obscurecente', 'fog cloud']],
-    [/(thunderwave|onda trovejante)/, 'Onda Trovejante', ['onda trovejante', 'thunderwave']],
-    [/(charm person|encantar pessoa)/, 'Encantar Pessoa', ['encantar pessoa', 'charm person']],
-    [/(vicious mockery|zombaria cruel)/, 'Zombaria Cruel', ['zombaria cruel', 'vicious mockery']],
-    [/(dancing lights|luzes dançantes|luzes dancantes)/, 'Luzes Dançantes', ['luzes dancantes', 'dancing lights']],
-    [/(minor illusion|ilusão menor|ilusao menor)/, 'Ilusão Menor', ['ilusao menor', 'minor illusion']],
-    [/(spare the dying|poupar os moribundos)/, 'Poupar os Moribundos', ['poupar os moribundos', 'spare the dying']],
-    [/(detect magic|detectar magia)/, 'Detectar Magia', ['detectar magia', 'detect magic']],
-    [/(find familiar|encontrar familiar|invocar familiar|invoco meu familiar|invoco o familiar)/, 'Encontrar Familiar', ['encontrar familiar', 'find familiar']],
-    [/(elementalism|elementalismo)/, 'Elementalismo', ['elementalismo', 'elementalism']],
-  ];
-  const namedSpell = namedSpells.find(([re]) => re.test(t));
+  const namedSpell = NAMED_SPELLS.find(([re]) => re.test(t));
   if (namedSpell) {
     ensureCharacter(char);
     const sheetNorm = normalizeText([...(char.spells || []), char.attack?.name || ''].join(' | '));
@@ -2524,10 +2568,27 @@ function interpretActionInner(room, char, rawText) {
   // Magia nomeada/conjuração explícita: Arcanismo com o atributo da classe,
   // alvo certo — falar com os mortos não vira conversa com a taverneira.
   if (/(conjuro|conjurar|invoco|invocar|lanço a magia|lanco a magia|uso (minha )?magia|falar com os mortos|familiar|mãos mágicas|maos magicas|mold earth|mover terra|entangle|emaranhar|detect magic|detectar magia|thaumaturgy|taumaturgia|guidance|resistance|fire bolt|raio de fogo|dancing lights|luzes dançantes|minor illusion|ilusão menor|spare the dying|poupar os moribundos|vicious mockery|zombaria cruel|charm person|encantar pessoa|color spray|jato de cores|dissonant whispers|sussurros dissonantes|faerie fire|fogo das fadas|fog cloud|névoa|thunderwave|onda trovejante|elementalism|elementalismo|find familiar|invocar familiar)/.test(t)) {
-    const castAttr = ['Bardo', 'Bruxo'].includes(char.cls) ? 'CAR' : ['Druida', 'Monge'].includes(char.cls) ? 'SAB' : 'INT';
-    const bonus = attrMod(char.attrs[castAttr]) + profBonusFor(char.level);
-    return { kind: 'test', test: makeTest('magic-cast', 'Arcanismo', 13,
-      `${char.name} reúne o poder do pacto/classe e conjura em ${s.place}: ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}. O ar ganha cheiro de chuva e ozônio, e todo mundo prende a respiração.`, char, { bonus }) };
+    // Conjuração não é teste de Arcanismo do conjurador: quem rola é o alvo
+    // (salvaguarda) ou o ataque de magia. Fora de combate, o motor só cobra
+    // o espaço (truque não gasta) e narra o efeito; bônus, quando houver
+    // teste, vem sempre da ficha via makeTest/skillBonus.
+    if (/(detectar magia|detect magic|sentir (o|a|os|as)? ?(magia|culto|presença mágica))/.test(t))
+      return { kind: 'test', test: makeTest('magic-sense', 'Arcanismo', 13,
+        `${char.name} abre os sentidos para a trama mágica em ${s.place}, procurando o rastro do culto sem sair do lugar.`, char) };
+    const cantrip = /(mãos mágicas|maos magicas|mage hand|guidance|orientação|orientacao|thaumaturgy|taumaturgia|mold earth|moldar terra|fire bolt|raio de fogo|dancing lights|luzes dançantes|minor illusion|ilusão menor|spare the dying|poupar os moribundos|vicious mockery|zombaria cruel|elementalism|elementalismo|resistance|resistência)/.test(t);
+    let slotNote = 'Truque: nenhum espaço de magia gasto.';
+    if (!cantrip) {
+      ensureCharacter(char);
+      const maxSlots = char.cls === 'Bruxo' ? (char.level >= 2 ? 2 : 1)
+        : (DRUID_SLOTS[clamp(char.level, 1, 10)] || [2]).reduce((a, b) => a + b, 0);
+      char.slotsUsed = char.slotsUsed || 0;
+      if (char.slotsUsed >= maxSlots)
+        return { kind: 'answer', text: `Espera, ${char.name}: você está sem espaços de magia (usou ${char.slotsUsed} de ${maxSlots}). Um descanso ${char.cls === 'Bruxo' ? 'curto' : 'longo'} recupera. Quer descansar, usar um truque, ou fazer outra coisa?` };
+      char.slotsUsed += 1;
+      slotNote = `Espaço de magia consumido (${char.slotsUsed} de ${maxSlots} usados).`;
+    }
+    return { kind: 'narrate', advance: true,
+      text: `${char.name} conjura em ${s.place}: ${rawText.charAt(0).toLowerCase() + rawText.slice(1)}. O ar ganha cheiro de chuva e ozônio, e o efeito se manifesta diante de todos. ${slotNote}` };
   }
   // Cachorro/companheiro: adotar e alimentar são Lidar com Animais com memória.
   if (/(adoto|adotar).{0,30}(cachorro|gato|animal)|dou o nome de/.test(t) && /(cachorro|gato|animal)/.test(t))
@@ -3225,6 +3286,44 @@ function verifySheetPassword(charId, pin, origin) {
     : 'Senha da ficha incorreta. Confira os 8 dígitos e tente de novo.' };
 }
 
+// Login pela conta (nome de jogador + senha), sem lista pública de fichas:
+// acha a ficha do dono. Contas importadas já têm nome; as fichas antigas do
+// grupo (sem nome vinculado) são reconhecidas pela senha e ganham o nome de
+// quem entrou — daí em diante, nome + senha recuperam a mesma ficha.
+function resolveAccountLogin(playerName, pin, origin) {
+  const given = String(pin || '');
+  if (!/^\d{8}$/.test(given)) return { ok: false, error: 'Digite a senha de 8 dígitos da sua conta.' };
+  const byName = accountByPlayerName(playerName);
+  if (byName) {
+    const check = verifySheetPassword(byName[0], given, origin);
+    return check.ok ? { ok: true, charId: byName[0] } : check;
+  }
+  const key = `${origin || 'local'}:login:${normalizePlayerName(playerName)}`;
+  const now = Date.now(); const att = passwordAttempts.get(key);
+  if (att && att.until > now)
+    return { ok: false, error: `Muitas tentativas de senha. Aguarde ${Math.ceil((att.until - now) / 60000)} minuto(s) e tente de novo.` };
+  const matches = Object.keys(characterLibrary).filter((id) => {
+    const record = passwordRecordFor(id);
+    return record && !record.playerName
+      && crypto.timingSafeEqual(Buffer.from(sheetHash(record.saltId || id, given)), Buffer.from(record.passwordHash));
+  });
+  if (matches.length === 1) {
+    passwordAttempts.delete(key);
+    const charId = matches[0];
+    const record = passwordRecordFor(charId);
+    sheetAccounts[charId] = { playerName, passwordHash: record.passwordHash, saltId: record.saltId || charId,
+      createdAt: sheetAccounts[charId]?.createdAt || now, updatedAt: now };
+    writeAccounts();
+    return { ok: true, charId };
+  }
+  const fails = (att && now - att.first < 600000 ? att.fails : 0) + 1;
+  passwordAttempts.set(key, { fails, first: att && now - att.first < 600000 ? att.first : now,
+    until: fails >= 5 ? now + 600000 : 0 });
+  return { ok: false, error: fails >= 5
+    ? 'Nome ou senha não conferem. Muitas tentativas: aguarde 10 minutos.'
+    : 'Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e os 8 dígitos; se é novo, use “Importar ficha nova”.' };
+}
+
 function libraryCopy(c, room) {
   const copy = clone(c);
   copy.ownerName = (c.ownerId && room?.players[c.ownerId]?.name) || c.ownerName || null;
@@ -3385,7 +3484,7 @@ function campaignSaveData(room, name, auto = false) {
     turnOrder: [...(room.turnOrder || [])], turnIdx: room.turnIdx || 0,
     turnCharId: room.turnOrder?.[room.turnIdx] || null,
     turnCharName: room.characters[room.turnOrder?.[room.turnIdx]]?.name || null,
-    combat: clone(room.combat || null), pendingTest: clone(room.pendingTest || null),
+    combat: clone(room.combat || null), pendingTest: clone(room.pendingTest || null), orderRoll: clone(room.orderRoll || null),
     narrationText: room.narration?.text || '' };
 }
 function upsertSnapshot(snap) {
@@ -3527,7 +3626,7 @@ function newRoom() {
     ensureCharacter(characters[c.id]);
   }
   const room = { code, hostId: null, adultMode: false, phase: 'lobby', openingStarted: false, sceneIdx: 0, players: {}, characters,
-    turnOrder: [], turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), clients: new Set() };
+    turnOrder: [], turnIdx: 0, orderRoll: null, pendingTest: null, combat: null, narration: null, log: [], story: newStory(), clients: new Set() };
   normalizePhotos(room);
   rooms[code] = room; save();
   return room;
@@ -3546,30 +3645,39 @@ function publicCharacterSummary(room, c) {
     ownerName: (c.ownerId && room.players[c.ownerId]?.name) || c.ownerName || null,
     present, absent: !present,
     conditions: [...(c.conditions || [])], nextTestBonus: c.nextTestBonus || 0,
+    inspirationDie: c.inspirationDie || 0, inspirationUsed: c.inspirationUsed || 0,
     xp: c.xp || 0, canLevelUp: xpInfo(c).canLevelUp,
   };
 }
 function publicState(room, viewerPlayerId = null) {
   const { clients, ...rest } = room;
   const viewerIsHost = !!viewerPlayerId && room.hostId === viewerPlayerId;
-  rest.characters = Object.fromEntries(Object.entries(room.characters).map(([id, c]) => {
-    const present = isPresent(room, id);
-    // Anfitrião vê todas as fichas completas; jogador comum só a própria.
-    // Sem espectador identificado, o padrão seguro é só o resumo público.
-    if (!viewerIsHost && c.ownerId !== viewerPlayerId)
-      return [id, publicCharacterSummary(room, c)];
-    return [id, { ...derivedCharacter(c), present, absent: !present,
-      ownerName: (c.ownerId && room.players[c.ownerId]?.name) || c.ownerName || null }];
-  }));
+  // Personagem ausente some de TODAS as telas dos jogadores (jogo,
+  // Personagens, Level Up, sala de espera): o servidor nem envia a ficha de
+  // quem não entrou. Só o anfitrião mantém acesso a todas no painel dele.
+  rest.characters = Object.fromEntries(Object.entries(room.characters)
+    .filter(([id]) => viewerIsHost || isPresent(room, id))
+    .map(([id, c]) => {
+      const present = isPresent(room, id);
+      // Anfitrião vê todas as fichas completas; jogador comum só a própria
+      // completa e o resumo público de quem está presente com ele.
+      if (!viewerIsHost && c.ownerId !== viewerPlayerId)
+        return [id, publicCharacterSummary(room, c)];
+      return [id, { ...derivedCharacter(c), present, absent: !present,
+        ownerName: (c.ownerId && room.players[c.ownerId]?.name) || c.ownerName || null }];
+    }));
   rest.characterLibrary = viewerIsHost
     ? { count: Object.keys(characterLibrary).length,
         absent: absentCharacters(room).map((c) => c.id),
         note: 'Todas as fichas ficam salvas na biblioteca da mesa (nível, XP, PV, foto e edições), mesmo de quem não está nesta sessão. Na hospedagem gratuita, um reinício/redeploy pode apagar os dados do servidor — o anfitrião pode exportar o backup em JSON na aba Personagens.' }
-    : { count: Object.keys(characterLibrary).length, absent: [],
-        note: 'Sua ficha fica salva na biblioteca da mesa e você retoma de onde parou ao voltar.' };
+    : { count: presentCharacters(room).length, absent: [],
+        note: 'Sua ficha fica salva na mesa e você retoma de onde parou ao voltar.' };
   rest.narrationQueue = narrationQueueInfo(room);
   const players = {};
-  for (const [id, p] of Object.entries(room.players)) { const { token, ...pub } = p; players[id] = pub; }
+  for (const [id, p] of Object.entries(room.players)) {
+    if (!viewerIsHost && !p.connected && id !== viewerPlayerId) continue; // ausente não aparece para os jogadores
+    const { token, ...pub } = p; players[id] = pub;
+  }
   ensureStory(room); rest.story = { ...room.story, tableStyleSummary: tableStyleSummary(room) };
   return { ...rest, players, scene: sceneOf(room), voice: {
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
@@ -3808,21 +3916,21 @@ const trunc = (t, n) => { const v = String(t || '').replace(/\s+/g, ' ').trim();
 // do Mestre viram turnos user/assistant para a IA, como num chat — não um
 // blocão de log enterrado no meio do contexto. É isso que faz o Mestre
 // lembrar promessas, nomes, emoções e planos ditos antes.
-function chatHistoryMessages(room, { excludeText = '', limit = 16 } = {}) {
+function chatHistoryMessages(room, { excludeText = '', limit = 10 } = {}) {
   const turns = [];
   for (const entry of room.log || []) {
     const t = String(entry.text || '');
     let m;
     if ((m = t.match(/^✍️ ([^:]+): (.+)$/s)) && !m[2].startsWith('['))
-      turns.push({ role: 'user', content: `${m[1]}: ${trunc(m[2], 420)}` });
+      turns.push({ role: 'user', content: `${m[1]}: ${trunc(m[2], 280)}` });
     else if ((m = t.match(/^❓ .+ pergunta ao Mestre: (.+)$/s)) && !m[1].startsWith('['))
-      turns.push({ role: 'user', content: `[pergunta ao Mestre] ${trunc(m[1], 420)}` });
+      turns.push({ role: 'user', content: `[pergunta ao Mestre] ${trunc(m[1], 280)}` });
     else if ((m = t.match(/^✋ .+ corrigiu o Mestre: (.+)$/s)))
-      turns.push({ role: 'user', content: `[correção ao Mestre — é a verdade] ${trunc(m[1], 420)}` });
+      turns.push({ role: 'user', content: `[correção ao Mestre — é a verdade] ${trunc(m[1], 280)}` });
     else if ((m = t.match(/^🎙️ Mestre: (.+)$/s)))
-      turns.push({ role: 'assistant', content: trunc(m[1], 420) });
+      turns.push({ role: 'assistant', content: trunc(m[1], 280) });
     else if ((m = t.match(/^🎓 Mestre responde: (.+)$/s)))
-      turns.push({ role: 'assistant', content: trunc(m[1], 420) });
+      turns.push({ role: 'assistant', content: trunc(m[1], 280) });
   }
   // A fala atual já entrou no log antes da chamada: não duplicar o turno.
   const ex = String(excludeText || '').trim();
@@ -3833,21 +3941,25 @@ function chatHistoryMessages(room, { excludeText = '', limit = 16 } = {}) {
 // Fallback nunca em silêncio: se o roteirizado assumir uma resposta, a mesa
 // vê o aviso no registro (uma vez por motivo, sem spam) e o cartão do
 // anfitrião mostra a fonte/motivo.
+let lastAiSuccessAt = 0;
 function noteScriptedFallback(room) {
   if (aiStatus.source !== 'scripted') return;
-  const reason = aiStatus.reason || 'IA indisponível';
-  if (room.lastFallbackNote?.reason === reason && Date.now() - room.lastFallbackNote.at < 5 * 60 * 1000) return;
-  room.lastFallbackNote = { reason, at: Date.now() };
-  log(room, `⚠️ IA indisponível nesta resposta (${reason}) — o Mestre roteirizado assumiu só agora; assim que a IA voltar, ela retoma a conversa.`);
+  // Um aviso por QUEDA: enquanto a IA não voltar a responder, não repete
+  // no registro (o motivo muda a cada tentativa — "volta em 5s" etc. — e
+  // era isso que enchia o log). O cartão do anfitrião mostra o motivo vivo.
+  if (room.lastFallbackNote && room.lastFallbackNote.at > lastAiSuccessAt
+      && Date.now() - room.lastFallbackNote.at < 10 * 60 * 1000) return;
+  room.lastFallbackNote = { reason: aiStatus.reason || 'IA indisponível', at: Date.now() };
+  log(room, '⚠️ A IA deu uma pausa e o Mestre roteirizado assumiu por enquanto — assim que ela voltar, retoma a conversa.');
 }
 function groqContext(room, { actor, action, dice, engine } = {}) {
   const story = ensureStory(room), stage = stageOf(room);
   const chars = presentCharacters(room).map((c) =>
-    `- ${c.name} (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}) objetivo: ${trunc(c.objective, 80)} | background: ${trunc(BACKGROUNDS[c.id] || c.background || 'aventureiro', 200)}`).join('\n');
+    `- ${c.name} (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}) objetivo: ${trunc(c.objective, 60)} | background: ${trunc(BACKGROUNDS[c.id] || c.background || 'aventureiro', 120)}`).join('\n');
   const discoveries = story.discoveries.length
-    ? story.discoveries.map((x) => `${x.name}: ${trunc(x.detail, 110)}`).join('; ')
+    ? story.discoveries.map((x) => `${x.name}: ${trunc(x.detail, 80)}`).join('; ')
     : 'nenhuma ainda';
-  const memory = story.memory.slice(-14).join('\n');
+  const memory = story.memory.slice(-8).map((x) => trunc(x, 160)).join('\n');
   return [
     `Campanha: "${campaignOf(room).title}" em ${campaignOf(room).region}, no mundo de Verkalis (D&D 2024, nível 1 ao 10; tom: ${campaignOf(room).tone.join(', ')}; perigo real e liberdade total). Objetivo geral: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}. NPCs principais: ${campaignOf(room).npcs}.`,
     toneInstruction(room),
@@ -3860,10 +3972,10 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     deadNpcSummary(room),
     correctionsSummary(room) ? `CORREÇÕES DA MESA — APRENDIZADO OBRIGATÓRIO (jogadores interromperam e corrigiram o Mestre; nunca repita estes erros, a correção é a verdade):\n${correctionsSummary(room)}` : '',
     customNpcSummary(room) ? `NPCs criados no improviso (existem na história, podem voltar): ${customNpcSummary(room)}` : '',
-    story.improv.length ? `Reviravoltas já improvisadas (cânone da mesa): ${story.improv.slice(-6).join(' | ')}` : '',
+    story.improv.length ? `Reviravoltas já improvisadas (cânone da mesa): ${story.improv.slice(-4).join(' | ')}` : '',
     `Informações descobertas: ${discoveries}`,
     `Atitude dos NPCs (memória social — respeite e escale; Marta é ELA, Bruna é ELA, Tomás/Élio/Rak/Pipo são ELE):\n${attitudeSummary(room)}`,
-    recentNarrations(room).length ? `Narrações recentes — PROIBIDO reutilizar estrutura, abertura ou frases delas; varie abertura, reação e consequência:\n${recentNarrations(room).slice(-5).map((x) => '- ' + trunc(x, 220)).join('\n')}` : '',
+    recentNarrations(room).length ? `Narrações recentes — PROIBIDO reutilizar estrutura, abertura ou frases delas; varie abertura, reação e consequência:\n${recentNarrations(room).slice(-3).map((x) => '- ' + trunc(x, 160)).join('\n')}` : '',
     `JOGADORES PRESENTES NESTA SESSÃO: ${presentCount(room)}. Somente eles estão na cena e contam para narração, turnos, combate, XP e objetivos. Personagens ausentes (ficha salva na biblioteca) NÃO estão presentes: nunca narre ações, falas, ajuda ou presença deles, nem trate a cena como se estivessem aqui.${soloRoom(room) ? ' Há UM ÚNICO jogador presente: narre só para ele, no singular (você), sem falar em grupo, companheiros ou "vocês".' : ''}`,
     `ESTILO OBSERVADO DA MESA (adapte-se): ${tableStyleSummary(room)}. Ajuste tom, ritmo, NPCs, dificuldade percebida e rumos ao que funciona nesta sessão — mais humor se a mesa ri, consequências maiores se são ousados, pistas e perigo telegrafado se são cautelosos, NPCs vivos se são sociais. Sem quebrar regras, dados nem o script-base, e sem punir o estilo deles.`,
     `Personagens presentes:\n${chars}`,
@@ -3880,13 +3992,22 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
 // Chamada à cadeia de IA: Gemini primeiro (melhor interpretação), Groq como
 // reserva automática, roteirizado só se ambos falharem/no limite. Sucesso
 // marca qual IA está ativa; falha registra o motivo de cada provedor.
+// Pedido grande demais (413, típico da Groq com histórico longo): encolhe
+// histórico e textos e tenta de novo, em vez de cair no roteirizado.
+function shrinkMessages(messages) {
+  const system = messages.filter((m) => m.role === 'system');
+  const rest = messages.filter((m) => m.role !== 'system');
+  const keep = [...system, ...rest.slice(-4)];
+  return keep.map((m) => ({ ...m, content: trunc(m.content, m.role === 'system' ? 6000 : 1600) }));
+}
 async function providerChat(provider, messages, { temperature = 0.9, maxTokens = 900 } = {}) {
+  let currentMessages = messages;
   if (Date.now() < provider.cooldownUntil)
     return { ok: false, provider: provider.id,
       reason: `${provider.lastError || `limite do ${provider.label} (429)`} (volta em ${Math.ceil((provider.cooldownUntil - Date.now()) / 1000)}s)` };
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const body = { model: provider.model, temperature, max_tokens: maxTokens, messages };
+      const body = { model: provider.model, temperature, max_tokens: maxTokens, messages: currentMessages };
       if (provider.reasoning) body.reasoning_effort = 'high'; // só a Groq aceita
       const res = await fetch(`${provider.base}/chat/completions`, {
         method: 'POST',
@@ -3917,6 +4038,7 @@ async function providerChat(provider, messages, { temperature = 0.9, maxTokens =
           }
           provider.cooldownUntil = Date.now() + clamp(retryAfter ? retryAfter * 1000 : 30000, 5000, 60000);
         }
+        else if (res.status === 413 && attempt === 0) { currentMessages = shrinkMessages(currentMessages); continue; }
         else if (res.status >= 500 && attempt === 0) continue;
         else provider.cooldownUntil = Date.now() + 5000;
         return { ok: false, provider: provider.id, reason: provider.lastError, status: res.status };
@@ -3961,6 +4083,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
     if (exclude.includes(provider.id)) continue;
     const result = await providerChat(provider, messages, { temperature, maxTokens });
     if (result.ok) {
+      lastAiSuccessAt = Date.now();
       const reserve = configured.find((p) => p.id !== provider.id);
       setAiStatus(provider.id, failures.length
         ? `${provider.label} assumiu como reserva (${failures.join('; ')}): IA decidindo e narrando livremente`
@@ -4027,7 +4150,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
     ANTI_REPETITION,
     TIER_INSTRUCTION,
     'Concordância de gênero: Marta, Bruna, Iara, Dagna, Sefira, Madre Véu, Capitã Maré e Lirien são ELA/DELA (desequilibrada, caída, morta); Tomás, Élio, Rak, Pipo, Breno e Thrain são ELE/DELE. NPC morto nunca reaparece vivo.',
-    'Regras D&D 2024 (resumos próprios, aplique com precisão):\n' + DND_2024_KNOWLEDGE,
+    'Regras D&D 2024 (resumo, aplique com precisão):\n' + DND_2024_KNOWLEDGE_SHORT,
     'O motor determinístico só valida dado, PV, CA e XP: nunca invente resultado de dado, dano ou PV além dos fatos recebidos. Não decida pelos jogadores. Perguntas e pedidos de explicação são respondidos direto, sem rolagem.',
     ending
       ? `Escreva só a narração, sem markdown, títulos, listas ou pergunta final: o servidor anexa exatamente esta pergunta ao jogador da vez: "${ending}"`
@@ -4116,7 +4239,7 @@ async function groqDecideAction(room, char, text) {
     'Concordância de gênero: Marta, Bruna, Iara, Dagna, Sefira, Madre Véu, Capitã Maré e Lirien são ELA/DELA (desequilibrada, caída, morta); Tomás, Élio, Rak, Pipo, Breno e Thrain são ELE/DELE. NPC morto nunca reaparece vivo.',
     'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
     'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto e pela atitude do NPC.',
-    'Regras resumidas:\n' + DND_2024_KNOWLEDGE,
+    'Regras resumidas:\n' + DND_2024_KNOWLEDGE_SHORT,
     'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final","memory":"fato curto para lembrar depois ou null","newNpc":{"name":"nome","role":"quem é","trait":"traço marcante"} ou null,"twist":"reviravolta inventada ou null","suggestions":["caminho possível 1","caminho possível 2"]}',
     'mode test: narration é a cena encenada pelo jogador (se houver) com a reação dos NPCs/ambiente e só então a tentativa, sem dizer o resultado; cena encenada pode usar 3 a 4 frases curtas. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
   ].join('\n');
@@ -4182,13 +4305,13 @@ async function groqDecideAction(room, char, text) {
         : skill === 'Intimidação' ? 'intimidate-npc' : skill === 'Persuasão' ? 'persuade'
         : skill === 'Enganação' ? 'deceive' : skill === 'Ataque criativo' ? 'creative-attack' : 'ai-test';
       return { kind: 'test', ai: true, moveStage,
-        test: makeTest(intent, skill, dc, narration, char, { npcId: npc.id, npcName: npc.name, crowd }) };
+        test: makeTest(intent, skill, dc, fixSkillBonusClaims(narration, char), char, { npcId: npc.id, npcName: npc.name, crowd }) };
     }
     if (parsed.mode === 'combat') {
       const kind = ['wolves', 'goblins', 'boss', 'guards'].includes(parsed.combatKind) ? parsed.combatKind : 'goblins';
       return { kind: 'combat', ai: true, combatKind: kind, lead: narration, moveStage };
     }
-    return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && parsed.advance !== false, moveStage };
+    return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && !everyday, moveStage };
   }
   setAiStatus('scripted', `IA devolveu decisão inválida (${aiProviders().map((p) => p.lastError).filter(Boolean).join('; ') || 'resposta fora do formato'}): roteirizado nesta ação`);
   noteScriptedFallback(room);
@@ -4388,6 +4511,8 @@ function currentCharId(room) {
 function advanceTurn(room) {
   normalizePresence(room);
   if (room.combat) {
+    const cur = room.combat.order[room.combat.idx];
+    if (cur?.kind === 'player') room.lastActorId = cur.charId;
     for (let i = 0; i < room.combat.order.length; i++) {
       room.combat.idx = (room.combat.idx + 1) % room.combat.order.length;
       const e = room.combat.order[room.combat.idx];
@@ -4417,6 +4542,11 @@ async function monsterTurnsInner(room) {
     if (!entry || entry.kind === 'player') break;
     const mon = room.combat.monsters.find((m) => m.id === entry.monsterId);
     if (!mon || mon.hp <= 0) { advanceTurn(room); continue; }
+    if (mon.surprised) {
+      mon.surprised = false;
+      await narrate(room, `${mon.name} ainda está atordoado pela surpresa e perde este turno, sem conseguir reagir!`, 'combat');
+      advanceTurn(room); broadcastState(room); continue;
+    }
     const targets = presentCharacters(room).filter((c) => c.hp > 0);
     if (!targets.length) {
       const solo = presentCharacters(room).length === 1;
@@ -4427,7 +4557,11 @@ async function monsterTurnsInner(room) {
         : 'O grupo caiu... mas a história não termina aqui. Vocês acordam horas depois, machucados e com 1 PV cada, arrastados para um canto seguro. O combate acabou — descansem e se curem.', 'scene');
       broadcastState(room); break;
     }
-    const target = targets[crypto.randomInt(targets.length)];
+    // Alvo espalhado: monstros não focam todos no mesmo personagem (era
+    // morte em um turno); preferem quem está mais inteiro, com sorteio no empate.
+    const bestRatio = Math.max(...targets.map((c) => c.hp / Math.max(1, c.maxHp)));
+    const spread = targets.filter((c) => c.hp / Math.max(1, c.maxHp) >= bestRatio - 0.01);
+    const target = spread[crypto.randomInt(spread.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
     broadcastState(room); // painel mostra o turno do monstro já, sem esperar voz
     await narrate(room, `Turno de ${mon.name}. ${entityPronoun(mon) === 'ela' ? 'Ela' : 'Ele'} avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois ${entityPronoun(mon) === 'ela' ? 'dela' : 'dele'}, é a vez de ${next.label}.`, 'combat');
@@ -4439,10 +4573,18 @@ async function monsterTurnsInner(room) {
     const crit = roll === 20, hit = crit || (roll !== 1 && total >= target.ac);
     const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
     if (hit) {
-      const dmg = d(mon.dice) + (crit ? d(mon.dice) : 0) + mon.dmgBonus, before = target.hp;
+      let dmg = d(mon.dice) + (crit ? d(mon.dice) : 0) + mon.dmgBonus;
+      const before = target.hp;
+      // Sem morte em um golpe: personagem com PV cheio não cai num golpe só,
+      // salvo crítico extremo (dano muito acima do PV total, narrado como tal).
+      let mercyNote = '';
+      if (before >= target.maxHp && dmg >= before && !(crit && dmg >= before + 6)) {
+        dmg = Math.max(1, before - 1);
+        mercyNote = ` O golpe era para derrubar, mas ${target.name} fica de pé por um fio, com 1 PV — o próximo golpe decide.`;
+      }
       target.hp = Math.max(0, target.hp - dmg);
       const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: target.ac, dmg, before, attackName: mon.attackName || '', againstEnemy: false });
-      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV). ${out.text}`, 'combat');
+      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV).${mercyNote} ${out.text}`, 'combat');
     } else {
       const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: target.ac, dmg: 0, before: target.hp, attackName: mon.attackName || '', againstEnemy: false });
       await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${target.ac} de ${target.name}${modNote}: ERROU! ${out.text || `${target.name} desvia no último instante.`}`, 'combat');
@@ -4451,6 +4593,12 @@ async function monsterTurnsInner(room) {
     advanceTurn(room); broadcastState(room);
   }
   if (room.combat && room.combat.monsters.every((m) => m.hp <= 0)) {
+    // Fim do combate: a vez fora de combate continua DEPOIS de quem agiu
+    // por último na luta — ninguém repete a vez ao voltar à aventura.
+    normalizePresence(room);
+    const lastAt = room.turnOrder.indexOf(room.lastActorId);
+    if (lastAt >= 0 && room.turnOrder.length > 1)
+      room.turnIdx = (lastAt + 1) % room.turnOrder.length;
     for (const c of presentCharacters(room)) if (c._wakeAfterCombat) { c.hp = Math.max(c.hp, 1); c.stable = false; c._wakeAfterCombat = false; }
     const kind = room.combat.kind || 'goblins';
     const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40, campaign: 50, 'campaign-boss': 250, npc: 25 }[kind] || 50;
@@ -4509,35 +4657,72 @@ const MONSTER_KINDS = {
   boss: { name: 'Rak, chefe goblin', art: '/goblin.svg', hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', count: () => 1 },
   guards: { name: 'Guarda da vila', art: '/aventureiro.svg', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(1, n) },
 };
-function startCombat(room, kind = 'goblins') {
+
+// Balanceamento por nível e tamanho do grupo (nível 1 vencível e justo:
+// perigo real, sem morte em um golpe; escala até o nível 10).
+function scaledEnemy(cfg, players, isBoss) {
+  const n = Math.max(1, players.length);
+  const avg = players.reduce((a, c) => a + (c.level || 1), 0) / n;
+  const out = { ...cfg };
+  if (avg <= 2) {
+    out.bonus = Math.max(0, cfg.bonus - 1);
+    out.dmgBonus = Math.max(0, cfg.dmgBonus - 1);
+    out.ac = Math.max(10, cfg.ac - 1);
+    if (isBoss) {
+      out.dice = Math.min(cfg.dice, 6);
+      out.hp = Math.max(8, Math.round(cfg.hp * (n === 1 ? 0.45 : n === 2 ? 0.56 : 0.62)));
+    }
+  } else {
+    out.hp = Math.round(cfg.hp * (1 + (avg - 2) * 0.35));
+    out.bonus = cfg.bonus + Math.floor((avg - 2) / 2);
+    out.dmgBonus = cfg.dmgBonus + Math.floor((avg - 2) / 3);
+    out.ac = cfg.ac + Math.min(3, Math.floor((avg - 2) / 3));
+  }
+  return out;
+}
+function bossMinions(players) {
+  const n = players.length;
+  const avg = players.reduce((a, c) => a + (c.level || 1), 0) / Math.max(1, n);
+  if (n <= 1) return 0;
+  if (avg <= 2) return n <= 3 ? 1 : 2;
+  return n === 2 ? 1 : n === 3 ? 2 : 3;
+}
+function startCombat(room, kind = 'goblins', opts = {}) {
   const players = presentCharacters(room);
   const campEnemies = campaignOf(room).enemies;
-  const cfg = (kind === 'npc' && room.pendingNpcCombat && { ...room.pendingNpcCombat, count: () => 1 })
+  const cfgBase = (kind === 'npc' && room.pendingNpcCombat && { ...room.pendingNpcCombat, count: () => 1 })
     || (kind === 'campaign' && campEnemies?.common && { ...campEnemies.common, count: (n) => Math.max(1, n) })
     || (kind === 'campaign-boss' && campEnemies?.boss && { ...campEnemies.boss, count: () => 1 })
     || MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
+  const isBossKind = kind === 'boss' || kind === 'campaign-boss';
+  const cfg = { ...cfgBase, ...scaledEnemy(cfgBase, players, isBossKind) };
   let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
     art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
     dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2,
     pronoun: cfg.pronoun || entityPronoun(cfg), gender: cfg.gender || null, npcId: cfg.npcId || null, short: cfg.short || cfg.name }));
   if (kind === 'npc' && room.pendingNpcCombat?.guardJoins && players.length > 1) {
-    const g = MONSTER_KINDS.guards;
+    const g = scaledEnemy(MONSTER_KINDS.guards, players, false);
     monsters = monsters.concat([{ id: 'guarda-ajudando', name: 'Guarda da vila', art: g.art, hp: g.hp,
       maxHp: g.hp, ac: g.ac, bonus: g.bonus, dice: g.dice, dmgBonus: g.dmgBonus,
       attackName: g.attackName, conditions: [], init: d(20) + 2 }]);
   }
   if (kind === 'boss' || kind === 'campaign-boss') {
-    const lac = kind === 'boss' ? MONSTER_KINDS.goblins
-      : { ...(campaignOf(room).enemies?.common || MONSTER_KINDS.goblins) };
-    monsters = monsters.concat((players.length > 1 ? [1, 2] : [1]).map((i) => ({ id: `boss-lacaio${i}`, name: `${lac.name} ${i}`,
+    const lac = scaledEnemy(kind === 'boss' ? MONSTER_KINDS.goblins
+      : { ...(campaignOf(room).enemies?.common || MONSTER_KINDS.goblins) }, players, false);
+    monsters = monsters.concat(Array.from({ length: bossMinions(players) }, (_, k) => k + 1).map((i) => ({ id: `boss-lacaio${i}`, name: `${lac.name} ${i}`,
       art: lac.art, hp: lac.hp, maxHp: lac.hp, ac: lac.ac, bonus: lac.bonus, dice: lac.dice,
       dmgBonus: lac.dmgBonus, attackName: lac.attackName, conditions: [], init: d(20) + 2 })));
   }
+  if (opts.surpriseBy) for (const m of monsters) m.surprised = true;
   const order = [
     ...players.map((c) => ({ kind: 'player', charId: c.id, label: c.name, init: d(20) + (c.init || 0) })),
     ...monsters.map((m) => ({ kind: 'monster', monsterId: m.id, label: m.name, init: m.init })),
   ].sort((a, b) => b.init - a.init);
+  if (opts.surpriseBy) {
+    const at = order.findIndex((o) => o.kind === 'player' && o.charId === opts.surpriseBy);
+    if (at > 0) order.unshift(order.splice(at, 1)[0]);
+  }
   room.combat = { kind, monsters, order, idx: 0 };
   room.phase = 'combat';
   remember(room, `Combate começou contra ${monsters.map((m) => m.name).join(', ')}.`);
@@ -4586,6 +4771,76 @@ class WSClient {
   }
 }
 
+// ---------- Ordem de turno por d20 (ideia do Gabriel) ----------
+// Antes da narração, com 2+ jogadores, todos rolam um d20 puro: maior
+// número joga primeiro e a sequência define os turnos da sessão (fora de
+// combate, que segue a iniciativa própria). Empate rerola só entre os
+// empatados. Solo pula direto para a abertura.
+function orderRollLabel(room, charId) {
+  const ch = room.characters[charId];
+  const player = playerNameFor(room, charId);
+  return player && ch && player.toLowerCase() !== ch.name.toLowerCase() ? `${ch.name} (${player})` : (ch?.name || charId);
+}
+async function beginOpening(room) {
+  room.phase = 'playing'; room.turnIdx = 0;
+  normalizePresence(room); // turnos só de quem está presente/conectado
+  ensureStory(room);
+  const orderLine = room.orderRoll?.done && room.turnOrder.length > 1
+    ? ` Ordem de jogada definida no d20: ${room.turnOrder.map((id, i) => `${i + 1}º ${orderRollLabel(room, id)}`).join(', ')}. Quem começa é ${orderRollLabel(room, room.turnOrder[0])}.`
+    : '';
+  const opening = openingText(room) + orderLine;
+  await narrate(room, await groqNarrate(room, {
+    event: `ABERTURA da campanha "${campaignOf(room).title}" em ${campaignOf(room).place} (${campaignOf(room).region}) — INTRODUÇÃO COMPLETA obrigatória, nesta ordem: (1) mundo de Verkalis, região e lugar; (2) cada personagem presente pelo nome, essência do background e por que está ali; (3) por que estão juntos (ou história solo); (4) o problema/ameaça; (5) objetivo concreto e recompensa; (6) cena inicial com NPCs e clima.${orderLine ? ` (7) anuncie a ordem de jogada sorteada no d20 e chame ${orderRollLabel(room, room.turnOrder[0])} para começar.` : ''} Não comece direto na cena.`,
+    fallback: opening, engine: opening, maxTokens: 700, maxChars: 1450,
+    brevity: 'EXCEÇÃO à brevidade: 7 a 9 frases curtas, até 200 palavras, cobrindo TODOS os itens da introdução',
+    instructions: OPENING_BRIEFING,
+    validate: (text) => openingMissing(room, text),
+    ending: turnQuestion(room) }), 'opening');
+}
+// Resolve a fase de ordem quando todos os pendentes rolaram. Retorna true
+// se a ordem fechou e a abertura começou.
+async function resolveOrderRoll(room) {
+  const or = room.orderRoll;
+  if (!or || or.done || room.phase !== 'order') return false;
+  // Quem desconectou no meio sai da disputa; se sobrar 1, ele começa.
+  or.pending = or.pending.filter((id) => isPresent(room, id));
+  for (const id of Object.keys(or.rolls)) if (!isPresent(room, id)) delete or.rolls[id];
+  if (or.pending.some((id) => !(or.rolls[id]?.length > or.round - 1))) return false;
+  const ids = Object.keys(or.rolls);
+  if (ids.length <= 1) {
+    room.turnOrder = ids.length ? ids : presentCharacters(room).map((c) => c.id);
+    or.done = true; or.pending = [];
+    log(room, `🎲 Ordem de jogada: ${room.turnOrder.map((id) => orderRollLabel(room, id)).join(' → ')}.`);
+    broadcastState(room);
+    await beginOpening(room);
+    return true;
+  }
+  const cmp = (a, b) => {
+    const ra = or.rolls[a], rb = or.rolls[b];
+    for (let i = 0; i < Math.max(ra.length, rb.length); i++) {
+      const diff = (rb[i] || 0) - (ra[i] || 0);
+      if (diff) return diff;
+    }
+    return 0;
+  };
+  const sorted = [...ids].sort(cmp);
+  const tied = sorted.filter((id, i) => (i > 0 && cmp(id, sorted[i - 1]) === 0)
+    || (i < sorted.length - 1 && cmp(id, sorted[i + 1]) === 0));
+  if (tied.length) {
+    or.round += 1; or.pending = tied;
+    log(room, `🎲 Empate na ordem entre ${tied.map((id) => orderRollLabel(room, id)).join(' e ')} — rolem o d20 de novo para desempatar!`);
+    broadcastState(room);
+    return false;
+  }
+  room.turnOrder = sorted;
+  or.done = true; or.pending = [];
+  or.finalOrder = sorted.map((id) => ({ charId: id, rolls: [...or.rolls[id]] }));
+  log(room, `🎲 Ordem de jogada definida: ${sorted.map((id, i) => `${i + 1}º ${orderRollLabel(room, id)} (${or.rolls[id][0]})`).join(' · ')}. ${orderRollLabel(room, sorted[0])} começa!`);
+  broadcastState(room);
+  await beginOpening(room);
+  return true;
+}
+
 // ---------- Lógica de mensagens ----------
 async function handle(client, raw) {
   const err = (text) => client.sendObj({ type: 'error', text });
@@ -4615,9 +4870,14 @@ async function handle(client, raw) {
       if (!imported) return err('Não consegui montar essa ficha. Confira a prévia e tente de novo.');
       imported.ownerName = playerName;
       charId = imported.id;
+    } else if (!charId) {
+      // Entrada nova: nome de jogador + senha recuperam a própria ficha.
+      const login = resolveAccountLogin(playerName, m.sheetPassword ?? m.password, origin);
+      if (!login.ok) return err(login.error);
+      charId = login.charId;
     } else {
       if (!characterLibrary[charId] && !Object.values(rooms).some((r) => r.characters[charId]))
-        return err('Escolha um personagem ou importe uma ficha nova.');
+        return err('Conta não encontrada. Entre com nome e senha ou importe uma ficha nova.');
       const check = verifySheetPassword(charId, m.sheetPassword ?? m.password, origin);
       if (!check.ok) return err(check.error);
       const accName = check.record?.playerName;
@@ -4649,7 +4909,18 @@ async function handle(client, raw) {
     }
     const ch = r.characters[charId];
     if (!ch) return err('Escolha um personagem ou importe uma ficha nova.');
-    if (ch.ownerId && r.players[ch.ownerId]?.connected) return err(`${ch.name} já está sendo jogado por outra pessoa nesta sala.`);
+    const currentOwner = ch.ownerId ? r.players[ch.ownerId] : null;
+    if (currentOwner?.connected
+        && normalizePlayerName(currentOwner.name) !== normalizePlayerName(playerName))
+      return err(`${ch.name} já está sendo jogado por outra pessoa nesta sala.`);
+    // Mesmo jogador (nome + senha já conferidos) voltando após queda:
+    // retoma a sessão e substitui a conexão morta — nunca fica travado
+    // por 15 minutos atrás da própria sessão zumbi.
+    if (currentOwner?.connected) {
+      currentOwner.connected = false;
+      for (const c of [...r.clients]) if (c.playerId === currentOwner.id) { r.clients.delete(c); try { c.socket?.destroy(); } catch {} }
+      log(r, `🔁 ${playerName} reconectou e retomou ${ch.name} (sessão anterior substituída).`);
+    }
     if (!imported) {
       const elsewhere = Object.values(rooms).filter((other) => other !== r)
         .flatMap((other) => Object.values(other.players))
@@ -4669,7 +4940,9 @@ async function handle(client, raw) {
     // (e o posto de anfitrião), sem duplicar jogador desconectado.
     const returning = Object.values(r.players).find((p) => p.charId === charId && !p.connected);
     const playerId = returning?.id || uid(6), token = uid(16);
-    r.players[playerId] = { id: playerId, name: playerName, charId, ready: false, connected: true, token };
+    r.players[playerId] = { id: playerId, name: playerName, charId,
+      ready: returning && r.phase !== 'lobby' ? true : (returning?.ready || false),
+      connected: true, token };
     ch.ownerId = playerId; ch.ownerName = playerName;
     ensureCharacter(ch);
     if (!r.hostId) r.hostId = playerId;
@@ -4720,21 +4993,41 @@ async function handle(client, raw) {
       const connected = Object.values(room.players).filter((p) => p.connected);
       if (!connected.every((p) => p.ready)) return err('Ainda há jogador que não marcou "Estou pronto".');
       room.openingStarted = true;
-      room.phase = 'playing'; room.turnIdx = 0;
       normalizePresence(room); // turnos só de quem está presente/conectado
-      ensureStory(room);
-      const opening = openingText(room);
-      await narrate(room, await groqNarrate(room, {
-        event: `ABERTURA da campanha "${campaignOf(room).title}" em ${campaignOf(room).place} (${campaignOf(room).region}) — INTRODUÇÃO COMPLETA obrigatória, nesta ordem: (1) mundo de Verkalis, região e lugar; (2) cada personagem presente pelo nome, essência do background e por que está ali; (3) por que estão juntos (ou história solo); (4) o problema/ameaça; (5) objetivo concreto e recompensa; (6) cena inicial com NPCs e clima. Não comece direto na cena.`,
-        fallback: opening, engine: opening, maxTokens: 700, maxChars: 1450,
-        brevity: 'EXCEÇÃO à brevidade: 7 a 9 frases curtas, até 200 palavras, cobrindo TODOS os itens da introdução',
-        instructions: OPENING_BRIEFING,
-        validate: (text) => openingMissing(room, text),
-        ending: turnQuestion(room) }), 'opening');
+      const present = presentCharacters(room);
+      if (present.length > 1) {
+        // Fase de ordem: todos rolam d20, maior começa, sequência vira os
+        // turnos da sessão. A abertura só narra depois que a ordem fecha.
+        room.phase = 'order';
+        room.orderRoll = { rolls: {}, pending: present.map((c) => c.id), round: 1, done: false };
+        log(room, '🎲 Antes de começar: todos rolam um d20 para decidir a ordem de jogada — maior número joga primeiro, e essa sequência define os turnos da sessão. Empate rerola entre os empatados.');
+        broadcastState(room);
+      } else {
+        room.orderRoll = null;
+        await beginOpening(room);
+      }
+      break;
+    }
+    case 'roll_order': {
+      if (room.phase !== 'order' || !room.orderRoll || room.orderRoll.done)
+        return err('Não há rolagem de ordem acontecendo agora.');
+      const or = room.orderRoll;
+      if (!or.pending.includes(me.charId))
+        return err('Você não está nesta rolagem de ordem (ou já rolou nesta rodada).');
+      if ((or.rolls[me.charId]?.length || 0) >= or.round)
+        return err('Você já rolou o d20 da ordem nesta rodada.');
+      const roll = orderD20();
+      (or.rolls[me.charId] ||= []).push(roll);
+      const ch = room.characters[me.charId];
+      broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ordem de jogada`, at: Date.now() } });
+      log(room, `🎲 ${orderRollLabel(room, me.charId)} rolou ${roll} no d20 da ordem${or.round > 1 ? ' (desempate)' : ''}.`);
+      broadcastState(room);
+      await resolveOrderRoll(room);
       break;
     }
     case 'action': {
       if (room.phase === 'lobby') return err('A campanha ainda não começou. Marquem "Estou pronto".');
+      if (room.phase === 'order') return err('Antes da narração, todos rolam o d20 da ordem de jogada.');
       const text = String(m.text || '').trim().slice(0, 500);
       if (!text) return err('Escreva o que seu personagem faz.');
       const ch = room.characters[me.charId];
@@ -4815,6 +5108,7 @@ async function handle(client, raw) {
           [/(explosão mística|explosao mistica|eldritch blast)/, { name: 'Explosão Mística', attack: true, dice: 10, note: 'dano de força' }],
           [/(onda trovejante|thunderwave)/, { name: 'Onda Trovejante', save: 'CON', dice: 8, count: 2, note: 'dano trovejante e empurrão' }],
           [/(enredar|entangle)/, { name: 'Enredar', save: 'FOR', dice: 1, count: 0, note: 'vinhas prendem o alvo no lugar' }],
+          [/(fogo das fadas|faerie fire)/, { name: 'Fogo das Fadas', save: 'DES', dice: 1, count: 0, note: 'luz violeta marca o alvo: ataques contra ele têm vantagem' }],
           [/(palavra curativa|healing word)/, { name: 'Palavra Curativa', heal: true, dice: 4, note: 'cura' }],
           [/(curar ferimentos|cure wounds)/, { name: 'Curar Ferimentos', heal: true, dice: 8, count: 2, note: 'cura' }],
         ];
@@ -4825,7 +5119,7 @@ async function handle(client, raw) {
           const known = (ch.spells || []).some((x) => x.toLowerCase().includes(spell.name.toLowerCase().split(' ')[0])
             && x.toLowerCase().includes(spell.name.toLowerCase().split(' ').slice(-1)[0]));
           const cantrip = ['Zombaria Cruel', 'Raio de Fogo', 'Explosão Mística'].includes(spell.name);
-          if (!known && !cantrip)
+          if (!known)
             return err(`${ch.name} não conhece ${spell.name} (magias da ficha: ${(ch.spells || []).join(', ') || 'nenhuma'}). Escolha uma magia que conhece ou outra ação — o turno não foi gasto.`);
           if (!cantrip) {
             const maxSlots = ch.cls === 'Bruxo' ? (ch.level >= 2 ? 2 : 1)
@@ -4869,7 +5163,7 @@ async function handle(client, raw) {
               narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e RESISTIU${dmg ? `, sofrendo só ${dmg} de dano (${before} → ${mon.hp} PV)` : ', sem sofrer dano'}.`;
             } else {
               const before = mon.hp; mon.hp = Math.max(0, mon.hp - dmg);
-              if (spell.name === 'Zombaria Cruel') addCondition(mon, 'Desequilibrado');
+              if (spell.name === 'Zombaria Cruel' || spell.name === 'Fogo das Fadas') addCondition(mon, 'Desequilibrado');
               narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e FALHOU! ${dmg} de dano — ${spell.note} (${before} → ${mon.hp} PV).`;
             }
           }
@@ -4882,30 +5176,43 @@ async function handle(client, raw) {
         }
         // Ataque escrito: narra a ação descrita (sem ecoar a frase) e,
         // para o monge, golpe duplo/rajada rola TODOS os ataques.
-        const monkPlan = monkStrikePlan(ch, text);
+        const rapierHit = /(rapieira|rapier)/i.test(text);
+        const weaponOverride = rapierHit
+          ? { name: 'Rapieira', bonus: profBonusFor(ch.level) + attrMod(ch.attrs.DES), dice: 8, dmgBonus: attrMod(ch.attrs.DES) }
+          : null;
+        const monkPlan = weaponOverride ? null : monkStrikePlan(ch, text);
         const strikes = monkPlan ? monkPlan.names : [null];
         const strikeLines = []; let lastHitOut = null;
         for (let i = 0; i < strikes.length; i++) {
           const strike = strikes[i];
           if (mon.hp <= 0) { strikeLines.push(`O ${i + 1}º golpe nem precisa sair: ${mon.name} já caiu.`); break; }
           const plan = attackRollModifier(ch, mon, strike || ch.attack.name, text);
-          const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
+          const atk = weaponOverride || ch.attack;
+          const roll = d(20);
+          let total = roll + atk.bonus + plan.mod;
+          let inspNote = '';
+          if (roll !== 1 && total < mon.ac && ch.inspirationDie) {
+            const inspRoll = d(ch.inspirationDie);
+            if (total + inspRoll >= mon.ac) { total += inspRoll; inspNote = ` 🎵 Inspiração de Bardo +${inspRoll} vira o erro em acerto!`; }
+            else inspNote = ` 🎵 Inspiração de Bardo +${inspRoll}, mas nem assim acertou.`;
+            ch.inspirationDie = 0;
+          }
           consumeAttackModifiers(plan);
           const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
-          broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${strike || ch.attack.name} contra ${mon.name}`, at: Date.now() } });
+          broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${strike || atk.name} contra ${mon.name}`, at: Date.now() } });
           const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
           const prefix = monkPlan ? `${i + 1}º golpe (${strike}): ` : '';
           if (hit) {
-            const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
+            const dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus, before = mon.hp;
             mon.hp = Math.max(0, mon.hp - dmg);
-            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: strike || ch.attack.name, actionText: text, againstEnemy: true });
+            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: strike || atk.name, actionText: text, againstEnemy: true });
             lastHitOut = out;
             // Sequência: linha compacta por golpe (o gore entra uma vez no
             // fim) para nenhum ataque sumir no teto da narração de combate.
-            strikeLines.push(`${prefix}rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${monkPlan ? '' : ' ' + out.text}`);
+            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}${inspNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${monkPlan ? '' : ' ' + out.text}`);
           } else {
-            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: strike || ch.attack.name, actionText: text, againstEnemy: true });
-            strikeLines.push(`${prefix}rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
+            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: strike || atk.name, actionText: text, againstEnemy: true });
+            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
           }
         }
         const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
@@ -4931,9 +5238,42 @@ async function handle(client, raw) {
       // Ameaça condicional ("se me atacar, te mato") não bypassa a IA nem
       // vira combate: é aviso/intimidação, decidido como ação normal.
       const npcAttack = npcAttackRaw && !isConditionalFightOnly(text.toLowerCase()) && !declaresNoFight(text) ? npcAttackRaw : null;
-      const aiDecision = npcAttack ? null : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
+      // Magia nomeada fora da ficha e ataque explícito a inimigo PRESENTE
+      // (Rak/goblins já na dungeon) são decididos pelo motor, antes da IA:
+      // nada de Fogo das Fadas virando Arcanismo nem ataque virando viagem.
+      const unknownSpell = unknownNamedSpell(ch, text);
+      // Inspiração de Bardo: concede o dado ao aliado (usos = CAR), que é
+      // somado de verdade quando ele falhar num teste/ataque por pouco.
+      let inspirationNote = '';
+      if (/(inspiração|inspiracao|inspirar|inspiro)/i.test(text) && ch.cls === 'Bardo') {
+        const ally = presentCharacters(room).find((c) => c.id !== ch.id
+          && text.toLowerCase().includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
+        const maxUses = Math.max(1, attrMod(ch.attrs.CAR));
+        ch.inspirationUsed = ch.inspirationUsed || 0;
+        if (ally && ch.inspirationUsed < maxUses) {
+          ch.inspirationUsed += 1;
+          ally.inspirationDie = ch.level >= 10 ? 10 : ch.level >= 5 ? 8 : 6;
+          inspirationNote = `${ch.name} concede Inspiração de Bardo a ${ally.name}: dado d${ally.inspirationDie} guardado para somar a um teste ou ataque que falhar (${ch.inspirationUsed} de ${maxUses} usos). `;
+          remember(room, inspirationNote.trim());
+        } else if (ally) inspirationNote = `${ch.name} tenta inspirar ${ally.name}, mas já usou toda a Inspiração (${maxUses} usos; descanso longo recupera). `;
+      }
+      const stageNow = ensureStory(room).stage;
+      const presentEnemyAttack = !unknownSpell && !npcAttack && hasExplicitCombatIntent(room, text)
+        && campaignOf(room).id === DEFAULT_CAMPAIGN_ID && stageNow >= 3
+        && /(rak|chefe goblin|goblin|goblins)/.test(text.toLowerCase());
+      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack) ? null
+        : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
       let result;
-      if (npcAttack) {
+      if (inspirationNote && !unknownSpell
+          && !/(conjuro|lanço|lanco|ataco|ataque|zombaria|magia|golpe)/i.test(text)) {
+        result = { kind: 'narrate', advance: true, text: inspirationNote.trim() };
+      } else if (unknownSpell) {
+        result = { kind: 'answer', text: `Espera, ${ch.name}: você não conhece ${unknownSpell} — ela não está na sua ficha${unknownSpell.startsWith('Explosão') && ch.cls === 'Bruxo' ? ' (a invocação Explosão Mística libera no nível 2, na aba Level Up)' : ''}. Magias da ficha: ${(ch.spells || []).join(', ') || 'nenhuma'}. Quer conjurar uma dessas, ou fazer outra coisa? O turno continua seu.` };
+      } else if (presentEnemyAttack) {
+        result = interpretAction(room, ch, text);
+        if (result.kind === 'combat' && result.lead)
+          result.lead = await aiRewriteEngineNarration(room, result.lead, ch, text);
+      } else if (npcAttack) {
         result = npcCombatResult(room, ch, npcAttack);
         // O motor garante combate/consequência, mas quem ESCREVE a cena é a
         // IA, reagindo à fala exata e à conversa — roteiro só de reserva.
@@ -4950,21 +5290,37 @@ async function handle(client, raw) {
         }
       } else if (aiDecision) {
         ensureStory(room).actions += 1;
-        if (aiDecision.moveStage >= 0) setStage(room, clamp(aiDecision.moveStage, ensureStory(room).stage - 1, ensureStory(room).stage + 1));
+        if (aiDecision.moveStage >= 0) {
+        const curStage = ensureStory(room).stage;
+        const intentionalBack = /(voltar|voltamos|retornar|sair|saímos|praça|vila|taverna|recuar|fugir para)/i.test(text);
+        setStage(room, clamp(aiDecision.moveStage, intentionalBack ? curStage - 1 : curStage, curStage + 1));
+      }
         result = aiDecision;
       } else {
         noteScriptedFallback(room);
         result = interpretAction(room, ch, text);
       }
+      if (inspirationNote && result.kind !== 'narrate') log(room, `🎵 ${inspirationNote.trim()}`);
       remember(room, `${ch.name} fez/disse: "${text.slice(0, 160)}"`);
       if (result.kind === 'answer') {
+        // Alternância estrita: pergunta, esclarecimento e recusa do motor
+        // ("Espera, ...") não gastam a vez; resposta substantiva à ação do
+        // jogador PASSA a vez — ninguém age duas vezes seguidas.
+        const keepTurn = isQuestion(text.toLowerCase())
+          || /^Espera,/.test(result.text || '') || /quero interpretar certo/.test(result.text || '');
+        const answerEnding = keepTurn ? turnQuestion(room, ch.id) : nextTurnQuestion(room);
+        if (!keepTurn) advanceTurn(room);
         await narrate(room, result.ai ? result.text : await groqNarrate(room, {
           event: 'pergunta do jogador: responda direto, sem pedir rolagem e sem consumir o turno',
           fallback: result.text, actor: ch, action: text, engine: result.text, maxTokens: 200, maxChars: 700,
-          brevity: '2 a 3 frases curtas, no máximo 70 palavras', ending: turnQuestion(room, ch.id) }), 'answer', turnQuestion(room, ch.id));
+          brevity: '2 a 3 frases curtas, no máximo 70 palavras', ending: answerEnding }), 'answer', answerEnding);
       } else if (result.kind === 'combat') {
         ensureStory(room).encounter = null;
-        const order = startCombat(room, result.combatKind || 'goblins');
+        const surprise = /(surpresa|surpreend|desprevenid|pelas costas|sem ele ver|sem ser visto|emboscada)/i.test(text)
+          || /surpresa/i.test(result.lead || '');
+        const order = startCombat(room, result.combatKind || 'goblins',
+          surprise ? { surpriseBy: me.charId } : {});
+        if (surprise) result.lead = `${result.lead || `${ch.name} ataca de surpresa!`} Os inimigos estão surpresos: ${ch.name} age primeiro e eles perdem o primeiro turno.`.trim();
         const lead = result.lead || `${ch.name} parte para o ataque!`;
         await narrate(room, `${lead} Iniciativa: ${order.map((o) => `${o.label} (${o.init})`).join(', ')}. Quem age primeiro é ${order[0].label}.`, 'combat', combatQuestion(room, order[0]));
         broadcastState(room);
@@ -5012,14 +5368,26 @@ async function handle(client, raw) {
       const pt = room.pendingTest;
       if (!pt) return err('Nenhum teste pendente.');
       if (pt.charId !== me.charId) return err('Só quem está agindo rola este dado.');
-      const roll = d(20), total = roll + pt.bonus, ok = total >= pt.dc;
+      const roll = d(20);
+      let total = roll + pt.bonus;
+      let inspirationUsedNote = '';
+      const ptActor = room.characters[pt.charId];
+      if (total < pt.dc && ptActor?.inspirationDie && roll !== 1) {
+        const inspRoll = d(ptActor.inspirationDie);
+        if (total + inspRoll >= pt.dc) {
+          inspirationUsedNote = ` 🎵 Inspiração de Bardo: +${inspRoll} no dado guardado vira a falha em sucesso!`;
+          total += inspRoll;
+        } else inspirationUsedNote = ` 🎵 Inspiração de Bardo rolou +${inspRoll}, mas nem assim alcançou.`;
+        ptActor.inspirationDie = 0;
+      }
+      const ok = total >= pt.dc;
       room.pendingTest = null;
       broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${room.characters[pt.charId].name} — ${pt.skill}`, at: Date.now() } });
       // Com Groq ligada, a IA decide e escreve a consequência livremente; o
       // motor só valida o dado e registra efeitos (descoberta/atitude/cena/XP).
       // Roteirizado só se a Groq estiver desligada ou falhar de verdade.
       const actor = room.characters[pt.charId];
-      const head = `${actor.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}[${outcomeTier(roll, total, pt.dc).label}] `;
+      const head = `${actor.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}${inspirationUsedNote}[${outcomeTier(roll, total, pt.dc).label}] `;
       const aiOutcome = await groqResolveOutcome(room, actor, pt, roll, total, ok);
       let text;
       if (aiOutcome) {
@@ -5034,7 +5402,11 @@ async function handle(client, raw) {
             'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
           if (discovery) extra += ` ${discoveryText(discovery)}`;
         }
-        if (aiOutcome.moveStage >= 0) setStage(room, clamp(aiOutcome.moveStage, ensureStory(room).stage - 1, ensureStory(room).stage + 1));
+        if (aiOutcome.moveStage >= 0) {
+        const curStage = ensureStory(room).stage;
+        const intentionalBack = /(voltar|voltamos|retornar|sair|saímos|praça|vila|taverna|recuar|fugir para)/i.test(text);
+        setStage(room, clamp(aiOutcome.moveStage, intentionalBack ? curStage - 1 : curStage, curStage + 1));
+      }
         if (aiOutcome.memory) remember(room, aiOutcome.memory);
         if (ok && coinOffer(pt.action) > 0 && ['persuade', 'ai-test'].includes(pt.intent)) {
           ensureCharacter(actor);
@@ -5092,13 +5464,22 @@ async function handle(client, raw) {
         const mon = room.combat.monsters.find((x) => x.id === m.targetId && x.hp > 0) || room.combat.monsters.find((x) => x.hp > 0);
         if (!mon) return err('Nenhum inimigo de pé.');
         const plan = attackRollModifier(ch, mon, ch.attack.name, '');
-        const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
+        const atk = ch.attack;
+        const roll = d(20);
+        let total = roll + atk.bonus + plan.mod;
+        let inspNote = '';
+        if (roll !== 1 && total < mon.ac && ch.inspirationDie) {
+          const inspRoll = d(ch.inspirationDie);
+          if (total + inspRoll >= mon.ac) { total += inspRoll; inspNote = ` 🎵 Inspiração de Bardo +${inspRoll} vira o erro em acerto!`; }
+          else inspNote = ` 🎵 Inspiração de Bardo +${inspRoll}, mas nem assim acertou.`;
+          ch.inspirationDie = 0;
+        }
         consumeAttackModifiers(plan);
         const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} ataca ${mon.name}`, at: Date.now() } });
         const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
         if (hit) {
-          const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
+          const dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus, before = mon.hp;
           mon.hp = Math.max(0, mon.hp - dmg);
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, againstEnemy: true });
           advanceTurn(room);
@@ -5171,7 +5552,7 @@ async function handle(client, raw) {
       if (m.type === 'restart_table') {
         const keepPlayers = room.players, keepHost = room.hostId;
         clearNarrationQueue(room);
-        Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0, pendingTest: null, combat: null, narration: null, log: [], story: newStory(ensureStory(room).campaign), lastDmAnswer: null });
+        Object.assign(room, { phase: 'lobby', openingStarted: false, sceneIdx: 0, turnIdx: 0, orderRoll: null, pendingTest: null, combat: null, narration: null, log: [], story: newStory(ensureStory(room).campaign), lastDmAnswer: null });
         for (const c of Object.values(room.characters)) { c.hp = c.maxHp; c.conditions = []; c.nextTestBonus = 0; }
         for (const p of Object.values(keepPlayers)) p.ready = false;
         room.players = keepPlayers; room.hostId = keepHost;
@@ -5582,6 +5963,8 @@ async function handle(client, raw) {
         room.combat = sanitizeCombat(snap.combat, room.characters);
         if (room.phase === 'combat' && !room.combat) room.phase = 'playing';
 room.pendingTest = sanitizePendingTest(snap.pendingTest, room.characters);
+        room.orderRoll = snap.orderRoll?.done ? { rolls: {}, pending: [], round: 1, done: true,
+          finalOrder: Array.isArray(snap.orderRoll.finalOrder) ? snap.orderRoll.finalOrder.filter((x) => room.characters[x?.charId]) : [] } : null;
         clearNarrationQueue(room);
         room.narration = snap.narrationText
           ? { id: 'n' + uid(6), text: snap.narrationText, kind: 'scene', paused: false,
@@ -6017,12 +6400,10 @@ const server = http.createServer(async (req, res) => {
       note: `Leitura automática básica (${ai.reason}). Confira e complete a prévia antes de salvar.` });
   }
   if (url.pathname === '/api/characters') {
-    for (const r of Object.values(rooms)) syncLibraryFromRoom(r);
-    return json(200, { ok: true, characters: Object.values(characterLibrary).map((c) => ({
-      id: c.id, name: c.name, cls: c.cls, species: c.species || '', level: c.level, hp: c.hp, maxHp: c.maxHp,
-      ac: c.ac, xp: c.xp || 0, photo: c.photo || '', ownerName: c.ownerName || null,
-      accountName: sheetAccounts[c.id]?.playerName || null,
-      requiresPassword: !!passwordRecordFor(c.id) })) });
+    // Tela inicial aberta: nenhuma ficha é listada publicamente. As fichas
+    // continuam salvas no servidor e só aparecem dentro da sala (anfitrião
+    // vê todas no painel; cada jogador, a sua). Login é nome + senha.
+    return json(200, { ok: true, characters: [] });
   }
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
     characters: Object.keys(characterLibrary).length,
@@ -6074,14 +6455,20 @@ server.on('upgrade', (req, socket) => {
     `Sec-WebSocket-Accept: ${wsAccept(req.headers['sec-websocket-key'])}`, '', ''].join('\r\n'));
   const client = new WSClient(socket);
   client.ip = req.socket.remoteAddress || 'local';
+  let closed = false;
   const onClose = () => {
+    if (closed) return; closed = true;
     if (client.room) {
       client.room.clients.delete(client);
-      const p = client.room.players[client.playerId];
+      // Sessão substituída na reconexão: o fechamento do socket velho não
+      // derruba o jogador que já voltou pelo socket novo.
+      const stillHere = [...client.room.clients].some((c) => c.playerId === client.playerId);
+      const p = stillHere ? null : client.room.players[client.playerId];
       if (p) { p.connected = false; p.ready = false;
       syncLibraryFromRoom(client.room); writeLibrary(); // ficha salva ao sair
       log(client.room, `👋 ${p.name} saiu. A ficha de ${client.room.characters[p.charId]?.name || 'seu personagem'} fica salva na biblioteca da mesa.`);
       normalizePresence(client.room); // sai da ordem de turnos/combate e solta teste pendente
+      if (client.room.phase === 'order') resolveOrderRoll(client.room).catch((e) => console.error(e));
       if (client.room.combat && client.room.combat.order[client.room.combat.idx]?.kind === 'monster')
         monsterTurns(client.room);
       broadcastState(client.room); }
