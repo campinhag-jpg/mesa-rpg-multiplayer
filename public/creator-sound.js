@@ -1,0 +1,772 @@
+// Ambientação sonora sintetizada (WebAudio, sem arquivos nem música
+// protegida) + criador de personagem guiado por versão/livro.
+// Resumos originais e práticos — nenhum texto de livro copiado.
+(function () {
+  'use strict';
+  const $ = (s, r) => (r || document).querySelector(s);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const mod = (v) => Math.floor((v - 10) / 2);
+  const signed = (v) => (v >= 0 ? '+' : '') + v;
+
+  // ================= SOM =================
+  const soundSettings = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('mesaSound') || '{}');
+      return { enabled: raw.enabled !== false,
+        ambience: clamp(Number(raw.ambience ?? 0.35), 0, 1),
+        effects: clamp(Number(raw.effects ?? 0.6), 0, 1) };
+    } catch { return { enabled: true, ambience: 0.35, effects: 0.6 }; }
+  })();
+  let actx = null, ambGain = null, fxGain = null, noiseBuffer = null;
+  let ambienceKind = 'taverna', ambienceTimer = null, ducked = false, soundStarted = false;
+  const AMBIENCE_LABEL = { taverna: 'taverna (música e murmúrios)', floresta: 'floresta (vento e pássaros)',
+    dungeon: 'dungeon/caverna (gotas e eco)', vila: 'vila (rua e sinos ao longe)',
+    combate: 'combate (pulso tenso)', noite: 'noite (grilos e coruja)' };
+  function saveSoundSettings() {
+    try { localStorage.setItem('mesaSound', JSON.stringify(soundSettings)); } catch {}
+    applySoundLevels();
+    const en = $('#soundEnabled'), av = $('#ambienceVolume'), ev = $('#effectsVolume');
+    if (en) en.checked = soundSettings.enabled;
+    if (av) av.value = Math.round(soundSettings.ambience * 100);
+    if (ev) ev.value = Math.round(soundSettings.effects * 100);
+    const al = $('#ambienceVolLabel'), el = $('#effectsVolLabel');
+    if (al) al.textContent = `(${Math.round(soundSettings.ambience * 100)}%)`;
+    if (el) el.textContent = `(${Math.round(soundSettings.effects * 100)}%)`;
+    const st = $('#soundStatus');
+    if (st) st.textContent = soundSettings.enabled
+      ? `Ambiente atual: ${AMBIENCE_LABEL[ambienceKind] || ambienceKind}. O ambiente abaixa durante a narração do Mestre.`
+      : 'Sons desligados neste aparelho.';
+  }
+  function ensureAudio() {
+    if (!soundSettings.enabled) return null;
+    try {
+      if (!actx) {
+        const Ctor = window.AudioContext || window.webkitAudioContext;
+        if (!Ctor) return null;
+        actx = new Ctor();
+        ambGain = actx.createGain(); ambGain.connect(actx.destination);
+        fxGain = actx.createGain(); fxGain.connect(actx.destination);
+        const len = actx.sampleRate * 2;
+        noiseBuffer = actx.createBuffer(1, len, actx.sampleRate);
+        const data = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      }
+      if (actx.state === 'suspended') actx.resume().catch(() => {});
+      applySoundLevels();
+      return actx;
+    } catch { return null; }
+  }
+  function applySoundLevels() {
+    if (!actx || !ambGain || !fxGain) return;
+    const t = actx.currentTime;
+    const amb = soundSettings.enabled ? soundSettings.ambience * 0.5 * (ducked ? 0.18 : 1) : 0;
+    const fx = soundSettings.enabled ? soundSettings.effects * 0.9 : 0;
+    ambGain.gain.cancelScheduledValues(t);
+    ambGain.gain.linearRampToValueAtTime(amb, t + 0.35);
+    fxGain.gain.cancelScheduledValues(t);
+    fxGain.gain.linearRampToValueAtTime(fx, t + 0.1);
+  }
+  function tone({ freq = 440, freqEnd = null, type = 'sine', dur = 0.3, vol = 0.2, delay = 0, dest = null }) {
+    const ctx = ensureAudio(); if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(freq, t);
+    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + Math.min(0.04, dur / 3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g); g.connect(dest || fxGain);
+    osc.start(t); osc.stop(t + dur + 0.05);
+  }
+  function noise({ dur = 0.3, vol = 0.2, delay = 0, type = 'lowpass', freq = 800, freqEnd = null, q = 0.8, dest = null }) {
+    const ctx = ensureAudio(); if (!ctx || !noiseBuffer) return;
+    const t = ctx.currentTime + delay;
+    const src = ctx.createBufferSource(); src.buffer = noiseBuffer; src.loop = true;
+    const filter = ctx.createBiquadFilter(); filter.type = type; filter.frequency.setValueAtTime(freq, t); filter.Q.value = q;
+    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + Math.min(0.05, dur / 3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(filter); filter.connect(g); g.connect(dest || fxGain);
+    src.start(t); src.stop(t + dur + 0.05);
+  }
+  const NOTE = { C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392, A4: 440, B4: 493.88,
+    C5: 523.25, D5: 587.33, E5: 659.25, G5: 783.99, A5: 880, C6: 1046.5 };
+  function ambienceStep() {
+    if (!soundSettings.enabled || !actx) return;
+    const kind = ambienceKind, r = Math.random;
+    if (kind === 'taverna') {
+      // Alaúde dedilhado em escala maior + murmúrio de conversas + caneca.
+      const scale = [NOTE.C4, NOTE.E4, NOTE.G4, NOTE.A4, NOTE.C5, NOTE.E5];
+      let at = 0;
+      for (let i = 0; i < 4; i++) {
+        tone({ freq: scale[Math.floor(r() * scale.length)], type: 'triangle', dur: 0.55, vol: 0.10, delay: at, dest: ambGain });
+        at += 0.28 + r() * 0.22;
+      }
+      noise({ dur: 2.6, vol: 0.055, type: 'bandpass', freq: 420 + r() * 260, q: 0.6, dest: ambGain });
+      if (r() < 0.35) tone({ freq: 2100 + r() * 700, type: 'sine', dur: 0.12, vol: 0.035, delay: 0.8 + r(), dest: ambGain });
+      if (r() < 0.25) noise({ dur: 0.5, vol: 0.05, type: 'lowpass', freq: 240, delay: r() * 1.5, dest: ambGain }); // lareira
+    } else if (kind === 'floresta' || kind === 'noite') {
+      noise({ dur: 3.2, vol: 0.07, type: 'lowpass', freq: 520, freqEnd: 300, dest: ambGain }); // vento nas folhas
+      if (kind === 'floresta' && r() < 0.8) {
+        const base = 2400 + r() * 1400;
+        for (let i = 0; i < 3; i++) tone({ freq: base, freqEnd: base * (1.15 + r() * 0.25), dur: 0.11, vol: 0.035, delay: i * 0.16 + r() * 0.4, dest: ambGain });
+      }
+      if (kind === 'noite') {
+        for (let i = 0; i < 6; i++) tone({ freq: 4200, dur: 0.05, vol: 0.018, delay: i * 0.22, dest: ambGain }); // grilos
+        if (r() < 0.3) { tone({ freq: 392, freqEnd: 349, dur: 0.4, vol: 0.05, dest: ambGain }); tone({ freq: 349, freqEnd: 311, dur: 0.55, vol: 0.05, delay: 0.55, dest: ambGain }); } // coruja
+      }
+    } else if (kind === 'dungeon') {
+      tone({ freq: 55, type: 'sine', dur: 3.4, vol: 0.16, dest: ambGain }); // zumbido grave da pedra
+      noise({ dur: 3.2, vol: 0.035, type: 'lowpass', freq: 180, dest: ambGain });
+      for (let i = 0; i < 3; i++) { // gotas com eco
+        const d = r() * 2.4;
+        tone({ freq: 1150 + r() * 500, freqEnd: 620, dur: 0.16, vol: 0.07, delay: d, dest: ambGain });
+        tone({ freq: 900, freqEnd: 540, dur: 0.22, vol: 0.025, delay: d + 0.24, dest: ambGain });
+      }
+      if (r() < 0.22) noise({ dur: 0.7, vol: 0.05, type: 'bandpass', freq: 300, q: 2, delay: r(), dest: ambGain }); // pedra rolando
+    } else if (kind === 'vila') {
+      noise({ dur: 2.8, vol: 0.045, type: 'bandpass', freq: 600, q: 0.5, dest: ambGain });
+      const scale = [NOTE.G4, NOTE.A4, NOTE.C5, NOTE.D5];
+      tone({ freq: scale[Math.floor(r() * scale.length)], type: 'triangle', dur: 0.7, vol: 0.06, dest: ambGain });
+      if (r() < 0.3) tone({ freq: 659, type: 'sine', dur: 1.4, vol: 0.045, delay: 0.6, dest: ambGain }); // sino
+    } else if (kind === 'combate') {
+      tone({ freq: 65, type: 'sine', dur: 0.28, vol: 0.22, dest: ambGain });
+      tone({ freq: 65, type: 'sine', dur: 0.28, vol: 0.18, delay: 0.42, dest: ambGain });
+      noise({ dur: 2.4, vol: 0.025, type: 'lowpass', freq: 260, dest: ambGain });
+      if (r() < 0.4) tone({ freq: 110, freqEnd: 98, type: 'sawtooth', dur: 1.1, vol: 0.035, delay: 0.2, dest: ambGain });
+    }
+  }
+  function startAmbience() {
+    if (!ensureAudio()) return;
+    soundStarted = true;
+    if (ambienceTimer) return;
+    ambienceStep();
+    ambienceTimer = setInterval(ambienceStep, 2600);
+  }
+  function stopAmbience() {
+    if (ambienceTimer) clearInterval(ambienceTimer);
+    ambienceTimer = null;
+  }
+  function setAmbience(kind) {
+    if (!AMBIENCE_LABEL[kind]) kind = 'taverna';
+    const changed = kind !== ambienceKind;
+    ambienceKind = kind;
+    saveSoundSettings();
+    if (soundStarted && changed && soundSettings.enabled) ambienceStep();
+  }
+  function sceneKind(state) {
+    if (!state) return 'taverna';
+    if (state.combat) return 'combate';
+    const text = `${state.scene?.title || ''} ${state.scene?.description || ''} ${state.scene?.text || ''}`.toLowerCase();
+    if (/taverna|javali dourado|balcão|balcao/.test(text)) return 'taverna';
+    if (/dungeon|caverna|mina|cripta|túnel|tunel|subterr|masmorra|torre roxa|templo/.test(text)) return 'dungeon';
+    if (/floresta|mata|trilha|árvore|arvore|bosque|colina/.test(text)) return 'floresta';
+    if (/noite|lua|acampamento|descanso/.test(text)) return 'noite';
+    if (/vila|cidade|rua|praça|praca|mercado|porto|aldeia/.test(text)) return 'vila';
+    return ambienceKind;
+  }
+  function playEffect(name) {
+    if (!ensureAudio()) return;
+    const r = Math.random;
+    switch (name) {
+      case 'dice':
+        for (let i = 0; i < 5; i++) noise({ dur: 0.05, vol: 0.10, type: 'highpass', freq: 1800, delay: i * 0.09 + r() * 0.03 });
+        tone({ freq: 880, dur: 0.1, vol: 0.05, delay: 0.5 });
+        break;
+      case 'hit':
+        noise({ dur: 0.16, vol: 0.32, type: 'lowpass', freq: 900, freqEnd: 180 });
+        tone({ freq: 120, freqEnd: 55, type: 'sine', dur: 0.22, vol: 0.34 });
+        break;
+      case 'cut':
+        noise({ dur: 0.22, vol: 0.26, type: 'bandpass', freq: 3400, freqEnd: 700, q: 1.4 });
+        noise({ dur: 0.14, vol: 0.18, type: 'lowpass', freq: 700, freqEnd: 160, delay: 0.08 });
+        break;
+      case 'bone':
+        for (let i = 0; i < 4; i++) noise({ dur: 0.045, vol: 0.30, type: 'bandpass', freq: 900 + r() * 900, q: 3, delay: i * 0.07 });
+        tone({ freq: 90, freqEnd: 45, dur: 0.3, vol: 0.3, delay: 0.1 });
+        break;
+      case 'miss':
+        noise({ dur: 0.3, vol: 0.16, type: 'bandpass', freq: 500, freqEnd: 1600, q: 1.2 });
+        break;
+      case 'crit':
+        playEffect('cut');
+        [NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) => tone({ freq: f, type: 'triangle', dur: 0.5, vol: 0.16, delay: 0.08 + i * 0.09 }));
+        break;
+      case 'fumble':
+        tone({ freq: 320, freqEnd: 110, type: 'sawtooth', dur: 0.55, vol: 0.10 });
+        noise({ dur: 0.25, vol: 0.18, type: 'lowpass', freq: 500, delay: 0.35 });
+        break;
+      case 'levelup':
+        [NOTE.C4, NOTE.E4, NOTE.G4, NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) =>
+          tone({ freq: f, type: 'triangle', dur: 0.65, vol: 0.18, delay: i * 0.13 }));
+        noise({ dur: 1.1, vol: 0.05, type: 'highpass', freq: 5000, delay: 0.2 });
+        break;
+      case 'death':
+        tone({ freq: 392, freqEnd: 392, type: 'triangle', dur: 0.5, vol: 0.16 });
+        tone({ freq: 370, type: 'triangle', dur: 0.5, vol: 0.16, delay: 0.5 });
+        tone({ freq: 349, freqEnd: 311, type: 'triangle', dur: 1.1, vol: 0.18, delay: 1.0 });
+        noise({ dur: 0.5, vol: 0.14, type: 'lowpass', freq: 300, delay: 0.1 });
+        break;
+      case 'fall':
+        tone({ freq: 520, freqEnd: 130, type: 'sine', dur: 0.5, vol: 0.14 });
+        noise({ dur: 0.3, vol: 0.26, type: 'lowpass', freq: 600, delay: 0.42 });
+        break;
+      case 'heal':
+        [NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) => tone({ freq: f, dur: 0.55, vol: 0.12, delay: i * 0.14 }));
+        break;
+      case 'wolf':
+        tone({ freq: 520, freqEnd: 880, dur: 0.7, vol: 0.13 });
+        tone({ freq: 880, freqEnd: 640, dur: 0.9, vol: 0.13, delay: 0.65 });
+        break;
+      case 'goblin':
+        for (let i = 0; i < 5; i++) tone({ freq: 700 + r() * 500, freqEnd: 480, type: 'square', dur: 0.09, vol: 0.045, delay: i * 0.13 });
+        break;
+      case 'dragon':
+        noise({ dur: 1.2, vol: 0.30, type: 'lowpass', freq: 500, freqEnd: 120 });
+        tone({ freq: 82, freqEnd: 49, type: 'sawtooth', dur: 1.1, vol: 0.20 });
+        break;
+      case 'magic':
+        tone({ freq: 660, freqEnd: 1320, type: 'sine', dur: 0.45, vol: 0.10 });
+        noise({ dur: 0.5, vol: 0.06, type: 'highpass', freq: 4200 });
+        break;
+      case 'coin':
+        tone({ freq: 1568, dur: 0.12, vol: 0.10 }); tone({ freq: 2093, dur: 0.2, vol: 0.10, delay: 0.09 });
+        break;
+      case 'door':
+        noise({ dur: 0.8, vol: 0.14, type: 'bandpass', freq: 220, freqEnd: 140, q: 2.5 });
+        tone({ freq: 70, freqEnd: 50, dur: 0.35, vol: 0.16, delay: 0.75 });
+        break;
+      default: break;
+    }
+  }
+  let lastLogSeen = null;
+  function observeState(state) {
+    if (!state) return;
+    setAmbience(sceneKind(state));
+    const lines = (state.log || []).map((l) => String(l.text || ''));
+    if (lastLogSeen === null) { lastLogSeen = lines.length; return; } // não repete o passado ao entrar
+    if (lines.length < lastLogSeen) lastLogSeen = 0; // mesa reiniciada
+    const fresh = lines.slice(lastLogSeen);
+    lastLogSeen = lines.length;
+    for (const line of fresh.slice(-4)) {
+      const t = line.toLowerCase();
+      if (/subiu para o nível|subiu de nível|level up/.test(t)) playEffect('levelup');
+      else if (/morreu|morto|morta/.test(t) && /💀|morreu depois|morreu\.|está morto|esta morto/.test(t)) playEffect('death');
+      else if (/crítico|critico|20 natural/.test(t)) playEffect('crit');
+      else if (/1 natural|falha crítica|falha critica/.test(t)) playEffect('fumble');
+      else if (/ossos|fratura|costela|peito afunda|buraco nas costas/.test(t)) playEffect('bone');
+      else if (/corta|cortou|lâmina|lamina|espada|foice|adaga|machado/.test(t) && /acertou|dano|feriu/.test(t)) playEffect('cut');
+      else if (/acertou|causou \d+ de dano|dano/.test(t) && /ataca|golpe|soco|mordida|flecha/.test(t)) playEffect('hit');
+      else if (/errou|não acertou|nao acertou|desviou/.test(t)) playEffect('miss');
+      else if (/caiu|caído|caido|desmaiou|inconsciente/.test(t)) playEffect('fall');
+      else if (/curou|recupera \d+ pv|levantou|reviveu|abriu os olhos/.test(t)) playEffect('heal');
+      else if (/lobo|alcateia|uivo/.test(t)) playEffect('wolf');
+      else if (/goblin/.test(t) && /grita|risada|gargalh|rosna/.test(t)) playEffect('goblin');
+      else if (/dragão|dragao/.test(t)) playEffect('dragon');
+      else if (/conjura|magia|feitiço|feitico/.test(t)) playEffect('magic');
+      else if (/moedas de ouro|peças de ouro|pecas de ouro|recompensa/.test(t)) playEffect('coin');
+      else if (/porta.*abre|abriu a porta|portão|portao/.test(t)) playEffect('door');
+    }
+  }
+  function bindSoundSettings() {
+    const en = $('#soundEnabled'), av = $('#ambienceVolume'), ev = $('#effectsVolume');
+    if (en) en.onchange = () => {
+      soundSettings.enabled = en.checked; saveSoundSettings();
+      if (en.checked) startAmbience(); else stopAmbience();
+    };
+    if (av) av.oninput = () => { soundSettings.ambience = clamp(av.value / 100, 0, 1); saveSoundSettings(); };
+    if (ev) ev.oninput = () => { soundSettings.effects = clamp(ev.value / 100, 0, 1); saveSoundSettings(); };
+    const ta = $('#testAmbienceBtn'), te = $('#testEffectsBtn');
+    if (ta) ta.onclick = () => { startAmbience(); ambienceStep(); };
+    if (te) te.onclick = () => { playEffect('dice'); setTimeout(() => playEffect('cut'), 650); setTimeout(() => playEffect('levelup'), 1150); };
+    saveSoundSettings();
+  }
+  document.addEventListener('pointerdown', () => { if (soundSettings.enabled) startAmbience(); }, { once: true });
+  window.MesaSound = {
+    settings: soundSettings,
+    start: startAmbience,
+    setScene: (state) => setAmbience(sceneKind(state)),
+    observeState,
+    effect: playEffect,
+    duck: (on) => { ducked = !!on; applySoundLevels(); },
+    bindSettings: bindSoundSettings,
+    _test: { sceneKind, ambienceKind: () => ambienceKind, settings: soundSettings },
+  };
+
+  // ================= CRIADOR DE PERSONAGEM =================
+  // Catálogos resumidos e originais. "Versões/livros" mudam o que está
+  // disponível: 2024 (Livro do Jogador atual), 2014, expansões da 5e e um
+  // modo clássico inspirado nas edições antigas.
+  const EDITIONS = [
+    { id: '2024', name: 'D&D 2024 (5.5e) — Livro do Jogador', desc: 'Regras atuais da mesa: espécies, classes e antecedentes do livro novo.' },
+    { id: '2014', name: 'D&D 2014 (5e) — Livro do Jogador', desc: 'A quinta edição clássica, com meio-elfo e meio-orc.' },
+    { id: 'expansoes', name: 'Expansões da 5e — mais povos e o Artífice', desc: 'Espécies de outros livros (kenku, tabaxi, fada, goblin…) e a classe Artífice.' },
+    { id: 'classico', name: 'Clássico — espírito das edições antigas', desc: 'Opções enxutas e heroicas, com Cavaleiro e Psiônico como classes extras da casa.' },
+    { id: 'xanathar', name: 'D&D 2024 + Livro de Xanathar (adaptado)', desc: 'Base do Livro do Jogador 2024 com as subclasses de Xanathar adaptadas às regras atuais: escolha seu caminho já na criação.' },
+  ];
+  const SP = (name, speed, trait, editions) => ({ name, speed, trait, editions });
+  const SPECIES = [
+    SP('Humano', 9, 'Versátil: um talento de origem extra e uma perícia a mais.', ['2024', '2014', 'expansoes', 'classico']),
+    SP('Elfo', 9, 'Sentidos aguçados, visão no escuro e resistência a encanto; não dorme como os outros.', ['2024', '2014', 'expansoes', 'classico']),
+    SP('Anão', 7.5, 'Resistente a veneno, enxerga no escuro e conhece pedra e metal como ninguém.', ['2024', '2014', 'expansoes', 'classico']),
+    SP('Halfling', 7.5, 'Pequeno e sortudo: rerola 1 natural e passa entre pernas de gente grande.', ['2024', '2014', 'expansoes', 'classico']),
+    SP('Dragonborn', 9, 'Sopro dracônico do seu ancestral e resistência ao mesmo elemento.', ['2024', '2014', 'expansoes']),
+    SP('Gnomo', 7.5, 'Mente esperta contra magia mental e talento para ilusão e invenção.', ['2024', '2014', 'expansoes', 'classico']),
+    SP('Orc', 9, 'Fúria de sobrevivência: levanta quando cairia e corre em direção ao perigo.', ['2024', 'expansoes']),
+    SP('Tiefling', 9, 'Herança infernal: resistência a fogo e magia sombria de nascença.', ['2024', '2014', 'expansoes']),
+    SP('Aasimar', 9, 'Luz celestial: cura pelas mãos e um brilho que afasta o mal.', ['2024', 'expansoes']),
+    SP('Golias', 10.5, 'Gigante das montanhas: força de pedra e resistência de avalanche.', ['2024', 'expansoes']),
+    SP('Meio-Elfo', 9, 'Entre dois mundos: carisma natural e duas perícias extras.', ['2014', 'classico']),
+    SP('Meio-Orc', 9, 'Feroz: críticos mais brutais e recusa cair no primeiro golpe.', ['2014', 'classico']),
+    SP('Genasi', 9, 'Filho dos elementos: magia e resistência ligadas a ar, terra, fogo ou água.', ['expansoes']),
+    SP('Githyanki', 9, 'Guerreiro astral: mente blindada e saltos mágicos.', ['expansoes']),
+    SP('Goblin', 9, 'Pequeno, rápido e escorregadio: some e desengaja com facilidade.', ['expansoes']),
+    SP('Hobgoblin', 9, 'Disciplina marcial e ajuda tática aos aliados.', ['expansoes']),
+    SP('Kenku', 9, 'Homem-corvo que imita sons e vozes com perfeição.', ['expansoes']),
+    SP('Kobold', 9, 'Pequeno e astuto: grita para distrair e ajuda o grupo a acertar.', ['expansoes']),
+    SP('Povo Lagarto', 9, 'Caçador de pântano: morde, nada e fabrica armas dos ossos da presa.', ['expansoes']),
+    SP('Tabaxi', 9, 'Felino veloz: garras, escalada e arrancadas felinas.', ['expansoes']),
+    SP('Tortle', 9, 'Casco natural que funciona como armadura e fôlego de mergulhador.', ['expansoes']),
+    SP('Tritão', 9, 'Filho do mar: respira debaixo d’água e fala com criaturas marinhas.', ['expansoes']),
+    SP('Yuan-ti', 9, 'Sangue de serpente: resistência a veneno e magia mental.', ['expansoes']),
+    SP('Firbolg', 9, 'Gigante gentil da floresta: some da vista e fala com feras e plantas.', ['expansoes']),
+    SP('Bugbear', 9, 'Braços longos, furtivo apesar do tamanho e golpe de surpresa.', ['expansoes']),
+    SP('Centauro', 12, 'Meio cavalo: galopa, coiceia e carrega o grupo nas costas.', ['expansoes']),
+    SP('Fada', 9, 'Pequena e alada: voa e conjura truques feéricos.', ['expansoes']),
+    SP('Harengon', 9, 'Povo lebre: salta longe, ouve tudo e reage primeiro.', ['expansoes']),
+    SP('Owlin', 9, 'Povo coruja: voa em silêncio e enxerga na noite.', ['expansoes']),
+    SP('Sátiro', 10.5, 'Filho da festa e da mata: pula, dança e resiste a magia.', ['expansoes']),
+    SP('Anão das Colinas', 7.5, 'PV extra e sabedoria das antigas colinas.', ['classico']),
+    SP('Elfo da Floresta', 10.5, 'Passos leves na mata e sentidos de caçador.', ['classico']),
+  ];
+  const CL = (name, hitDie, primary, saves, skillCount, skills, icon, colors, desc, features, packages, spells, editions) =>
+    ({ name, hitDie, primary, saves, skillCount, skills, icon, colors, desc, features, packages, spells: spells || [], editions: editions || ['2024', '2014', 'expansoes', 'classico'] });
+  const PK = (name, items, armor, attack, gold) => ({ name, items, armor, attack, gold: gold ?? 15 });
+  const CLASSES = [
+    CL('Bárbaro', 12, 'FOR', ['FOR', 'CON'], 2, ['Atletismo', 'Intimidação', 'Lidar com Animais', 'Natureza', 'Percepção', 'Sobrevivência'], '🪓', ['#7a2e1d', '#c96a2c'],
+      'Fúria bruta e corpo de ferro: entra no meio da luta e aguenta o que derrubaria qualquer um.',
+      [['Fúria', 'Ação bônus: dano extra, resistência a dano físico e vantagem em Força por 1 minuto.'], ['Defesa sem Armadura', 'CA = 10 + DES + CON sem armadura.']],
+      [PK('Machado grande', ['Machado grande', 'Machadinhas (2)', 'Mochila de explorador', 'Azagaias (4)'], 'sem', { name: 'Machado grande', dice: 12, ability: 'FOR' }),
+       PK('Armas duplas', ['Machados de mão (2)', 'Mochila de explorador', 'Azagaias (4)'], 'sem', { name: 'Machado de mão', dice: 6, ability: 'FOR' })]),
+    CL('Bardo', 8, 'CAR', ['DES', 'CAR'], 3, ['Acrobacia', 'Atuação', 'Enganação', 'Furtividade', 'História', 'Intuição', 'Intimidação', 'Investigação', 'Percepção', 'Persuasão', 'Prestidigitação'], '🎸', ['#5b2a6e', '#b45aa0'],
+      'Música, lábia e magia: inspira os amigos e vira qualquer conversa a seu favor.',
+      [['Inspiração Bardica', 'Ação bônus: aliado ganha d6 para somar a um teste que falhou.'], ['Conjuração', 'Magias com Carisma; instrumento como foco.']],
+      [PK('Artista de estrada', ['Rapieira', 'Armadura de couro', 'Alaúde', 'Mochila de artista', 'Adaga'], 'couro', { name: 'Rapieira', dice: 8, ability: 'DES' }),
+       PK('Cronista', ['Espada curta', 'Armadura de couro', 'Flauta', 'Mochila de diplomata', 'Adaga'], 'couro', { name: 'Espada curta', dice: 6, ability: 'DES' })],
+      ['Luzes Dançantes (truque)', 'Zombaria Viciosa (truque)', 'Prestidigitação (truque)', 'Curar Ferimentos', 'Palavra Curativa', 'Enfeitiçar Pessoa', 'Sono', 'Dissonância Sussurrante', 'Heroísmo', 'Detectar Magia']),
+    CL('Bruxo', 8, 'CAR', ['SAB', 'CAR'], 2, ['Arcanismo', 'Enganação', 'História', 'Intimidação', 'Intuição', 'Investigação', 'Natureza', 'Religião'], '🔮', ['#241a4d', '#6a3df0'],
+      'Pacto com uma entidade poderosa: poucos espaços de magia, mas sempre no talo e voltando no descanso curto.',
+      [['Invocações Místicas', 'Poderes permanentes do pacto (ex.: Explosão Mística no nível 2).'], ['Magia de Pacto', 'Espaços recuperam em descanso curto.']],
+      [PK('Ocultista', ['Armadura de couro', 'Foice', 'Orbe arcano', 'Mochila de estudioso', 'Adagas (2)'], 'couro', { name: 'Foice', dice: 4, ability: 'DES' }),
+       PK('Pactuado de lâmina', ['Armadura de couro', 'Espada curta', 'Varinha', 'Mochila de explorador'], 'couro', { name: 'Espada curta', dice: 6, ability: 'DES' })],
+      ['Explosão Mística (truque)', 'Taumaturgia (truque)', 'Ilusão Menor (truque)', 'Orientação (truque)', 'Proteção contra o Bem e o Mal', 'Enfeitiçar Pessoa', 'Detectar Magia', 'Encontrar Familiar', 'Armadura de Agathys']),
+    CL('Clérigo', 8, 'SAB', ['SAB', 'CAR'], 2, ['História', 'Intuição', 'Medicina', 'Persuasão', 'Religião'], '✨', ['#8a6d1f', '#e8c95a'],
+      'Servo de um deus: cura, protege e fulmina os mortos-vivos com luz sagrada.',
+      [['Conjuração', 'Magias divinas com Sabedoria; prepara a cada descanso longo.'], ['Ordem Divina', 'Protetor (armadura pesada) ou Taumaturgo (truque extra).']],
+      [PK('Protetor do templo', ['Maça', 'Escudo', 'Cota de malha', 'Símbolo sagrado', 'Mochila de sacerdote'], 'cota+escudo', { name: 'Maça', dice: 6, ability: 'FOR' }),
+       PK('Taumaturgo', ['Maça', 'Armadura de couro', 'Símbolo sagrado', 'Mochila de sacerdote', 'Besta leve'], 'couro', { name: 'Besta leve', dice: 8, ability: 'DES' })],
+      ['Chama Sagrada (truque)', 'Orientação (truque)', 'Resistência (truque)', 'Curar Ferimentos', 'Palavra Curativa', 'Bênção', 'Escudo da Fé', 'Detectar Magia', 'Raio Guiado']),
+    CL('Druida', 8, 'SAB', ['INT', 'SAB'], 2, ['Arcanismo', 'Intuição', 'Lidar com Animais', 'Medicina', 'Natureza', 'Percepção', 'Religião', 'Sobrevivência'], '🌿', ['#274d27', '#6fae4c'],
+      'Guardião do equilíbrio natural: magia da terra e, logo, forma de fera.',
+      [['Druídico', 'Língua secreta dos druidas.'], ['Conjuração', 'Magias com Sabedoria; Forma Selvagem no nível 2.']],
+      [PK('Guardião da mata', ['Cajado', 'Armadura de couro', 'Foco druídico', 'Mochila de explorador'], 'couro', { name: 'Cajado', dice: 6, ability: 'SAB' }),
+       PK('Ermitão verde', ['Cimitarra', 'Armadura de couro', 'Foco druídico', 'Mochila de herbalista'], 'couro', { name: 'Cimitarra', dice: 6, ability: 'DES' })],
+      ['Elementalismo (truque)', 'Moldar Terra (truque)', 'Raio de Fogo (truque)', 'Curar Ferimentos', 'Palavra Curativa', 'Enredar', 'Fogo das Fadas', 'Onda Trovejante', 'Névoa Obscurecente']),
+    CL('Feiticeiro', 6, 'CAR', ['CON', 'CAR'], 2, ['Arcanismo', 'Enganação', 'Intimidação', 'Intuição', 'Persuasão', 'Religião'], '🔥', ['#7a1d2e', '#e05a3a'],
+      'Magia no sangue: nasce com o poder e dobra as regras da conjuração.',
+      [['Conjuração', 'Magias com Carisma e muitos truques.'], ['Origem Mágica', 'Sua linhagem (dracônica, selvagem, sombria…) desperta.']],
+      [PK('Herdeiro arcano', ['Adagas (2)', 'Foco arcano', 'Mochila de explorador'], 'sem', { name: 'Adaga', dice: 4, ability: 'DES' }),
+       PK('Viajante místico', ['Bordão', 'Cristal arcano', 'Mochila de estudioso'], 'sem', { name: 'Bordão', dice: 6, ability: 'FOR' })],
+      ['Raio de Fogo (truque)', 'Prestidigitação (truque)', 'Luz (truque)', 'Mãos Mágicas (truque)', 'Mísseis Mágicos', 'Escudo Arcano', 'Sono', 'Enfeitiçar Pessoa', 'Onda Trovejante']),
+    CL('Guerreiro', 10, 'FOR', ['FOR', 'CON'], 2, ['Acrobacia', 'Atletismo', 'História', 'Intimidação', 'Intuição', 'Lidar com Animais', 'Percepção', 'Sobrevivência'], '⚔️', ['#33455e', '#8aa3c2'],
+      'Mestre das armas e da armadura: o mais confiável em qualquer luta.',
+      [['Estilo de Luta', 'Especialização com um jeito de lutar (defesa, arquearia, duelo…).'], ['Retomar o Fôlego', 'Ação bônus: recupera PV em plena luta.']],
+      [PK('Cavaleiro de linha', ['Espada longa', 'Escudo', 'Cota de malha', 'Mochila de explorador'], 'cota+escudo', { name: 'Espada longa', dice: 8, ability: 'FOR' }),
+       PK('Arqueiro', ['Arco longo', 'Armadura de couro', 'Espada curta', 'Aljava com 20 flechas'], 'couro', { name: 'Arco longo', dice: 8, ability: 'DES' }),
+       PK('Espadão', ['Espadão', 'Cota de malha', 'Mochila de explorador'], 'cota', { name: 'Espadão', dice: 12, ability: 'FOR' })]),
+    CL('Ladino', 8, 'DES', ['DES', 'INT'], 4, ['Acrobacia', 'Atletismo', 'Atuação', 'Enganação', 'Furtividade', 'Intimidação', 'Intuição', 'Investigação', 'Percepção', 'Persuasão', 'Prestidigitação'], '🗡️', ['#2b2b33', '#7a7a8c'],
+      'Sombra e precisão: um golpe certeiro vale mais que dez espadadas.',
+      [['Ataque Furtivo', 'Dano extra quando tem vantagem ou aliado colado no alvo.'], ['Especialização', 'Dobre a proficiência em duas perícias.'], ['Gíria de Ladrão', 'Código secreto do submundo.']],
+      [PK('Assassino de beco', ['Rapieira', 'Arco curto', 'Armadura de couro', 'Ferramentas de ladrão', 'Mochila de assaltante'], 'couro', { name: 'Rapieira', dice: 8, ability: 'DES' }),
+       PK('Batedor', ['Espada curta', 'Armadura de couro', 'Ferramentas de ladrão', 'Mochila de explorador', 'Adagas (2)'], 'couro', { name: 'Espada curta', dice: 6, ability: 'DES' })]),
+    CL('Mago', 6, 'INT', ['INT', 'SAB'], 2, ['Arcanismo', 'História', 'Intuição', 'Investigação', 'Medicina', 'Religião'], '🧙', ['#1d3a61', '#4a7ab5'],
+      'Estudioso do arcano: o grimório guarda a resposta para quase tudo.',
+      [['Conjuração', 'Magias com Inteligência a partir do grimório.'], ['Recuperação Arcana', 'Recupera espaços de magia num descanso curto.']],
+      [PK('Erudito', ['Bordão', 'Grimório', 'Foco arcano', 'Mochila de estudioso'], 'sem', { name: 'Bordão', dice: 6, ability: 'FOR' }),
+       PK('Mago de estrada', ['Adaga', 'Grimório', 'Varinha', 'Mochila de explorador'], 'sem', { name: 'Adaga', dice: 4, ability: 'DES' })],
+      ['Raio de Fogo (truque)', 'Mãos Mágicas (truque)', 'Prestidigitação (truque)', 'Luz (truque)', 'Mísseis Mágicos', 'Escudo Arcano', 'Sono', 'Detectar Magia', 'Armadura Arcana', 'Encontrar Familiar']),
+    CL('Monge', 8, 'DES', ['FOR', 'DES'], 2, ['Acrobacia', 'Atletismo', 'Furtividade', 'História', 'Intuição', 'Religião'], '🥋', ['#6e4a1f', '#c9973f'],
+      'Corpo e mente como arma: golpes em sequência e defesa sem armadura.',
+      [['Artes Marciais', 'Golpe desarmado com dado próprio e golpe extra como ação bônus.'], ['Defesa sem Armadura', 'CA = 10 + DES + SAB.']],
+      [PK('Discípulo do templo', ['Espada curta', 'Mochila de explorador', 'Dardos (10)'], 'monge', { name: 'Golpe desarmado', dice: 6, ability: 'DES' }),
+       PK('Peregrino', ['Bordão', 'Mochila de explorador', 'Dardos (10)'], 'monge', { name: 'Bordão', dice: 6, ability: 'DES' })]),
+    CL('Paladino', 10, 'FOR', ['SAB', 'CAR'], 2, ['Atletismo', 'Intimidação', 'Intuição', 'Medicina', 'Persuasão', 'Religião'], '🛡️', ['#5e5320', '#d9c25a'],
+      'Juramento sagrado em forma de cavaleiro: cura, protege e pune o mal.',
+      [['Mãos Consagradas', 'Reserva de cura pelas mãos.'], ['Sentido Divino', 'Sente celestiais, corruptores e mortos-vivos por perto.']],
+      [PK('Cavaleiro jurado', ['Espada longa', 'Escudo', 'Cota de malha', 'Símbolo sagrado', 'Mochila de sacerdote'], 'cota+escudo', { name: 'Espada longa', dice: 8, ability: 'FOR' }),
+       PK('Martelo da aurora', ['Martelo de guerra', 'Escudo', 'Cota de malha', 'Símbolo sagrado'], 'cota+escudo', { name: 'Martelo de guerra', dice: 8, ability: 'FOR' })],
+      ['Bênção', 'Curar Ferimentos', 'Escudo da Fé', 'Detectar o Mal e o Bem', 'Heroísmo']),
+    CL('Patrulheiro', 10, 'DES', ['FOR', 'DES'], 3, ['Atletismo', 'Furtividade', 'Intuição', 'Investigação', 'Lidar com Animais', 'Natureza', 'Percepção', 'Sobrevivência'], '🏹', ['#2e4d33', '#7fae4c'],
+      'Caçador das fronteiras: rastreia, embosca e conhece o terreno como a palma da mão.',
+      [['Inimigo Favorito', 'Marca do Caçador sempre pronta contra sua presa.'], ['Explorador Nato', 'Terreno difícil e navegação não te atrasam.']],
+      [PK('Arqueiro da mata', ['Arco longo', 'Armadura de couro', 'Espadas curtas (2)', 'Mochila de explorador'], 'couro', { name: 'Arco longo', dice: 8, ability: 'DES' }),
+       PK('Caçador de lâminas', ['Espadas curtas (2)', 'Armadura de couro', 'Arco curto', 'Mochila de explorador'], 'couro', { name: 'Espada curta', dice: 6, ability: 'DES' })],
+      ['Marca do Caçador', 'Curar Ferimentos', 'Falar com Animais', 'Enredar', 'Névoa Obscurecente']),
+    CL('Artífice', 8, 'INT', ['CON', 'INT'], 2, ['Arcanismo', 'História', 'Investigação', 'Medicina', 'Natureza', 'Percepção', 'Prestidigitação'], '⚙️', ['#5e3a1d', '#c98a3f'],
+      'Inventor arcano: infunde magia em objetos e conserta o impossível.',
+      [['Infusões', 'Encanta itens comuns com magia prática.'], ['Conjuração', 'Magias com Inteligência usando ferramentas.']],
+      [PK('Ferreiro arcano', ['Maça', 'Armadura de couro', 'Ferramentas de ferreiro', 'Mochila de explorador'], 'couro', { name: 'Maça', dice: 6, ability: 'FOR' }),
+       PK('Alquimista', ['Adaga', 'Armadura de couro', 'Suprimentos de alquimista', 'Mochila de estudioso'], 'couro', { name: 'Adaga', dice: 4, ability: 'DES' })],
+      ['Prestidigitação (truque)', 'Orientação (truque)', 'Curar Ferimentos', 'Detectar Magia', 'Escudo Arcano', 'Identificar'],
+      ['expansoes']),
+    CL('Cavaleiro', 10, 'FOR', ['FOR', 'CAR'], 2, ['Atletismo', 'História', 'Intimidação', 'Intuição', 'Lidar com Animais', 'Persuasão'], '🐴', ['#4d2e4d', '#a05aa0'],
+      'Classe da casa em espírito clássico: honra, montaria e lança em riste.',
+      [['Investida Montada', 'Dano extra ao atacar após galopar.'], ['Código de Honra', 'Presença que impõe respeito (e obrigações).']],
+      [PK('Lanceiro', ['Lança de montaria', 'Escudo', 'Cota de malha', 'Mochila de explorador'], 'cota+escudo', { name: 'Lança de montaria', dice: 12, ability: 'FOR' })],
+      [], ['classico']),
+    CL('Psiônico', 8, 'INT', ['INT', 'SAB'], 2, ['Arcanismo', 'Enganação', 'Intuição', 'Investigação', 'Percepção', 'Persuasão'], '🧠', ['#1d4d5e', '#3fa8c9'],
+      'Classe da casa em espírito clássico: o poder da mente sobre matéria e vontade.',
+      [['Telepatia Menor', 'Sussurra na mente de quem está perto.'], ['Empurrão Mental', 'Move objetos e empurra criaturas com a mente.']],
+      [PK('Mente errante', ['Adaga', 'Armadura de couro', 'Mochila de estudioso'], 'couro', { name: 'Adaga', dice: 4, ability: 'DES' })],
+      ['Mãos Mágicas (truque)', 'Ilusão Menor (truque)', 'Enfeitiçar Pessoa', 'Detectar Pensamentos (versão da casa)'],
+      ['classico']),
+  ];
+
+  // Subclasses: resumos ORIGINAIS e práticos. As de Xanathar foram adaptadas
+  // para o D&D 2024 (mesma progressão de subclasse do livro novo: poderes
+  // entram nos níveis de subclasse da classe, sem copiar texto do livro).
+  const SUB = (name, book, desc) => ({ name, book, desc });
+  const SUBCLASSES = {
+    'Bárbaro': [SUB('Caminho do Berserker', '2024', 'Fúria frenética: ataque extra e mente que não se dobra.'),
+      SUB('Caminho do Coração Selvagem', '2024', 'Espíritos animais guiam sua fúria.'),
+      SUB('Guardião Ancestral', 'Xanathar', 'Espíritos dos antepassados protegem seus aliados e punem quem os ataca.'),
+      SUB('Arauto da Tempestade', 'Xanathar', 'Sua fúria vira clima: deserto, mar ou tundra ao seu redor.'),
+      SUB('Fanático', 'Xanathar', 'Fé e fúria juntas: dano radiante/necrótico e difícil de manter morto.')],
+    'Bardo': [SUB('Colégio do Conhecimento', '2024', 'Sabe de tudo um pouco e corta a palavra do inimigo.'),
+      SUB('Colégio da Bravura', '2024', 'Bardo de guerra: inspira com armas e armadura.'),
+      SUB('Colégio do Glamour', 'Xanathar', 'Beleza feérica que encanta e comanda a cena.'),
+      SUB('Colégio das Espadas', 'Xanathar', 'Floreios de lâmina com a graça de um dançarino.'),
+      SUB('Colégio dos Sussurros', 'Xanathar', 'Segredos, medo e identidades roubadas.')],
+    'Bruxo': [SUB('O Ínfero', '2024', 'Fogo infernal e sorte sombria.'),
+      SUB('O Grande Antigo', '2024', 'Mente, sussurros e loucura cósmica.'),
+      SUB('A Fada', '2024', 'Encanto, medo e passos feéricos.'),
+      SUB('O Celestial', 'Xanathar', 'Luz que cura e queima o mal.'),
+      SUB('A Lâmina Maldita (Hexblade)', 'Xanathar', 'Arma amaldiçoada que luta com Carisma e marca a presa.')],
+    'Clérigo': [SUB('Domínio da Vida', '2024', 'Cura máxima e proteção aos caídos.'),
+      SUB('Domínio da Luz', '2024', 'Fogo e clarão contra a escuridão.'),
+      SUB('Domínio da Guerra', '2024', 'Sacerdote de batalha, arma e escudo.'),
+      SUB('Domínio da Forja', 'Xanathar', 'Bênção do ferreiro: armadura abençoada e resistência a fogo.'),
+      SUB('Domínio da Sepultura', 'Xanathar', 'Guardião da fronteira entre vida e morte; pune quem foge dela.')],
+    'Druida': [SUB('Círculo da Terra', '2024', 'Magia do terreno e recuperação de espaços.'),
+      SUB('Círculo da Lua', '2024', 'Forma Selvagem de combate, feras fortes.'),
+      SUB('Círculo dos Sonhos', 'Xanathar', 'Cura feérica e descanso protegido.'),
+      SUB('Círculo do Pastor', 'Xanathar', 'Espíritos totêmicos que fortalecem suas invocações.')],
+    'Feiticeiro': [SUB('Linhagem Dracônica', '2024', 'Escamas, resistência elemental e presença de dragão.'),
+      SUB('Magia Selvagem', '2024', 'Surto caótico: a magia escapa do controle (para o bem e para o mal).'),
+      SUB('Alma Divina', 'Xanathar', 'Sangue celestial: magias de clérigo e asas de luz.'),
+      SUB('Magia das Sombras', 'Xanathar', 'Escuridão, cão de sombra e recusa em cair.'),
+      SUB('Feitiçaria da Tempestade', 'Xanathar', 'Vento e raio correndo nas veias.')],
+    'Guerreiro': [SUB('Campeão', '2024', 'Crítico mais fácil e corpo atlético.'),
+      SUB('Mestre de Batalha', '2024', 'Manobras táticas com dados de superioridade.'),
+      SUB('Cavaleiro Arcano', '2024', 'Espada e magia no mesmo turno.'),
+      SUB('Arqueiro Arcano', 'Xanathar', 'Flechas mágicas com efeitos especiais.'),
+      SUB('Cavaleiro', 'Xanathar', 'Defensor montado que marca e protege os aliados.'),
+      SUB('Samurai', 'Xanathar', 'Espírito inquebrável: vantagem e PV temporários na hora certa.')],
+    'Ladino': [SUB('Ladrão', '2024', 'Mãos rápidas, escalada e uso de itens mágicos.'),
+      SUB('Assassino', '2024', 'Primeiro golpe devastador contra quem não te viu.'),
+      SUB('Trapaceiro Arcano', '2024', 'Ilusão e encantamento de bolso.'),
+      SUB('Inquisitivo', 'Xanathar', 'Olho que lê mentiras e pontos fracos.'),
+      SUB('Mestre da Mente', 'Xanathar', 'Manipula pessoas e ajuda aliados de longe.'),
+      SUB('Batedor', 'Xanathar', 'Explorador veloz, difícil de encurralar.'),
+      SUB('Espadachim', 'Xanathar', 'Duelo elegante: furtivo sem precisar se esconder.')],
+    'Mago': [SUB('Evocação', '2024', 'Explosões que poupam os amigos.'),
+      SUB('Abjuração', '2024', 'Escudos e proteções arcanas.'),
+      SUB('Ilusão', '2024', 'Realidade é sugestão.'),
+      SUB('Necromancia', '2024', 'Comanda os mortos e rouba vida.'),
+      SUB('Magia de Guerra', 'Xanathar', 'Mago de campo de batalha: defesa e iniciativa afiadas.')],
+    'Monge': [SUB('Mão Aberta', '2024', 'Rajada que derruba, empurra e cala a reação.'),
+      SUB('Guerreiro dos Elementos', '2024', 'Golpes elementais com alcance — terra, pedra e tremor.'),
+      SUB('Sombra', '2024', 'Escuridão e teleporte entre sombras.'),
+      SUB('Misericórdia', '2024', 'Cura e envenena com os punhos.'),
+      SUB('Mestre Bêbado', 'Xanathar', 'Estilo cambaleante impossível de prever.'),
+      SUB('Kensei', 'Xanathar', 'A arma como extensão do corpo e da meditação.'),
+      SUB('Alma Solar', 'Xanathar', 'Raios de luz radiante saindo das mãos.')],
+    'Paladino': [SUB('Juramento de Devoção', '2024', 'O cavaleiro clássico da luz.'),
+      SUB('Juramento dos Anciões', '2024', 'Guardião da vida e da natureza.'),
+      SUB('Juramento de Vingança', '2024', 'Caçador implacável do mal maior.'),
+      SUB('Juramento de Conquista', 'Xanathar', 'Medo e domínio: o tirano de armadura brilhante.'),
+      SUB('Juramento de Redenção', 'Xanathar', 'Paz primeiro; a espada só quando não há outro caminho.')],
+    'Patrulheiro': [SUB('Caçador', '2024', 'Especialista em derrubar presas grandes e numerosas.'),
+      SUB('Mestre das Feras', '2024', 'Companheiro animal que luta ao seu lado.'),
+      SUB('Andarilho Feérico', '2024', 'Magia feérica e charme de outro mundo.'),
+      SUB('Perseguidor Sombrio', 'Xanathar', 'Caçador da escuridão: invisível para visão no escuro.'),
+      SUB('Andarilho do Horizonte', 'Xanathar', 'Teleporte curto e dano de força entre planos.'),
+      SUB('Caçador de Monstros', 'Xanathar', 'Estuda a presa e anula os truques dela.')],
+    'Artífice': [SUB('Alquimista', 'Expansões', 'Elixires experimentais para cada situação.'),
+      SUB('Armeiro', 'Expansões', 'Armadura arcana que vira arma.'),
+      SUB('Artilheiro', 'Expansões', 'Canhão arcano portátil.'),
+      SUB('Ferreiro de Batalha', 'Expansões', 'Defensor de aço que luta ao seu lado.')],
+  };
+  const subclassesFor = (clsName, edition) => (SUBCLASSES[clsName] || [])
+    .filter((s) => edition === 'xanathar' || edition === 'expansoes' || s.book !== 'Xanathar');
+  const BG = (name, abilities, featName, featDesc, skills, tool, items, gold) =>
+    ({ name, abilities, featName, featDesc, skills, tool, items, gold });
+  const BACKGROUNDS = [
+    BG('Acólito', ['INT', 'SAB', 'CAR'], 'Iniciado em Magia (Clérigo)', 'Dois truques de clérigo e Curar Ferimentos 1x por descanso longo.', ['Intuição', 'Religião'], 'Suprimentos de caligrafia', ['Símbolo sagrado', 'Livro de orações', 'Roupas de sacerdote'], 8),
+    BG('Artesão', ['FOR', 'DES', 'INT'], 'Fabricante', 'Desconto e perícia ao fabricar itens com suas ferramentas.', ['Investigação', 'Persuasão'], 'Ferramentas de artesão', ['Ferramentas do ofício', 'Roupas de viagem'], 32),
+    BG('Charlatão', ['DES', 'CON', 'CAR'], 'Habilidoso', 'Proficiência em três perícias ou ferramentas à escolha.', ['Enganação', 'Prestidigitação'], 'Kit de falsificação', ['Roupas finas', 'Disfarce simples'], 15),
+    BG('Criminoso', ['DES', 'CON', 'INT'], 'Alerta', 'Iniciativa maior e difícil ser surpreendido.', ['Furtividade', 'Prestidigitação'], 'Ferramentas de ladrão', ['Pé de cabra', 'Roupas escuras com capuz'], 16),
+    BG('Artista', ['FOR', 'DES', 'CAR'], 'Músico', 'Inspira aliados com uma canção nos descansos.', ['Acrobacia', 'Atuação'], 'Instrumento musical', ['Instrumento musical', 'Traje de palco'], 11),
+    BG('Fazendeiro', ['FOR', 'CON', 'SAB'], 'Resistente', 'PV extra a cada nível e fôlego de quem trabalha a terra.', ['Lidar com Animais', 'Natureza'], 'Ferramentas de carpinteiro', ['Foice', 'Roupas de trabalho'], 30),
+    BG('Guarda', ['FOR', 'INT', 'SAB'], 'Alerta', 'Iniciativa maior e difícil ser surpreendido.', ['Atletismo', 'Percepção'], 'Jogo de dados', ['Lança', 'Uniforme da guarda', 'Apito'], 10),
+    BG('Guia', ['DES', 'CON', 'SAB'], 'Iniciado em Magia (Druida)', 'Dois truques de druida e uma magia de 1º círculo.', ['Furtividade', 'Sobrevivência'], 'Ferramentas de cartógrafo', ['Bordão', 'Roupas de viagem', 'Mapa da região'], 3),
+    BG('Eremita', ['CON', 'SAB', 'CAR'], 'Curandeiro', 'Kit de cura mais eficiente e rerola 1 nos dados de cura.', ['Medicina', 'Religião'], 'Kit de herbalismo', ['Bordão', 'Kit de herbalismo', 'Roupas simples'], 16),
+    BG('Mercador', ['CON', 'INT', 'CAR'], 'Sortudo', 'Pontos de sorte para rerolar dados decisivos.', ['Lidar com Animais', 'Persuasão'], 'Ferramentas de navegador', ['Balança de mercador', 'Roupas de viagem'], 22),
+    BG('Nobre', ['FOR', 'INT', 'CAR'], 'Habilidoso', 'Proficiência em três perícias ou ferramentas à escolha.', ['História', 'Persuasão'], 'Jogo de xadrez', ['Roupas finas', 'Anel de sinete'], 29),
+    BG('Sábio', ['CON', 'INT', 'SAB'], 'Iniciado em Magia (Mago)', 'Dois truques de mago e uma magia de 1º círculo.', ['Arcanismo', 'História'], 'Suprimentos de caligrafia', ['Livro de notas', 'Roupas de estudioso'], 8),
+    BG('Marinheiro', ['FOR', 'DES', 'SAB'], 'Brigão de Taverna', 'Punhos que contam como arma e empurram no acerto.', ['Acrobacia', 'Percepção'], 'Ferramentas de navegador', ['Adaga', 'Corda de 15 m', 'Roupas de marinheiro'], 20),
+    BG('Escriba', ['DES', 'INT', 'SAB'], 'Habilidoso', 'Proficiência em três perícias ou ferramentas à escolha.', ['Investigação', 'Percepção'], 'Suprimentos de caligrafia', ['Pergaminhos', 'Tinta e pena', 'Roupas de escriba'], 23),
+    BG('Soldado', ['FOR', 'DES', 'CON'], 'Atacante Selvagem', 'Rerola o dano de arma uma vez por turno e fica com o maior.', ['Atletismo', 'Intimidação'], 'Jogo de dados', ['Lança', 'Uniforme', 'Insígnia da patente'], 14),
+    BG('Andarilho', ['DES', 'SAB', 'CAR'], 'Sortudo', 'Pontos de sorte para rerolar dados decisivos.', ['Intuição', 'Furtividade'], 'Ferramentas de ladrão', ['Adaga', 'Roupas de viagem', 'Mapa gasto'], 16),
+  ];
+  const ATTRS = ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'];
+  const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8];
+  const creator = { edition: '2024', species: 'Humano', cls: 'Guerreiro', background: 'Soldado',
+    attrs: { FOR: 15, DES: 13, CON: 14, INT: 10, SAB: 12, CAR: 8 },
+    bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '' };
+  function classPortrait(c, size) {
+    const [a, b] = c.colors;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${b}"/><stop offset="1" stop-color="${a}"/></linearGradient></defs>
+      <rect width="200" height="240" fill="url(#g)"/>
+      <circle cx="100" cy="86" r="52" fill="#f4e9d2" opacity=".28"/>
+      <ellipse cx="100" cy="96" rx="34" ry="40" fill="#e9d9b4"/>
+      <path d="M28 240 C36 178 66 150 100 150 C134 150 164 178 172 240 Z" fill="#2a1c10"/>
+      <path d="M62 70 Q100 30 138 70 L132 52 Q100 22 68 52 Z" fill="#2a1c10"/>
+      <text x="100" y="205" text-anchor="middle" font-size="44">${c.icon}</text>
+      <rect x="6" y="6" width="188" height="228" fill="none" stroke="#c9973f" stroke-width="5"/>
+      <rect x="14" y="14" width="172" height="212" fill="none" stroke="#f4e9d2" stroke-width="1.6" opacity=".8"/>
+    </svg>`;
+    return `<img class="class-portrait" width="${size || 120}" alt="Retrato clássico de ${esc(c.name)}" src="data:image/svg+xml;utf8,${encodeURIComponent(svg)}">`;
+  }
+  const speciesFor = (ed) => SPECIES.filter((s) => s.editions.includes(ed === 'xanathar' ? '2024' : ed));
+  const classesFor = (ed) => CLASSES.filter((c) => c.editions.includes(ed === 'xanathar' ? '2024' : ed));
+  const curSpecies = () => SPECIES.find((s) => s.name === creator.species) || speciesFor(creator.edition)[0];
+  const curClass = () => CLASSES.find((c) => c.name === creator.cls) || classesFor(creator.edition)[0];
+  const curBg = () => BACKGROUNDS.find((b) => b.name === creator.background) || BACKGROUNDS[0];
+  function finalAttrs() {
+    const out = { ...creator.attrs };
+    if (creator.bonus2) out[creator.bonus2] = Math.min(20, out[creator.bonus2] + 2);
+    if (creator.bonus1 && creator.bonus1 !== creator.bonus2) out[creator.bonus1] = Math.min(20, out[creator.bonus1] + 1);
+    return out;
+  }
+  function armorClass(cls, pack, attrs) {
+    const dex = mod(attrs.DES), wis = mod(attrs.SAB), con = mod(attrs.CON);
+    switch (pack.armor) {
+      case 'couro': return 11 + dex;
+      case 'cota': return 16;
+      case 'cota+escudo': return 18;
+      case 'monge': return 10 + dex + wis;
+      case 'sem': return cls.name === 'Bárbaro' ? 10 + dex + con : 10 + dex;
+      default: return 12;
+    }
+  }
+  function creatorBuild() {
+    const cls = curClass(), sp = curSpecies(), bg = curBg();
+    const pack = cls.packages[Math.min(creator.pack, cls.packages.length - 1)];
+    const attrs = finalAttrs();
+    const hp = Math.max(1, cls.hitDie + mod(attrs.CON));
+    const atkAbility = pack.attack.ability;
+    const skills = [...new Set([...creator.skills, ...bg.skills])];
+    const name = ($('#crName')?.value || '').trim();
+    const story = ($('#crStory')?.value || '').trim();
+    const objective = ($('#crObjective')?.value || '').trim();
+    const editionName = EDITIONS.find((e) => e.id === creator.edition)?.name || creator.edition;
+    return {
+      name, species: sp.name, cls: cls.name, subclass: creator.subclass || '', level: 1,
+      hp, maxHp: hp, ac: armorClass(cls, pack, attrs), init: mod(attrs.DES), speed: sp.speed,
+      attack: { name: pack.attack.name, bonus: 2 + mod(attrs[atkAbility]), dice: pack.attack.dice, dmgBonus: mod(attrs[atkAbility]) },
+      attrs, skillsProficient: skills,
+      extraFeatures: [
+        { level: 1, name: `Espécie: ${sp.name}`, desc: sp.trait },
+        ...cls.features.map(([n, d]) => ({ level: 1, name: n, desc: d })),
+        { level: 1, name: `Antecedente: ${bg.name} — ${bg.featName}`, desc: bg.featDesc },
+        { level: 1, name: 'Versão/livro', desc: editionName },
+        ...(creator.subclass ? [{ level: 1, name: `Caminho escolhido: ${creator.subclass}`,
+          desc: (SUBCLASSES[cls.name] || []).find((x) => x.name === creator.subclass)?.desc
+            + ' (poderes entram nos níveis de subclasse da classe, adaptado ao D&D 2024)' }] : []),
+        { level: 1, name: 'Testes de resistência', desc: cls.saves.join(' e ') },
+      ],
+      spells: [...creator.spells],
+      equipment: [...new Set([...pack.items, ...bg.items, bg.tool])],
+      gold: pack.gold + bg.gold,
+      background: `Antecedente: ${bg.name}. Alinhamento: ${creator.alignment}. ${story}`.trim(),
+      objective,
+    };
+  }
+  function creatorValidate() {
+    const name = ($('#crName')?.value || '').trim();
+    if (!name) return 'Dê um nome ao personagem criado.';
+    const values = ATTRS.map((k) => creator.attrs[k]).sort((a, b) => b - a);
+    if (JSON.stringify(values) !== JSON.stringify(STANDARD_ARRAY))
+      return 'Distribua os valores 15, 14, 13, 12, 10 e 8, um em cada atributo, sem repetir.';
+    if (creator.bonus2 === creator.bonus1) return 'O bônus +2 e o +1 do antecedente vão em atributos diferentes.';
+    const cls = curClass();
+    if (creator.skills.length > cls.skillCount)
+      return `${cls.name} escolhe ${cls.skillCount} perícias da classe (o antecedente já dá as dele).`;
+    return '';
+  }
+  function renderCreator() {
+    const root = $('#creatorApp');
+    if (!root) return;
+    const cls = curClass(), sp = curSpecies(), bg = curBg(), attrs = finalAttrs();
+    const built = creatorBuild();
+    const spellLimit = cls.spells.length ? (cls.name === 'Mago' ? 9 : 6) : 0;
+    root.innerHTML = `
+    <fieldset class="creator-step"><legend>1 · Versão / livro</legend>
+      <div class="creator-grid">${EDITIONS.map((e) => `
+        <button type="button" class="creator-card ${creator.edition === e.id ? 'selected' : ''}" data-cr-edition="${e.id}">
+          <strong>${esc(e.name)}</strong><span>${esc(e.desc)}</span></button>`).join('')}</div>
+    </fieldset>
+    <fieldset class="creator-step"><legend>2 · Espécie</legend>
+      <div class="creator-grid">${speciesFor(creator.edition).map((s) => `
+        <button type="button" class="creator-card ${creator.species === s.name ? 'selected' : ''}" data-cr-species="${esc(s.name)}">
+          <strong>${esc(s.name)}</strong><span>${esc(s.trait)}</span><em>Deslocamento ${s.speed} m</em></button>`).join('')}</div>
+    </fieldset>
+    <fieldset class="creator-step"><legend>3 · Classe</legend>
+      <div class="creator-grid classes">${classesFor(creator.edition).map((c) => `
+        <button type="button" class="creator-card class-card ${creator.cls === c.name ? 'selected' : ''}" data-cr-class="${esc(c.name)}">
+          ${classPortrait(c, 104)}<strong>${esc(c.name)}</strong><span>${esc(c.desc)}</span>
+          <em>Dado de vida d${c.hitDie} · atributo-chave ${c.primary} · resistências ${c.saves.join('/')}</em></button>`).join('')}</div>
+      <div class="creator-detail">
+        <h4>${esc(cls.icon)} ${esc(cls.name)} — habilidades do nível 1</h4>
+        ${cls.features.map(([n, d]) => `<p><strong>${esc(n)}.</strong> ${esc(d)}</p>`).join('')}
+        <label>Equipamento inicial
+          <select id="crPack">${cls.packages.map((p, i) => `<option value="${i}" ${creator.pack === i ? 'selected' : ''}>${esc(p.name)} — ${esc(p.items.join(', '))} (${p.gold} po)</option>`).join('')}</select></label>
+        <h4>🌿 Caminho / subclasse ${creator.edition === 'xanathar' ? '(inclui Xanathar adaptado ao 2024)' : ''}</h4>
+        <p class="muted small">Escolha agora o caminho que você quer seguir (os poderes entram nos níveis de subclasse) ou deixe para decidir jogando.</p>
+        <div class="creator-grid">
+          <button type="button" class="creator-card ${!creator.subclass ? 'selected' : ''}" data-cr-subclass="">
+            <strong>Decidir jogando</strong><span>O Mestre apresenta os caminhos quando chegar a hora.</span></button>
+          ${subclassesFor(cls.name, creator.edition).map((s) => `
+          <button type="button" class="creator-card ${creator.subclass === s.name ? 'selected' : ''}" data-cr-subclass="${esc(s.name)}">
+            <strong>${esc(s.name)}</strong><span>${esc(s.desc)}</span><em>${s.book === 'Xanathar' ? 'Livro de Xanathar · adaptado ao 2024' : esc(s.book)}</em></button>`).join('')}
+        </div>
+      </div>
+    </fieldset>
+    <fieldset class="creator-step"><legend>4 · Antecedente</legend>
+      <div class="creator-grid">${BACKGROUNDS.map((b) => `
+        <button type="button" class="creator-card ${creator.background === b.name ? 'selected' : ''}" data-cr-bg="${esc(b.name)}">
+          <strong>${esc(b.name)}</strong><span>Talento: ${esc(b.featName)} · Perícias: ${esc(b.skills.join(', '))}</span>
+          <em>Atributos do antecedente: ${b.abilities.join(', ')}</em></button>`).join('')}</div>
+      <div class="grid2">
+        <label>Bônus +2 do antecedente <select id="crBonus2">${bg.abilities.map((a) => `<option ${creator.bonus2 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>Bônus +1 do antecedente <select id="crBonus1">${bg.abilities.map((a) => `<option ${creator.bonus1 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+      </div>
+      <p class="muted small">Ferramenta: ${esc(bg.tool)} · itens: ${esc(bg.items.join(', '))} · ${bg.gold} peças de ouro.</p>
+    </fieldset>
+    <fieldset class="creator-step"><legend>5 · Atributos (valores 15, 14, 13, 12, 10, 8)</legend>
+      <div class="grid3">${ATTRS.map((k) => `
+        <label>${k}${k === cls.primary ? ' ★' : ''} <span class="muted small">(final ${attrs[k]}, ${signed(mod(attrs[k]))})</span>
+          <select data-cr-attr="${k}">${STANDARD_ARRAY.map((v) => `<option value="${v}" ${creator.attrs[k] === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`).join('')}</div>
+      <p class="muted small">★ atributo-chave da classe. O bônus do antecedente já está somado no valor final.</p>
+    </fieldset>
+    <fieldset class="creator-step"><legend>6 · Perícias da classe (escolha ${cls.skillCount})</legend>
+      <div class="skill-checks">${cls.skills.map((s) => `
+        <label class="check"><input type="checkbox" data-cr-skill="${esc(s)}" ${creator.skills.includes(s) ? 'checked' : ''}> ${esc(s)}${bg.skills.includes(s) ? ' <span class="muted small">(antecedente)</span>' : ''}</label>`).join('')}</div>
+      <p class="muted small">O antecedente ${esc(bg.name)} já concede: ${esc(bg.skills.join(', '))}.</p>
+    </fieldset>
+    ${cls.spells.length ? `<fieldset class="creator-step"><legend>7 · Magias iniciais (escolha até ${spellLimit})</legend>
+      <div class="skill-checks">${cls.spells.map((s) => `
+        <label class="check"><input type="checkbox" data-cr-spell="${esc(s)}" ${creator.spells.includes(s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div>
+    </fieldset>` : ''}
+    <fieldset class="creator-step"><legend>${cls.spells.length ? '8' : '7'} · Quem é você?</legend>
+      <div class="grid2">
+        <label>Nome do personagem <input id="crName" value="${esc($('#crName')?.value || '')}" placeholder="Ex.: Lyra, a Andarilha"></label>
+        <label>Alinhamento <select id="crAlignment">${['Leal e Bom', 'Neutro e Bom', 'Caótico e Bom', 'Leal e Neutro', 'Neutro', 'Caótico e Neutro', 'Leal e Mau', 'Neutro e Mau', 'Caótico e Mau']
+          .map((a) => `<option ${creator.alignment === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+      </div>
+      <label>História e personalidade <textarea id="crStory" rows="3" placeholder="De onde veio, o que teme, como fala...">${esc($('#crStory')?.value || '')}</textarea></label>
+      <label>Objetivo até o nível 10 <input id="crObjective" value="${esc($('#crObjective')?.value || '')}" placeholder="O que ele quer alcançar?"></label>
+    </fieldset>
+    <div class="creator-preview">
+      <h4>📜 Prévia da ficha</h4>
+      <p><strong>${esc(built.name || 'Sem nome ainda')}</strong> · ${esc(sp.name)} · ${esc(cls.name)} nível 1 · ${esc(bg.name)}</p>
+      <p>PV <strong>${built.maxHp}</strong> · CA <strong>${built.ac}</strong> · Iniciativa <strong>${signed(built.init)}</strong> · Deslocamento <strong>${built.speed} m</strong> · Ouro <strong>${built.gold} po</strong></p>
+      <p>Ataque: <strong>${esc(built.attack.name)} ${signed(built.attack.bonus)}</strong>, dano 1d${built.attack.dice}${signed(built.attack.dmgBonus)}</p>
+      <p>Atributos: ${ATTRS.map((k) => `${k} ${attrs[k]} (${signed(mod(attrs[k]))})`).join(' · ')}</p>
+      <p>Perícias: ${esc(built.skillsProficient.join(', ') || '—')}</p>
+      ${built.spells.length ? `<p>Magias: ${esc(built.spells.join(', '))}</p>` : ''}
+      <p>Equipamento: ${esc(built.equipment.join(', '))}</p>
+      <p class="muted small">Foto: use “Colocar minha foto” abaixo ou fique com o retrato padrão. Depois crie a senha e entre na mesa — a ficha fica salva com seu login.</p>
+      <div class="grid2">
+        <label>Crie uma senha de 8 dígitos <input id="crPassword" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+        <label>Repita a senha <input id="crPassword2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+      </div>
+    </div>`;
+    root.querySelectorAll('[data-cr-edition]').forEach((b) => b.onclick = () => {
+      creator.edition = b.dataset.crEdition;
+      if (!speciesFor(creator.edition).some((s) => s.name === creator.species)) creator.species = speciesFor(creator.edition)[0].name;
+      if (!classesFor(creator.edition).some((c) => c.name === creator.cls)) { creator.cls = classesFor(creator.edition)[0].name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; }
+      renderCreator();
+    });
+    root.querySelectorAll('[data-cr-species]').forEach((b) => b.onclick = () => { creator.species = b.dataset.crSpecies; renderCreator(); });
+    root.querySelectorAll('[data-cr-class]').forEach((b) => b.onclick = () => {
+      creator.cls = b.dataset.crClass; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = '';
+      // Sugestão inicial: maior valor no atributo-chave da classe.
+      const c = curClass();
+      const order = [c.primary, 'CON', ...ATTRS.filter((k) => k !== c.primary && k !== 'CON')];
+      order.forEach((k, i) => { creator.attrs[k] = STANDARD_ARRAY[i]; });
+      renderCreator();
+    });
+    root.querySelectorAll('[data-cr-subclass]').forEach((b) => b.onclick = () => { creator.subclass = b.dataset.crSubclass; renderCreator(); });
+    root.querySelectorAll('[data-cr-bg]').forEach((b) => b.onclick = () => {
+      creator.background = b.dataset.crBg;
+      const nb = curBg(); creator.bonus2 = nb.abilities[0]; creator.bonus1 = nb.abilities[1] || nb.abilities[0];
+      renderCreator();
+    });
+    const packSel = $('#crPack', root); if (packSel) packSel.onchange = () => { creator.pack = +packSel.value; renderCreator(); };
+    const b2 = $('#crBonus2', root), b1 = $('#crBonus1', root);
+    if (b2) b2.onchange = () => { creator.bonus2 = b2.value; renderCreator(); };
+    if (b1) b1.onchange = () => { creator.bonus1 = b1.value; renderCreator(); };
+    root.querySelectorAll('[data-cr-attr]').forEach((sel) => sel.onchange = () => {
+      const key = sel.dataset.crAttr, value = +sel.value;
+      const other = ATTRS.find((k) => k !== key && creator.attrs[k] === value);
+      if (other) creator.attrs[other] = creator.attrs[key]; // troca, nunca duplica
+      creator.attrs[key] = value;
+      renderCreator();
+    });
+    root.querySelectorAll('[data-cr-skill]').forEach((box) => box.onchange = () => {
+      const s = box.dataset.crSkill;
+      creator.skills = box.checked ? [...new Set([...creator.skills, s])] : creator.skills.filter((x) => x !== s);
+      if (creator.skills.length > curClass().skillCount) creator.skills = creator.skills.slice(-curClass().skillCount);
+      renderCreator();
+    });
+    root.querySelectorAll('[data-cr-spell]').forEach((box) => box.onchange = () => {
+      const s = box.dataset.crSpell;
+      creator.spells = box.checked ? [...new Set([...creator.spells, s])] : creator.spells.filter((x) => x !== s);
+      const limit = curClass().name === 'Mago' ? 9 : 6;
+      if (creator.spells.length > limit) creator.spells = creator.spells.slice(-limit);
+      renderCreator();
+    });
+    const al = $('#crAlignment', root); if (al) al.onchange = () => { creator.alignment = al.value; };
+    ['crName', 'crStory', 'crObjective'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.oninput = () => { const p = $('.creator-preview strong', root); if (p && id === 'crName') p.textContent = el.value.trim() || 'Sem nome ainda'; };
+    });
+  }
+  window.MesaCreator = {
+    render: renderCreator,
+    build: creatorBuild,
+    validate: creatorValidate,
+    _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor,
+      setEdition: (id) => { creator.edition = id; },
+      setClass: (name) => { creator.cls = name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; },
+      setSpecies: (name) => { creator.species = name; } },
+  };
+  bindSoundSettings();
+  renderCreator();
+})();

@@ -463,3 +463,35 @@ legend{color:#7a4a12}
 .game-header{padding:.7rem 1rem;margin-bottom:1rem}
 .game-header .seal{margin:0}
 .game-header p{margin:.25rem 0}
+
+/* Criador de personagem + ambientação sonora (mesmo pergaminho claro) */
+#creatorForm{border:1px solid #b08d4f;border-radius:14px;padding:.4rem 1rem 1rem;margin-top:.2rem;
+  background:linear-gradient(180deg,rgba(253,248,234,.85),rgba(246,234,208,.85));
+  box-shadow:inset 0 0 0 3px rgba(185,138,47,.14)}
+.creator-head h3{margin:.6rem 0 .3rem}
+.creator-step{border:1px solid #c4a15e;border-radius:14px;margin:1rem 0;padding:.8rem 1rem 1rem;
+  background:linear-gradient(180deg,#fdf8ea,#f6ead0)}
+.creator-step legend{color:#7a4a12;font-family:Georgia,serif;font-weight:700;padding:0 .4rem}
+.creator-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.6rem}
+.creator-card{display:flex;flex-direction:column;gap:.3rem;text-align:left;align-items:flex-start;
+  border:1px solid #c4a15e;border-radius:12px;padding:.7rem .85rem;background:#fdf8ea;color:var(--ink);
+  font:inherit;cursor:pointer;box-shadow:inset 0 0 0 2px rgba(185,138,47,.12)}
+.creator-card span{font-size:.9rem;color:var(--ink-soft);line-height:1.4}
+.creator-card em{font-size:.8rem;color:#7a4a12;font-style:normal;font-weight:700}
+.creator-card:hover{border-color:#b98a2f}
+.creator-card.selected{border-color:var(--ultramarine);background:#e9eef6;box-shadow:0 0 0 2px rgba(39,75,122,.35)}
+.creator-grid.classes{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.class-card{align-items:center;text-align:center}
+.class-portrait{width:104px;height:125px;object-fit:cover;border-radius:10px;border:2px solid #b98a2f;
+  box-shadow:0 6px 16px rgba(122,74,18,.28);background:#efe0bd}
+.creator-detail{margin-top:.8rem;border-top:1px dashed #c4a15e;padding-top:.6rem}
+.creator-detail h4{margin:.2rem 0 .4rem;color:#7a4a12}
+.creator-detail p{margin:.3rem 0}
+.creator-preview{border:2px solid #b98a2f;border-radius:14px;padding:.9rem 1.1rem;margin:1rem 0;
+  background:linear-gradient(180deg,#fffdf4,#f6ead0);box-shadow:inset 0 0 0 3px rgba(185,138,47,.16)}
+.creator-preview h4{margin:.1rem 0 .5rem;color:#7a4a12}
+.creator-preview p{margin:.35rem 0}
+.sound-toggle{display:flex;align-items:center;gap:.5rem;font-weight:700}
+.sound-toggle input{width:auto;margin:0}
+#soundCard input[type=range]{accent-color:#b98a2f;padding:0}
+@media(max-width:640px){.creator-grid{grid-template-columns:1fr}.class-portrait{width:92px;height:110px}}

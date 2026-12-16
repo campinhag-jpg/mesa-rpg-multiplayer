@@ -1,7 +1,7 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini e Groq só no servidor.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '';
+let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '', pendingJoin = null;
 let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
 let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
 let charFilter = ''; // busca por nome do personagem ou do jogador
@@ -76,12 +76,16 @@ if (params.get('sala')) { setMode('join'); $('#roomCode').value = params.get('sa
 function setEntryMode(m) {
   entryMode = m;
   $('#entryAccount').classList.toggle('active', m === 'account');
+  $('#entryCreate').classList.toggle('active', m === 'create');
   $('#entryImport').classList.toggle('active', m === 'import');
   $('#accountForm').hidden = m !== 'account';
+  $('#creatorForm').hidden = m !== 'create';
   $('#newCharForm').hidden = m !== 'import';
+  if (m === 'create') window.MesaCreator?.render();
   $('#loginError').textContent = '';
 }
 $('#entryAccount').onclick = () => setEntryMode('account');
+$('#entryCreate').onclick = () => setEntryMode('create');
 $('#entryImport').onclick = () => setEntryMode('import');
 let importFileDataUrl = '';
 $('#importFileBtn').onclick = () => $('#importFile').click();
@@ -136,9 +140,16 @@ function send(obj) { if (ws?.readyState === 1) ws.send(JSON.stringify(obj)); }
 $('#enterBtn').onclick = () => {
   // Desbloqueia o áudio dentro do toque (importante no iPhone).
   try { const u = new SpeechSynthesisUtterance(''); speechSynthesis.speak(u); } catch {}
+  window.MesaSound?.start(); // desbloqueia a ambientação dentro do toque
   const playerName = $('#playerName').value.trim();
   if (!playerName) { $('#loginError').textContent = 'Diga seu nome de jogador.'; return; }
-  if (entryMode === 'import') {
+  if (entryMode === 'create') {
+    const problem = window.MesaCreator?.validate() || 'Criador de personagem indisponível.';
+    if (problem) { $('#loginError').textContent = problem; return; }
+    const pin = $('#crPassword').value.trim();
+    if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
+    if (pin !== $('#crPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha de 8 dígitos nos dois campos.'; return; }
+  } else if (entryMode === 'import') {
     if (!$('#ncName').value.trim()) { $('#loginError').textContent = 'A ficha nova precisa de um nome (importe ou preencha a prévia).'; return; }
     const pin = $('#ncPassword').value.trim();
     if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
@@ -151,7 +162,10 @@ $('#enterBtn').onclick = () => {
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => {
     const base = { playerName, photo: myPhoto || undefined };
-    if (entryMode === 'import') {
+    if (entryMode === 'create') {
+      base.accountPassword = $('#crPassword').value.trim();
+      base.newCharacter = { ...window.MesaCreator.build(), photo: myPhoto };
+    } else if (entryMode === 'import') {
       const lines = (id) => $(id).value.split(/[\n;,]+/).map((x) => x.trim()).filter(Boolean);
       base.accountPassword = $('#ncPassword').value.trim();
       base.newCharacter = { name: $('#ncName').value, species: $('#ncSpecies').value,
@@ -169,13 +183,23 @@ $('#enterBtn').onclick = () => {
         spells: lines('#ncSpells'), equipment: lines('#ncEquipment'),
         background: $('#ncBackground').value, objective: $('#ncObjective').value, photo: myPhoto };
     } else { base.sheetPassword = $('#sheetPassword').value.trim(); } // servidor acha a ficha pela conta (nome + senha)
-    send(mode === 'create' ? { type:'create_room', ...base } : { type:'join_room', code: $('#roomCode').value.trim().toUpperCase(), ...base });
+    pendingJoin = mode === 'create' ? { type:'create_room', ...base } : { type:'join_room', code: $('#roomCode').value.trim().toUpperCase(), ...base };
+    send(pendingJoin);
   };
   ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
   ws.onclose = () => toast('Conexão caiu. Recarregue a página para voltar à sala.');
 };
 
 function onMessage(m) {
+  if (m.type === 'login_confirm') {
+    // Ficha antiga sem vínculo: só vincula se a pessoa confirmar que é dela.
+    if (pendingJoin && confirm(`A senha confere com a ficha antiga de ${m.charName}.\n\nEssa ficha é sua, ${pendingJoin.playerName}?`)) {
+      send({ ...pendingJoin, confirmBind: m.charId });
+    } else {
+      $('#loginError').textContent = 'Tudo bem — nenhuma ficha foi vinculada. Confira seu nome de jogador e senha, ou use “Importar ficha nova”.';
+    }
+    return;
+  }
   if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text);
     if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
   if (m.type === 'joined') {
@@ -229,7 +253,7 @@ function speakDevice(text, onDone) {
   });
   if (!phrases.length) { speaking = false; onDone?.(); }
 }
-function stopVoice() { try { speechSynthesis.cancel(); } catch {} if (audioEl) { audioEl.pause(); audioEl = null; } speaking = false; }
+function stopVoice() { try { speechSynthesis.cancel(); } catch {} if (audioEl) { audioEl.pause(); audioEl = null; } speaking = false; window.MesaSound?.duck(false); }
 // Fila de narração no aparelho: uma fala por vez, a próxima só quando a atual
 // termina (fim do áudio/voz ou duração estimada vinda do servidor).
 const narrationQueue = [];
@@ -250,12 +274,14 @@ function playNarration(n, force = false) {
 function finishNarration() {
   clearTimeout(narrationTimer); narrationTimer = null;
   narrationPlaying = false;
+  window.MesaSound?.duck(false); // ambiente volta ao volume normal
   playNextNarration();
 }
 function playNextNarration() {
   if (narrationPlaying || !narrationQueue.length) return;
   const n = narrationQueue.shift();
   narrationPlaying = true;
+  window.MesaSound?.duck(true); // ambiente abaixa para não cobrir a voz do Mestre
   currentNarrationId = n.id;
   currentNarration = n;
   playedNarrationIds.add(n.id);
@@ -527,9 +553,10 @@ function animateDice(dice) {
   hideDice();
   ov.hidden = false; $('#diceLabel').textContent = dice.label || '';
   shape.classList.toggle('crit', dice.sides === 20 && dice.result === 20);
+  window.MesaSound?.effect(dice.sides === 20 && dice.result === 20 ? 'crit' : dice.sides === 20 && dice.result === 1 ? 'fumble' : 'dice');
   shape.style.animation = 'none'; void shape.offsetWidth; shape.style.animation = '';
   let ticks = 0;
-  diceInterval = setInterval(() => { shape.textContent = 1 + Math.floor(Math.random() * dice.sides); if (++ticks > 12) { clearInterval(diceInterval); diceInterval = null; shape.textContent = dice.result; } }, 70);
+  diceInterval = setInterval(() => { shape.textContent = 1 + Math.floor(Math.random() * dice.sides); if (++ticks > 12) { clearInterval(diceInterval); diceInterval = null; shape.textContent = dice.advantage && dice.rolls?.length > 1 ? `${dice.rolls.join('/')}→${dice.result}` : dice.result; } }, 70);
   try { navigator.vibrate?.(40); } catch {}
   diceTimeout = setTimeout(hideDice, 2400);
 }
@@ -546,12 +573,23 @@ function avatar(c, cls = '') {
   const fallback = FALLBACK_ART[c.id] || GENERIC_ART;
   return `<img class="${cls}" src="${charArt(c)}" onerror="this.onerror=null;this.src='${fallback}'" alt="Retrato de ${esc(c.name)}">`;
 }
+// Nome curto do cartão do topo (pill): primeira palavra SEM pontuação
+// grudada — "Slash, o Cronista Errante" vira "Slash" (nunca "Slash,") e
+// "O Destruidor de Éons" vira "Destruidor" (nunca só "O"). O nome completo
+// continua no title do cartão e em todas as outras telas.
+function shortCharName(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  if (parts.length > 1 && /^(o|a|os|as)$/i.test(parts[0])) i = 1;
+  return (parts[i] || '').replace(/[,.;:!?]+$/, '') || String(name || '');
+}
 function currentCharId() {
   if (!state) return null;
   return state.combat ? state.combat.order[state.combat.idx]?.charId : state.turnOrder[state.turnIdx];
 }
 function render() {
   if (!state || !me) return;
+  window.MesaSound?.observeState(state); // ambiente por cena + efeitos pelo registro
   const myPlayer = state.players[me.playerId];
   const myChar = state.characters[myPlayer?.charId];
   $('#meLabel').textContent = `${myPlayer?.name} (${myChar?.name})${isHost() ? ' · anfitrião' : ''}`;
@@ -580,13 +618,23 @@ function render() {
   }
   if ($('#scenePlace')) $('#scenePlace').textContent = state.scene?.title || 'Cena atual';
   if ($('#sceneDesc')) $('#sceneDesc').textContent = state.scene?.description || state.scene?.text || '';
+  // Sugestões do Mestre são SÓ de quem está no turno agora: quem aguarda
+  // não vê sugestão nenhuma (nem as do turno anterior de outro jogador,
+  // ex.: flerte do Daichi aparecendo para o Slash no turno do Vayl). O
+  // servidor já filtra por espectador; esta é a trava do cliente também.
+  const suggestionsMine = state.phase !== 'lobby' && state.phase !== 'order'
+    && currentCharId() === myPlayer?.charId;
   if ($('#sceneSuggestions')) {
-    $('#sceneSuggestions').innerHTML = (state.scene?.suggestions || []).map((s) =>
-      `<button class="btn dark small" data-suggestion="${esc(s)}" type="button">💡 ${esc(s)}</button>`).join('');
+    $('#sceneSuggestions').innerHTML = suggestionsMine
+      ? (state.scene?.suggestions || []).map((s) =>
+        `<button class="btn dark small" data-suggestion="${esc(s)}" type="button">💡 ${esc(s)}</button>`).join('')
+      : '';
     document.querySelectorAll('[data-suggestion]').forEach((b) => b.onclick = () => {
       $('#actionText').value = b.dataset.suggestion; $('#actionText').focus();
     });
   }
+  if ($('#sceneSuggestionsLabel'))
+    $('#sceneSuggestionsLabel').hidden = !suggestionsMine || !(state.scene?.suggestions?.length);
   // Mapa-múndi de Verkalis: marcador "vocês estão aqui", reinos com legenda
   // e planta interna da taverna quando o grupo está nela.
   if (state.scene?.map) {
@@ -641,8 +689,8 @@ function render() {
   if (startRow) startRow.hidden = state.phase !== 'lobby';
   renderCampaignBox();
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
-    `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
-     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
+    `<span class="pill">${avatar(c)}<strong title="${esc(c.name)}">${esc(shortCharName(c.name))}</strong>
+     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.dead ? ' · 💀 MORTO' : c.hp <= 0 ? (c.stable ? ' · 🩹 estabilizado' : ' · 💀 caído') : ''}${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
   $('#voiceBox').innerHTML = (state.voice?.azure
     ? `Voz do Mestre: <strong>Azure ${esc(state.voice.azureVoice)}</strong> (região ${esc(state.voice.azureRegion)}), gerada no servidor e sincronizada para todos.`
     : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.')
@@ -875,8 +923,14 @@ function renderLibraryBox() {
       <input id="importCharsInput" type="file" accept="application/json,.json" hidden>
     </div>
     <div class="host-saves">
-      <h4>👑 Painel do anfitrião — resetar e organizar saves</h4>
-      <p class="muted small">Só você (anfitrião) vê e usa este painel. Resetar ficha volta ao nível 1 com 0 XP e PV cheio, mantendo nome e foto (ou limpe a foto). Zerar XP mantém o nível.</p>
+      <h4>👑 Painel do anfitrião — autonomia total da sala</h4>
+      <p class="muted small">Só você (anfitrião) vê e usa este painel, e o servidor valida cada ação. Aqui você <strong>revive quem morreu</strong>, levanta/cura quem caiu, ajusta PV/XP/nível, move o turno, cancela teste pendente e encerra o combate. Resetar ficha volta ao nível 1 com 0 XP e PV cheio, mantendo nome e foto (ou limpe a foto). Zerar XP mantém o nível.</p>
+      <div class="row wrap">
+        <button class="btn gold" id="hostNextTurnBtn" type="button">⏭️ Avançar turno</button>
+        <button class="btn dark" id="hostClearTestBtn" type="button">🧹 Cancelar teste pendente</button>
+        <button class="btn dark danger" id="hostEndCombatBtn" type="button">🏳️ Encerrar combate</button>
+      </div>
+      <p class="muted small">👇 Em cada ficha abaixo: <strong>✨ Reviver</strong> (1 PV ou PV cheio), estabilizar, curar, ajustar PV, limpar condições e passar a vez para o personagem.</p>
       <div class="row wrap">
         <button class="btn dark" id="resetXpAllBtn" type="button">⭐ Zerar XP de todos</button>
         <button class="btn dark" id="resetAllCharsBtn" type="button">↺ Resetar todas as fichas</button>
@@ -939,6 +993,13 @@ function bindHostSaves() {
     else if (action === 'set_level') { const level = +document.getElementById('level-' + id)?.value || 1;
       if (confirm(`Ajustar ${name} para o nível ${level}?`)) hostSave(action, { characterId: id, level }); }
     else if (action === 'restore_resources') hostSave(action, { characterId: id });
+    else if (action === 'revive_character') { if (confirm(`Reviver/levantar ${name} com 1 PV?`)) hostSave(action, { characterId: id, hp: 1 }); }
+    else if (action === 'revive_full') { if (confirm(`Reviver/levantar ${name} com PV cheio?`)) hostSave('revive_character', { characterId: id, full: true }); }
+    else if (action === 'stabilize_character') hostSave(action, { characterId: id });
+    else if (action === 'heal_character') hostSave(action, { characterId: id, amount: +document.getElementById('heal-' + id)?.value || 1 });
+    else if (action === 'set_hp') hostSave(action, { characterId: id, hp: +document.getElementById('hp-' + id)?.value || 0 });
+    else if (action === 'clear_conditions') hostSave(action, { characterId: id });
+    else if (action === 'move_turn') hostSave(action, { characterId: id });
     else if (action === 'reset_password') { if (confirm(`Gerar uma senha temporária nova para a ficha de ${name}? A senha atual para de funcionar e a temporária aparece uma única vez, só para você.`))
       hostSave(action, { characterId: id, confirm: true }); }
     else if (action === 'rename_character') { const novo = prompt('Novo nome do personagem:', name);
@@ -953,6 +1014,12 @@ function bindHostSaves() {
       else if (confirm(`Apagar a ficha salva de ${name}?`)) hostSave(action, { characterId: id, confirm: true });
     }
   });
+  const nextTurn = $('#hostNextTurnBtn');
+  if (nextTurn) nextTurn.onclick = () => hostSave('next_turn');
+  const clearTest = $('#hostClearTestBtn');
+  if (clearTest) clearTest.onclick = () => hostSave('clear_pending_test');
+  const endCombat = $('#hostEndCombatBtn');
+  if (endCombat) endCombat.onclick = () => { if (confirm('Encerrar o combate agora? Quem caiu continua caído até ser estabilizado/curado; quem morreu pode ser revivido no painel.')) hostSave('end_combat', { confirm: true }); };
   const snapCreate = $('#snapshotCreateBtn');
   if (snapCreate) snapCreate.onclick = () => {
     const name = $('#snapshotName')?.value.trim();
@@ -1000,7 +1067,7 @@ function hostCharActionsHtml(c) {
   const info = (hostSaves?.characters || []).find((x) => x.id === c.id) || c;
   return `<div class="host-char-actions">
     <h4>👑 Ações do anfitrião nesta ficha</h4>
-    <p class="muted small">${info.core ? 'Personagem principal · ' : ''}${c.xp || 0} XP · ${c.hp}/${c.maxHp} PV ·
+    <p class="muted small">${info.core ? 'Personagem principal · ' : ''}${c.dead ? '💀 MORTO · ' : c.hp <= 0 ? (c.stable ? '🩹 estabilizado · ' : '💀 caído · ') : ''}${c.xp || 0} XP · ${c.hp}/${c.maxHp} PV ·
       ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(charOwnerName(c))}${info.hasPassword ? ' · 🔐 com senha' : ''} ·
       atualizado: ${info.savedAt ? new Date(info.savedAt).toLocaleString('pt-BR') : '—'}</p>
     <div class="row wrap save-actions">
@@ -1009,7 +1076,16 @@ function hostCharActionsHtml(c) {
       <button class="btn dark small" data-host="set_xp" data-id="${c.id}" type="button">Ajustar XP</button>
       <label class="mini">Nível <input type="number" min="1" max="10" value="${c.level}" id="level-${c.id}"></label>
       <button class="btn dark small" data-host="set_level" data-id="${c.id}" type="button">Ajustar nível</button>
+      <button class="btn gold small" data-host="revive_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">✨ Reviver (1 PV)</button>
+      <button class="btn gold small" data-host="revive_full" data-id="${c.id}" data-name="${esc(c.name)}" type="button">✨ Reviver PV cheio</button>
+      <button class="btn dark small" data-host="stabilize_character" data-id="${c.id}" type="button">🩹 Estabilizar</button>
+      <label class="mini">Curar <input type="number" min="1" value="5" id="heal-${c.id}"></label>
+      <button class="btn dark small" data-host="heal_character" data-id="${c.id}" type="button">💚 Curar</button>
+      <label class="mini">PV <input type="number" min="0" value="${c.hp}" id="hp-${c.id}"></label>
+      <button class="btn dark small" data-host="set_hp" data-id="${c.id}" type="button">Ajustar PV</button>
       <button class="btn dark small" data-host="restore_resources" data-id="${c.id}" type="button">💚 Restaurar PV/recursos</button>
+      <button class="btn dark small" data-host="clear_conditions" data-id="${c.id}" type="button">🧹 Limpar condições</button>
+      <button class="btn dark small" data-host="move_turn" data-id="${c.id}" type="button">🎯 Passar a vez</button>
       <button class="btn dark small" data-host="rename_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">📝 Renomear</button>
       <button class="btn dark small" data-host="duplicate_character" data-id="${c.id}" type="button">📄 Duplicar</button>
       <button class="btn dark small" data-host="reset_character" data-id="${c.id}" data-name="${esc(c.name)}" type="button">↺ Resetar ficha</button>
@@ -1217,7 +1293,7 @@ function renderLevelCards(myPlayer) {
         ? `<strong class="gold-text">✅ Pode subir para o nível ${p.level} agora!</strong>`
         : `⏳ Ainda não pode subir: faltam <strong>${p.missing} XP</strong> (precisa de ${p.xpNeeded} XP). O Mestre concede XP após combates, pistas e marcos.`}</p>
       <h4>Antes → depois (nível ${c.level} → ${p.level})</h4>
-      <p>PV ${c.hp}/${c.maxHp} → ${c.hp + p.hpGain}/${c.maxHp + p.hpGain} (+${p.hpGain}) · Proficiência +${c.profBonus} → +${p.profBonus}
+      <p>PV ${c.hp}/${c.maxHp} → <strong>${c.maxHp + p.hpGain}/${c.maxHp + p.hpGain} (PV cheio — subir cura automaticamente)</strong> · Proficiência +${c.profBonus} → +${p.profBonus}
       ${p.resources?.length ? `<br>Recursos: ${p.resources.map((r) => `${esc(r.name)} ${esc(r.value)}`).join(' · ')}` : ''}</p>
       ${featuresHtml(p.features, `Habilidades novas no nível ${p.level}`)}
       ${choices}
@@ -1230,11 +1306,11 @@ function renderLevelCards(myPlayer) {
   }).join('');
   const chosen = (id) => document.querySelector(`input[name="choice-${id}"]:checked`)?.value;
   document.querySelectorAll('[data-levelup]').forEach((b) => b.onclick = () => {
-    if (confirm('Subir de nível agora? A ficha é atualizada automaticamente com as habilidades novas.'))
+    if (confirm('Subir de nível agora? Você cura até o PV cheio, os recursos voltam e a ficha atualiza com as habilidades novas.'))
       send({ type: 'level_up', characterId: b.dataset.levelup, choiceId: chosen(b.dataset.levelup) });
   });
   document.querySelectorAll('[data-levelup-host]').forEach((b) => b.onclick = () => {
-    if (confirm('Conceder o nível? A ficha do personagem é atualizada automaticamente.'))
+    if (confirm('Conceder o nível? O personagem cura até o PV cheio (levanta se estava caído/morto), os recursos voltam e a ficha atualiza.'))
       send({ type: 'level_up', characterId: b.dataset.levelupHost, choiceId: chosen(b.dataset.levelupHost), milestone: true });
   });
 }
@@ -1356,15 +1432,35 @@ function renderCombat(myPlayer) {
   const box = $('#combatBox');
   if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">Sem combate agora. Antes de lutar, o Mestre contextualiza: vocês podem conversar, se esconder, fugir — ou tocar em "Entrar em combate" na aba Campanha.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
   const entry = state.combat.order[state.combat.idx];
-  const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId;
-  box.innerHTML = `<h3>⚔️ Combate — vez de ${esc(entry.label)}</h3>
-    <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => i === state.combat.idx ? `<span class="init-current">▶ ${esc(o.label)} (${o.init})</span>` : `${esc(o.label)} (${o.init})`).join(' → ')}</p>
+  const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId && !entry.surprised;
+  const ambush = state.combat.ambush;
+  const ambushBanner = ambush ? `<p class="notice">🫥 <strong>Emboscada ${ambush.side === 'players' ? 'do grupo' : 'dos inimigos'}:</strong> Furtividade ${ambush.stealthTotal} contra Percepção passiva. ${ambush.surprisedIds?.length ? 'Quem foi surpreendido perde o primeiro turno, sem reação.' : 'Ninguém foi surpreendido.'} ${ambush.advantagePending ? 'Primeiro golpe do emboscador com <strong>vantagem</strong> (2d20, fica o maior).' : ambush.firstStrikeDone ? 'Primeiro golpe da emboscada já foi resolvido.' : 'Sem vantagem de emboscada.'}</p>` : '';
+  box.innerHTML = `<h3>⚔️ Combate — vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}</h3>
+    ${ambushBanner}
+    <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => i === state.combat.idx ? `<span class="init-current">▶ ${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}</span>` : `${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(' → ')}</p>
     <h4>👹 Inimigos nesta luta</h4>` +
     state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
-      <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
+      <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
+    (() => {
+      const fallen = Object.values(state.characters).filter((c) => c.present && c.id !== myPlayer.charId && (c.hp <= 0 || c.dead));
+      if (!fallen.length) return '';
+      const mine = state.characters[myPlayer.charId];
+      const canHelp = myTurn && (mine?.hp ?? 0) > 0 && !mine?.dead;
+      return `<h4>🆘 Amigos caídos — como levantar</h4>` + fallen.map((c) => `<div class="monster">
+        <span class="monster-name"><strong>${esc(c.name)}</strong> · ${c.dead ? '💀 MORTO' : c.stable ? '🩹 estabilizado a 0 PV' : `💀 caído a 0 PV (morte: ${c.deathSaves?.s || 0} sucessos, ${c.deathSaves?.f || 0} falhas)`}</span>
+        ${canHelp ? `<span class="row wrap">
+          ${c.dead ? `<button class="btn gold small" data-help="revive" data-target="${c.id}" type="button">✨ Reviver (magia da ficha)</button>`
+            : `<button class="btn gold small" data-help="stabilize" data-target="${c.id}" type="button">🩹 Estabilizar</button>
+               <button class="btn gold small" data-help="heal_spell" data-target="${c.id}" type="button">💚 Curar com magia</button>
+               <button class="btn gold small" data-help="potion" data-target="${c.id}" type="button">🧪 Dar poção</button>`}
+        </span>` : `<span class="muted small">${c.dead ? 'Magia de reviver de um aliado ou anfitrião em Configurações → Reviver.' : 'No seu turno: estabilize, cure com magia ou dê uma poção. O anfitrião também levanta em Configurações.'}</span>`}
+      </div>`).join('');
+    })() +
     (myTurn && (state.characters[myPlayer.charId]?.hp ?? 1) <= 0
-      ? `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV: 10+ sucesso, 3 sucessos estabiliza, 3 falhas morre, 20 natural levanta com 1 PV.</p>`
+      ? (state.characters[myPlayer.charId]?.dead
+        ? `<p class="notice">💀 Você morreu. Um aliado com magia de reviver pode te levantar, ou o anfitrião reviva em <strong>Configurações → Painel do anfitrião → ✨ Reviver</strong>.</p>`
+        : `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV e tem até 3 chances, uma por turno: qualquer sucesso (10+) levanta com 1 PV; só morre com 3 falhas. A rolagem é automática no seu turno. Aliados podem estabilizar/curar nos botões acima no turno deles.</p>`)
       : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">🏃 Fugir do combate</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
   document.querySelectorAll('[data-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attack }));
@@ -1372,5 +1468,7 @@ function renderCombat(myPlayer) {
   const pb = $('#passBtn'); if (pb) pb.onclick = () => send({ type:'pass' });
   const fb = $('#fleeBtn'); if (fb) fb.onclick = () => send({ type:'flee' });
   const dsb = $('#deathSaveBtn'); if (dsb) dsb.onclick = () => send({ type:'death_save' });
+  document.querySelectorAll('[data-help]').forEach((b) => b.onclick = () =>
+    send({ type: 'help_ally', mode: b.dataset.help, targetId: b.dataset.target }));
 }
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};

@@ -41,13 +41,22 @@
     <label id="codeWrap" hidden>Código da sala <input id="roomCode" placeholder="Ex.: K7QX2P" style="text-transform:uppercase"></label>
     <div class="row entry-tabs" role="tablist" aria-label="Como você entra">
       <button id="entryAccount" class="tab active" type="button">🔐 Já tenho conta</button>
-      <button id="entryImport" class="tab" type="button">📥 Importar ficha nova</button>
+      <button id="entryCreate" class="tab" type="button">🧙 Criar personagem</button>
+      <button id="entryImport" class="tab" type="button">📥 Importar ficha</button>
     </div>
     <div id="accountForm">
       <label>🔐 Senha da ficha (8 dígitos)
         <input id="sheetPassword" type="password" inputmode="numeric" autocomplete="current-password"
           maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
       <p class="muted small">Entre com seu <strong>nome de jogador + senha</strong> e sua ficha salva volta exatamente de onde parou — nível, XP, foto e edições. As fichas dos outros jogadores só aparecem dentro da sala.</p>
+    </div>
+    <div id="creatorForm" hidden>
+      <div class="creator-head">
+        <h3>🧙 Criar personagem</h3>
+        <p class="muted small">Crie aqui mesmo, passo a passo, no espírito do Livro do Jogador: escolha a <strong>versão/livro</strong>, a <strong>espécie</strong>, a <strong>classe</strong>, o <strong>antecedente</strong>, distribua os atributos e escolha perícias, magias e equipamento. A ficha nasce pronta e jogável, salva com seu login e senha.</p>
+        <p class="muted small">Prefere montar fora? Recomendamos o <a href="https://www.dndbeyond.com/characters" target="_blank" rel="noopener noreferrer">D&amp;D Beyond</a> — depois importe o PDF na aba 📥 Importar ficha.</p>
+      </div>
+      <div id="creatorApp"></div>
     </div>
     <div id="newCharForm" hidden>
         <div class="import-box">
@@ -166,7 +175,7 @@
         <img id="sceneImage" src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
         <figcaption><strong id="scenePlace">A Taverna do Javali Dourado</strong><span id="sceneDesc"></span></figcaption>
       </figure>
-      <p class="muted small">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
+      <p class="muted small" id="sceneSuggestionsLabel">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
       <div id="sceneSuggestions" class="row wrap"></div>
     </div>
     <div class="game-side">
@@ -283,6 +292,20 @@
         <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
       </div>
     </div>
+    <div class="card" id="soundCard">
+      <h3>🎵 Ambientação sonora</h3>
+      <p class="muted small">Música e sons de ambiente gerados no seu aparelho (taverna com murmúrios, floresta, dungeon), criaturas e efeitos de golpe, crítico, queda e subida de nível. O ambiente abaixa sozinho enquanto o Mestre narra, para nunca cobrir a voz dele. Cada jogador ajusta no próprio aparelho.</p>
+      <label class="sound-toggle"><input id="soundEnabled" type="checkbox" checked> Sons ligados</label>
+      <label>🎶 Volume da música/ambiente <span id="ambienceVolLabel"></span>
+        <input id="ambienceVolume" type="range" min="0" max="100" value="35"></label>
+      <label>💥 Volume dos efeitos <span id="effectsVolLabel"></span>
+        <input id="effectsVolume" type="range" min="0" max="100" value="60"></label>
+      <div class="row wrap">
+        <button id="testAmbienceBtn" class="btn dark" type="button">▶ Ouvir ambiente da cena</button>
+        <button id="testEffectsBtn" class="btn dark" type="button">💥 Testar efeitos</button>
+      </div>
+      <p class="muted small" id="soundStatus">Ambiente atual: taverna.</p>
+    </div>
     <div class="card">
       <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
       <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
@@ -300,6 +323,7 @@
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
+<script src="/creator-sound.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
