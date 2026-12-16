@@ -42,6 +42,22 @@ const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct';
 const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
+// Imagens geradas (cenário novo / NPC ou criatura sem retrato presente):
+// Cloudflare Workers AI (FLUX) quando configurada no Render; sem ela,
+// Pollinations de reserva; arte local por último. Token só em env — nunca
+// no código, no chat nem na tela. *_BASE_URL é só para testes com mock.
+const CLOUDFLARE_ACCOUNT_ID = String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+const CLOUDFLARE_API_TOKEN = String(process.env.CLOUDFLARE_API_TOKEN || '').trim();
+const CLOUDFLARE_IMAGE_MODEL = /^@cf\/[A-Za-z0-9._/-]+$/.test(process.env.CLOUDFLARE_IMAGE_MODEL || '')
+  ? process.env.CLOUDFLARE_IMAGE_MODEL : '@cf/black-forest-labs/flux-1-schnell';
+const CLOUDFLARE_BASE = (/^https?:\/\/[^\s]+$/.test(process.env.CLOUDFLARE_API_BASE_URL || '')
+  ? process.env.CLOUDFLARE_API_BASE_URL : 'https://api.cloudflare.com/client/v4').replace(/\/$/, '');
+const CLOUDFLARE_IMAGE_DAILY_LIMIT = Math.max(1, Math.min(1000,
+  Number(process.env.CLOUDFLARE_IMAGE_DAILY_LIMIT || 120) || 120));
+const CLOUDFLARE_TIMEOUT_MS = Math.max(1000, Number(process.env.CLOUDFLARE_TIMEOUT_MS || 30000));
+const POLLINATIONS_BASE = (/^https?:\/\/[^\s]+$/.test(process.env.POLLINATIONS_BASE_URL || '')
+  ? process.env.POLLINATIONS_BASE_URL : 'https://image.pollinations.ai').replace(/\/$/, '');
+const POLLINATIONS_TIMEOUT_MS = Math.max(1000, Number(process.env.POLLINATIONS_TIMEOUT_MS || 25000));
 // Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o próximo
 // provedor (ou o roteirizado) assume na hora. (Testes encurtam via ambiente.)
 const GROQ_TIMEOUT_MS = Math.max(200, Number(process.env.GROQ_TIMEOUT_MS || 6000));
@@ -1911,9 +1927,191 @@ function setStage(room, idx) {
   remember(room, `O grupo chegou a ${stages[story.stage].place}.`);
   return stages[story.stage];
 }
+// ---------- Geração de imagem: Cloudflare → Pollinations → arte local ----------
+// A interpretação manda: quem está em cena aparece com a imagem REAL dele
+// (foto do jogador, retrato oficial da Marta/Élio/goblin). Imagem nova só é
+// gerada quando o jogo realmente precisa (cenário novo, NPC/criatura sem
+// retrato presente). O servidor gera, valida os bytes e cacheia por
+// prompt/seed — placeholder de rate limit nunca chega ao jogador.
+const TABLE_IMAGE_STYLE = 'same visual style as the table official portraits: live-action photorealistic '
+  + 'cinematic classic fantasy film still, warm amber tavern and torch light, golden highlights against '
+  + 'cool shadows, muted medieval color palette, richly detailed natural materials and textures, '
+  + 'absolutely no anime, no manga, no cartoon, no illustration, no digital painting, no CGI game render';
+const generatedImageSpecs = new Map(); // key -> {prompt, seed, width, height, kind}
+const generatedImageCache = new Map(); // key -> {buf, type, provider, at}
+const generatedImageInflight = new Map(); // key -> Promise
+const imageGenState = { day: '', used: 0, lastProvider: null, lastError: null, cooldownUntil: 0 };
+function imageDayKey(now = Date.now()) { return new Date(now).toISOString().slice(0, 10); }
+function imagePublicStatus() {
+  const configured = !!(CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_API_TOKEN);
+  if (imageGenState.day !== imageDayKey()) { imageGenState.day = imageDayKey(); imageGenState.used = 0; }
+  return { cloudflare: configured,
+    imageProvider: configured ? 'cloudflare' : 'pollinations',
+    imageModel: configured ? CLOUDFLARE_IMAGE_MODEL : 'pollinations-flux',
+    imageDailyLimit: CLOUDFLARE_IMAGE_DAILY_LIMIT,
+    imageUsedToday: imageGenState.used,
+    imageCacheSize: generatedImageCache.size,
+    imageLastProvider: imageGenState.lastProvider,
+    imageLastError: imageGenState.lastError,
+    imageCoolingDown: Date.now() < imageGenState.cooldownUntil };
+}
+function registerGeneratedImage(spec) {
+  const clean = { prompt: String(spec.prompt || '').slice(0, 4000),
+    seed: Math.max(1, Math.round(Number(spec.seed) || 1)),
+    width: Math.round(Number(spec.width) || 1024), height: Math.round(Number(spec.height) || 1024),
+    kind: spec.kind === 'scene' ? 'scene' : 'portrait' };
+  const key = crypto.createHash('sha256')
+    .update(JSON.stringify([CLOUDFLARE_IMAGE_MODEL, clean])).digest('hex').slice(0, 32);
+  if (!generatedImageSpecs.has(key)) {
+    generatedImageSpecs.set(key, clean);
+    while (generatedImageSpecs.size > 400) {
+      const oldest = generatedImageSpecs.keys().next().value;
+      if (oldest === key) break;
+      generatedImageSpecs.delete(oldest);
+    }
+  }
+  return `/api/generated-image/${key}.jpg`;
+}
+function imageDimensions(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 24) return null;
+  // PNG: IHDR
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
+    return { type: 'image/png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  // JPEG: marcadores SOF0/SOF2
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let at = 2;
+    while (at + 9 < buf.length) {
+      if (buf[at] !== 0xff) { at++; continue; }
+      const marker = buf[at + 1];
+      if (marker === 0xc0 || marker === 0xc2)
+        return { type: 'image/jpeg', height: buf.readUInt16BE(at + 5), width: buf.readUInt16BE(at + 7) };
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
+      const len = buf.readUInt16BE(at + 2);
+      if (len < 2) break;
+      at += 2 + len;
+    }
+    return null;
+  }
+  // WebP: VP8X
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP'
+      && buf.toString('ascii', 12, 16) === 'VP8X' && buf.length >= 30)
+    return { type: 'image/webp', width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+  return null;
+}
+function validGeneratedBytes(buf, spec, provider) {
+  if (!Buffer.isBuffer(buf) || buf.length < 30000 || buf.length > 10 * 1024 * 1024) return null;
+  const dims = imageDimensions(buf);
+  if (!dims || !dims.width || !dims.height) return null;
+  const ratio = dims.width / dims.height;
+  if (provider === 'cloudflare') {
+    // FLUX schnell devolve quadrado grande (cena é recortada pelo CSS).
+    if (dims.width < 900 || dims.height < 900) return null;
+  } else if (spec.kind === 'scene') {
+    // Pollinations: só o 1280x720 pedido. Placeholder de rate limit
+    // (abelha) é menor/fora de proporção e é recusado aqui, no servidor.
+    if (dims.width < 1200 || dims.height < 650 || ratio < 1.5 || ratio > 2.05) return null;
+  } else if (dims.width < 900 || dims.height < 900 || ratio < 0.88 || ratio > 1.14) return null;
+  return dims.type;
+}
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try { return await fetch(url, { ...options, signal: controller.signal }); }
+  finally { clearTimeout(timer); }
+}
+async function cloudflareImage(spec) {
+  if (!CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) return null;
+  if (imageGenState.day !== imageDayKey()) { imageGenState.day = imageDayKey(); imageGenState.used = 0; }
+  if (Date.now() < imageGenState.cooldownUntil
+      || imageGenState.used >= CLOUDFLARE_IMAGE_DAILY_LIMIT) {
+    imageGenState.lastError = 'limite diário de imagens da Cloudflare atingido (reserva silenciosa)';
+    return null;
+  }
+  imageGenState.used += 1; // conta a tentativa: cota respeitada mesmo em erro
+  try {
+    const res = await fetchWithTimeout(
+      `${CLOUDFLARE_BASE}/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,
+      { method: 'POST',
+        headers: { authorization: `Bearer ${CLOUDFLARE_API_TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: spec.prompt, seed: spec.seed, steps: 4 }) },
+      CLOUDFLARE_TIMEOUT_MS);
+    if (res.status === 429) {
+      const midnight = new Date(); midnight.setUTCHours(24, 0, 0, 0);
+      imageGenState.cooldownUntil = midnight.getTime();
+      imageGenState.lastError = 'Cloudflare no limite diário (429); reserva silenciosa até amanhã (UTC)';
+      return null;
+    }
+    if (!res.ok) { imageGenState.lastError = `Cloudflare recusou a imagem (HTTP ${res.status}); reserva silenciosa`; return null; }
+    let buf;
+    if (/^image\//i.test(res.headers.get('content-type') || '')) {
+      buf = Buffer.from(await res.arrayBuffer());
+    } else {
+      const data = await res.json().catch(() => null);
+      const b64 = data?.result?.image || data?.image || '';
+      if (!b64) { imageGenState.lastError = 'Cloudflare respondeu sem imagem; reserva silenciosa'; return null; }
+      buf = Buffer.from(String(b64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
+    }
+    const type = validGeneratedBytes(buf, spec, 'cloudflare');
+    if (!type) { imageGenState.lastError = 'imagem da Cloudflare fora do padrão esperado; reserva silenciosa'; return null; }
+    imageGenState.lastProvider = 'cloudflare'; imageGenState.lastError = null;
+    return { buf, type, provider: 'cloudflare' };
+  } catch {
+    imageGenState.lastError = 'Cloudflare indisponível agora; reserva silenciosa';
+    return null;
+  }
+}
+async function pollinationsImage(spec) {
+  try {
+    const url = `${POLLINATIONS_BASE}/prompt/${encodeURIComponent(spec.prompt)}`
+      + `?width=${spec.width}&height=${spec.height}&seed=${spec.seed}&model=flux&nologo=true`;
+    const res = await fetchWithTimeout(url, { headers: { accept: 'image/*' } }, POLLINATIONS_TIMEOUT_MS);
+    if (!res.ok) { imageGenState.lastError = `Pollinations recusou a imagem (HTTP ${res.status}); arte local de reserva`; return null; }
+    const buf = Buffer.from(await res.arrayBuffer());
+    const type = validGeneratedBytes(buf, spec, 'pollinations');
+    if (!type) {
+      // Placeholder de rate limit (abelha) cai aqui e NUNCA vai para a tela.
+      imageGenState.lastError = 'Pollinations devolveu placeholder/limite; arte local de reserva';
+      return null;
+    }
+    imageGenState.lastProvider = 'pollinations';
+    if (!CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) imageGenState.lastError = null;
+    return { buf, type, provider: 'pollinations' };
+  } catch {
+    imageGenState.lastError = 'Pollinations indisponível agora; arte local de reserva';
+    return null;
+  }
+}
+async function generatedImageBytes(key) {
+  const cached = generatedImageCache.get(key);
+  if (cached) { // LRU simples: renova a posição
+    generatedImageCache.delete(key); generatedImageCache.set(key, cached);
+    return cached;
+  }
+  if (generatedImageInflight.has(key)) return generatedImageInflight.get(key);
+  const spec = generatedImageSpecs.get(key);
+  if (!spec) return null;
+  const job = (async () => {
+    const result = (await cloudflareImage(spec)) || (await pollinationsImage(spec));
+    if (result) {
+      generatedImageCache.set(key, { ...result, at: Date.now() });
+      let total = [...generatedImageCache.values()].reduce((sum, item) => sum + item.buf.length, 0);
+      while (generatedImageCache.size > 60 || total > 48 * 1024 * 1024) {
+        const oldest = generatedImageCache.keys().next().value;
+        if (oldest === key) break;
+        total -= generatedImageCache.get(oldest).buf.length;
+        generatedImageCache.delete(oldest);
+      }
+    }
+    return result;
+  })().finally(() => generatedImageInflight.delete(key));
+  generatedImageInflight.set(key, job);
+  return job;
+}
 // Quadro de cena: imagem GERADA pela IA do jogo a partir da descrição da cena
-// atual (Pollinations, gratuito por URL), com cache por situação e fallback
-// local se o serviço falhar/demorar. Só regenera quando o local/situação muda.
+// atual (Cloudflare Workers AI/FLUX quando configurada; Pollinations de
+// reserva; arte local por último), com cache por situação/prompt/seed e
+// fallback local se o serviço falhar/demorar. Só regenera quando o
+// local/situação muda — retrato oficial/foto do jogador nunca regenera.
 function sceneSituation(room) {
   const story = ensureStory(room);
   if (room.combat) return `combat-${room.combat.kind || 'fight'}`;
@@ -1938,15 +2136,24 @@ const SCENE_IMAGE_STYLE = 'wide cinematic establishing shot, environment and arc
   + 'no close-up faces, no portraits, no deformed faces, no deformed hands, natural proportions, '
   + 'photorealistic, ultra detailed, 35mm cinematic lens, deep depth of field, atmospheric depth, '
   + 'dramatic natural light, rich textures, muted medieval color palette with golden highlights, '
-  + 'no text, no watermark, no logo, no cartoon, no illustration, no modern objects';
-const SCENE_IMAGE_VERSION = 'v4-cenario-detalhado-realista';
+  + 'no text, no watermark, no logo, absolutely no anime, no manga, no cartoon, no illustration, no digital painting, no CGI game render, no modern objects';
+const SCENE_IMAGE_VERSION = 'v5-estilo-mesa-cloudflare';
 function sceneImageFor(room) {
   const story = ensureStory(room), stage = stageOf(room);
   const situation = sceneSituation(room);
   // A versão entra na chave: imagem antiga em cache (rostos deformados)
   // nunca é reaproveitada depois da troca de estilo.
   const key = `${stage.id}:${situation}:${SCENE_IMAGE_VERSION}`;
-  if (story.sceneImage?.key === key && story.sceneImage.url) return story.sceneImage;
+  if (story.sceneImage?.key === key && story.sceneImage.prompt) {
+    // Re-registra a especificação (o registro é em memória; depois de um
+    // reinício a mesma cena volta a gerar/cachear sem trocar de imagem).
+    let seed = Number(story.sceneImage.seed) || 0;
+    if (!seed) { for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000; }
+    story.sceneImage.seed = seed;
+    story.sceneImage.url = registerGeneratedImage(
+      { prompt: story.sceneImage.prompt, seed, width: 1280, height: 720, kind: 'scene' });
+    return story.sceneImage;
+  }
   const situationPrompt = {
     calm: 'quiet moment before the adventure, everyday life details, smoke curling from chimneys or candles',
     celebration: 'festival lanterns and long feast tables full of food and mugs, banners, musicians as distant silhouettes seen from behind, confetti of flower petals in golden light',
@@ -1954,10 +2161,10 @@ function sceneImageFor(room) {
     'prisoner-free': 'an open iron cage with broken chains and a dropped key, warm light flooding from the doorway, straw and footprints on the stone floor, no people in foreground',
   }[situation] || (situation.startsWith('combat') ? 'tense battle scene, detailed drawn weapons, shields, armor and creature silhouettes in the midground, kicked-up dust, sparks, splintered wood and torchlight, fighters and monsters as distant dynamic silhouettes mid-motion with readable poses, overturned furniture, scattered debris and dramatic rim light'
     : situation.startsWith('encounter') ? 'tense trail or threshold, fog and long shadows, broken branches, fresh tracks and claw marks in the mud, crows taking flight, a detailed creature silhouette barely visible between trees or stone arches, danger approaching unseen' : '');
-  const prompt = `${stage.prompt}${situationPrompt ? ', ' + situationPrompt : ''}, ${SCENE_IMAGE_STYLE}`;
+  const prompt = `${stage.prompt}${situationPrompt ? ', ' + situationPrompt : ''}, ${TABLE_IMAGE_STYLE}, ${SCENE_IMAGE_STYLE}`;
   let seed = 0; for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000;
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1280&height=720&seed=${seed}&model=flux&nologo=true`;
-  story.sceneImage = { key, url, prompt, fallback: stage.image, generatedAt: Date.now() };
+  const url = registerGeneratedImage({ prompt, seed, width: 1280, height: 720, kind: 'scene' });
+  story.sceneImage = { key, url, prompt, seed, fallback: stage.image, generatedAt: Date.now() };
   return story.sceneImage;
 }
 // Retratos no quadro de cena: QUALQUER NPC ou criatura falando/mencionado
@@ -2037,16 +2244,19 @@ const escapeRegExp = (value) => String(value || '').replace(/[.*+?^${}()|[\]\\]/
 const portraitSlug = (value) => String(value || 'npc').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'npc';
 function generatedPortraitUrl(entity, campaignId = '') {
-  const subject = PORTRAIT_DESCRIPTIONS[entity.id]
+  const subject = entity.description || PORTRAIT_DESCRIPTIONS[entity.id]
     || `${entity.name}${entity.role ? `, ${entity.role}` : ''}, personagem de fantasia medieval com roupas, equipamento e expressão próprios`;
-  const prompt = `photorealistic cinematic fantasy portrait of ${subject}, head and shoulders, face clearly visible and centered, `
-    + 'expressive eyes, detailed skin, hair, fabric, leather and metal textures, characterful natural anatomy, '
-    + 'torchlit medieval environment softly blurred in the background, warm golden practical light against cool shadows, '
-    + 'muted medieval color palette, ultra detailed, 85mm portrait lens, shallow depth of field, '
-    + 'no deformed face, no extra fingers, no text, no watermark, no logo, no cartoon, no illustration, no modern objects';
-  const key = `${campaignId}:${entity.id}:${entity.name}:retrato-v1`;
+  const prompt = `live-action photorealistic cinematic fantasy portrait of ${subject}, photographed like a real film still, ${TABLE_IMAGE_STYLE}, `
+    + 'head and shoulders with the full face inside the frame, generous headroom, forehead and chin fully visible, '
+    + 'face centered and never cropped, expressive eyes, natural skin pores and imperfections, detailed hair, fabric, leather and metal textures, '
+    + 'characterful natural anatomy, torchlit medieval environment softly blurred in the background, '
+    + 'warm golden practical light against cool shadows, muted medieval color palette, ultra detailed, '
+    + '85mm portrait lens, shallow depth of field, '
+    + 'absolutely no anime, no manga, no cartoon, no illustration, no digital painting, no CGI game render, no doll-like face, '
+    + 'no deformed face, no extra fingers, no text, no watermark, no logo, no modern objects';
+  const key = `${campaignId}:${entity.id}:${entity.name}:retrato-v3-estilo-mesa`;
   let seed = 0; for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000;
-  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&seed=${seed}&model=flux&nologo=true`;
+  return registerGeneratedImage({ prompt, seed, width: 1024, height: 1024, kind: 'portrait' });
 }
 function entityPortrait(entity, campaignId = '') {
   const official = entity.id === 'marta' ? '/npc-marta.jpg'
@@ -2064,6 +2274,32 @@ function entityPortrait(entity, campaignId = '') {
     alt: `${official ? 'Retrato oficial' : 'Retrato'} de ${entity.name}` };
 }
 function npcPortrait(npc, campaignId = '') { return entityPortrait({ ...npc, kind: 'npc' }, campaignId); }
+// Retrato do personagem do JOGADOR no quadro de interação: a foto própria
+// dele manda; sem foto, retrato padrão da classe/espécie (gerado detalhado,
+// com reserva local se a geração falhar — o cliente só mostra depois de
+// validar o carregamento, nunca placeholder do serviço).
+function playerPortrait(room, c) {
+  if (!c) return null;
+  ensureCharacter(c);
+  const campaignId = campaignOf(room).id;
+  const own = validPhoto(c.photo) ? c.photo
+    : (/^\/(?!img\/)[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(String(c.photo || '')) ? c.photo : '');
+  const role = `${c.cls || 'Aventureiro'}${c.level ? ` · nível ${c.level}` : ''}`;
+  if (own) return { id: `player-${c.id}`, charId: c.id, name: c.name,
+    short: String(c.name || '').split(/[\s,]+/)[0], role, kind: 'player',
+    art: own, artFallback: DEFAULT_PHOTOS[c.id] || '/aventureiro.svg',
+    artFocus: c.photoFocus || { x: 50, y: 18 }, generated: false,
+    official: !!DEFAULT_PHOTOS[c.id] && own === DEFAULT_PHOTOS[c.id],
+    alt: `Foto de ${c.name}` };
+  const appearance = appearanceText(c);
+  const entity = { id: `player-${c.id}`, name: c.name, role, kind: 'player',
+    description: `${c.name}, ${c.species || 'aventureiro'} ${c.cls || ''} de fantasia medieval`
+      + `${c.subclass ? ` (${c.subclass})` : ''}${appearance ? `, ${appearance}` : ''}`
+      + ', roupas e equipamento típicos da classe, expressão determinada' };
+  return { ...entityPortrait(entity, campaignId), charId: c.id,
+    short: String(c.name || '').split(/[\s,]+/)[0],
+    artFallback: '/aventureiro.svg', alt: `Retrato de ${c.name}` };
+}
 function portraitRoleFromName(name, fallback = '') {
   const parts = String(name || '').split(',');
   return fallback || (parts.length > 1 ? parts.slice(1).join(',').trim() : '');
@@ -2093,14 +2329,141 @@ function portraitCandidates(room) {
   const creatures = CREATURE_PORTRAITS.map((c) => ({ ...c, kind: 'creature', aliases: [c.short, c.name] }));
   return [...combat, ...named, ...creatures];
 }
+// Criatura só entra no quadro quando está DE VERDADE na cena: falando,
+// atacando, surgindo, encarando, presente no caminho. Adjetivo, metáfora,
+// título de personagem e assunto de conversa NÃO invocam criatura —
+// "o gigante loiro de Unjatran" é o Ulfjorn, "Espírito do Lobo" é o título
+// dele, "Taverna do Javali Dourado" é o lugar, "criado por lobos" é
+// background, "caçar os goblins" é objetivo. Era o falso positivo do print
+// (Gigante + Lobo ao lado da Marta, no lugar do jogador).
+const CREATURE_PRESENT_AFTER = /^\s*(?:(?:\w+mente|colossal|enorme|faminto|faminta|selvagem|antigo|antiga|de\s+\w+)\s+){0,2}(?:surge|surgem|aparece|aparecem|avança|avançam|ataca|atacam|rosna|rosnam|grita|gritam|diz|dizem|fala|falam|pergunta|responde|corre|correm|salta|saltam|cercam?|bloqueia|encara|encaram|fareja|morde|mordem|arranha|voa|voam|pousa|sai|saem|entra|entram|está|estão|espera|esperam|observa|observam|aponta|apontam|ergue|levanta|ri|riem|chora|dorme|acorda|cai|caem|foge|fogem|persegue|perseguem|vigia|segura|empunha|mostra|abre|fecha|bate|golpeia|atira|lança|uiva|uivam|late|grunhe|silva|pisa|quebra|derruba|agarra|empurra|cospe|respira|treme|recua|avistad[oa]s?)\b/i;
+const CREATURE_PRESENT_BEFORE = /(?:\bhá|\bexistem?|\bsurge|\bsurgem|\baparece|\baparecem|\bveem|\bvê|\bavistam|\bencontram|\bdiante de (?:vocês|voce|você)|\bà frente|\bno caminho|\bna porta|\bna trilha|\bna entrada)\b[^.!?;]{0,60}$/i;
+function creatureMentionIsPresent(room, candidate, match, text) {
+  if (candidate.monsterId) return true; // em combate: está na cena
+  const start = match.index, end = match.index + match[0].length;
+  // Trecho dentro do nome/título de um personagem presente nunca é criatura.
+  for (const c of presentCharacters(room)) {
+    const names = [c.name, String(c.name || '').split(',').slice(1).join(',').trim()].filter(Boolean);
+    for (const name of names) {
+      const re = new RegExp(escapeRegExp(name), 'gi');
+      for (const nm of text.matchAll(re))
+        if (start >= nm.index && end <= nm.index + nm[0].length) return false;
+    }
+  }
+  const sentenceStart = Math.max(text.lastIndexOf('.', start - 1), text.lastIndexOf('!', start - 1),
+    text.lastIndexOf('?', start - 1), text.lastIndexOf(';', start - 1)) + 1;
+  const sentenceEndRaw = text.slice(end).search(/[.!?;]/);
+  const sentence = text.slice(sentenceStart, sentenceEndRaw < 0 ? text.length : end + sentenceEndRaw);
+  const rel = start - sentenceStart;
+  const before = sentence.slice(0, rel), after = sentence.slice(rel + match[0].length);
+  const around = `${before.slice(-70)} ${match[0]} ${after.slice(0, 70)}`;
+  // Título/metáfora/comparação/background/lugar/assunto: não está na cena.
+  if (/(?:espírito|espirito|alma|coração|coracao|olhar|fome|força|forca|nome|título|titulo|brasão|brasao|estátua|estatua|desenho|pintura|mapa|como um|como uma|feito um|feito uma|parece um|parece uma|criado por|criada por|intimidade com|língua d|lingua d|taverna do|taverna da|trilha d|pegadas? d|rastros? d|cheiro d|marcas? d|caçar|caçarem|derrotar|falar (?:sobre|d)|conta (?:sobre|d)|história d|historia d|medo d|ameaça d|ameaca d)\b[^.!?;]{0,45}$/i.test(before.slice(-90)))
+    return false;
+  if (candidate.id === 'boar' && /javali dourado/i.test(around)) return false;
+  if (candidate.id === 'goblin' && /goblins de pedra alta/i.test(around)) return false;
+  // "gigante" como descrição de pessoa/coisa: "gigante loiro", "bárbaro
+  // gigante", "sombra gigante", "estatura de gigante" — só é criatura com
+  // ação/presença própria logo em seguida.
+  if (candidate.id === 'giant') {
+    if (/(?:bárbaro|barbaro|homem|mulher|sombra|estatura|figura|porte|tamanho|força|forca)\s+$/i.test(before.slice(-40)))
+      return false;
+    if (/^\s+(?:loiro|loira|ruivo|ruiva|moreno|morena|alto|alta|de\s+(?:dois|duas|\d)|de\s+unjatran|de\s+barba)\b/i.test(after)
+      && !CREATURE_PRESENT_AFTER.test(after.replace(/^\s+\w+(?:\s+de\s+\w+)?/, ''))) return false;
+  }
+  if (candidate.id === 'wolf'
+    && /(?:espírito|espirito|alma|coração|coracao|olhar)\s+(?:do|de|da)\s+$/i.test(before.slice(-40)))
+    return false;
+  // Presença de verdade: verbo de ação/fala da criatura logo depois dela,
+  // ou percepção/presença logo antes ("há dois lobos", "veem um dragão").
+  if (CREATURE_PRESENT_AFTER.test(after.slice(0, 90))) return true;
+  if (CREATURE_PRESENT_BEFORE.test(before.slice(-90))) return true;
+  // Quantidade + lugar ("dois goblins na porta", "um lobo ao lado da trilha").
+  if (/\b(?:um|uma|dois|duas|três|tres|quatro|cinco|vários|varios|alguns|algumas)\s+$/i.test(before.slice(-30))
+    && /^\s+(?:na|no|ao lado|diante|atrás|atras|perto|sobre|entre|embaixo)\b/i.test(after)) return true;
+  return false;
+}
+// Quem está interagindo agora (para a foto do jogador entrar no quadro ao
+// lado do NPC/criatura): ator guardado na narração, teste pendente, combate
+// (atacante/alvo jogador) ou personagem nomeado na narração.
+function actingPlayer(room, text = '') {
+  const present = presentCharacters(room);
+  const byId = (id) => present.find((c) => c.id === id) || null;
+  const clash = room.combat?.lastClash;
+  const ids = [room.narration?.actorId, room.pendingTest?.charId,
+    clash?.attackerKind === 'player' ? clash.attackerId : null,
+    clash?.targetKind === 'player' ? clash.targetId : null,
+    room.combat?.order?.[room.combat.idx]?.charId, room.sceneActorId];
+  for (const id of ids) { const c = id && byId(id); if (c) return c; }
+  // Apelido/descrição da interpretação aponta para o personagem REAL do
+  // jogador, nunca para imagem aleatória de criatura: "gigante loiro",
+  // "Espírito do Lobo", "grandão/grandalhão" e "troglodita" são o Ulfjorn
+  // (foto que ele usa), não um Gigante/Lobo gerado.
+  const nickname = /\b(grandão|grandalhão|grandao|grandalhao|troglodita|gigante loir[oa]|espírito do lobo|espirito do lobo|bárbaro|barbaro)\b/i.exec(text);
+  if (nickname) {
+    const titled = present.find((c) => /espírito do lobo|espirito do lobo/i.test(c.name || '')
+      && /lobo/i.test(nickname[0]));
+    if (titled) return titled;
+    const barbarian = present.filter((c) => /bárbaro|barbaro/i.test(c.cls || ''));
+    if (barbarian.length === 1) return barbarian[0];
+    const current = byId(currentCharId(room)) || byId(room.sceneActorId);
+    if (current) return current;
+    if (barbarian.length) return barbarian[0];
+  }
+  let best = null;
+  for (const c of present) {
+    const first = String(c.name || '').split(/[\s,]+/)[0];
+    if (!first || first.length < 3) continue;
+    const match = new RegExp(`(?<![A-Za-zÀ-ÿ])${escapeRegExp(first)}(?![A-Za-zÀ-ÿ])`, 'i').exec(text);
+    if (match && (!best || match.index < best.index)) best = { c, index: match.index };
+  }
+  return best?.c || null;
+}
+// NPC nomeado só entra no quadro se estiver presente/falando/interagindo
+// na cena. Mera citação no objetivo/background não basta: Pipo sequestrado
+// citado na abertura ("resgatar o Pipo") e Bruna citada como mãe dele não
+// estão na taverna — retrato deles ali é erro (print do Gabriel).
+function npcMentionIsPresent(room, candidate, match, text) {
+  if (candidate.monsterId) return true; // em combate: presente
+  const start = match.index, end = match.index + match[0].length;
+  const sentenceStart = Math.max(text.lastIndexOf('.', start - 1), text.lastIndexOf('!', start - 1),
+    text.lastIndexOf('?', start - 1), text.lastIndexOf(';', start - 1)) + 1;
+  const sentenceEndRaw = text.slice(end).search(/[.!?;]/);
+  const sentence = text.slice(sentenceStart, sentenceEndRaw < 0 ? text.length : end + sentenceEndRaw);
+  const rel = start - sentenceStart;
+  const before = sentence.slice(0, rel), after = sentence.slice(rel + match[0].length);
+  // Citação de objetivo/background/ausência: não está na cena.
+  const absentCitation = /(?:objetivo|missão|missao|resgatar|salvar|procurar|encontrar|levaram|sequestraram|raptaram|desapareceu|desaparecido|sumiu|filho d|filha d|mãe d|mae d|pai d|falar sobre|conta sobre|ouviu falar|lembra d|saudade|preso|presa|sequestrado|sequestrada|refém|refem|cativo|cativa)\b[^.!?;]{0,60}$/i.test(before.slice(-100))
+    || /^\s*(?:foi\s+)?(?:levado|levada|sequestrado|sequestrada|raptado|raptada|preso|presa|desapareceu|sumiu)\b/i.test(after);
+  const stageId = stageOf(room).id;
+  const placeHere = candidate.place && (candidate.place === stageId
+    || (candidate.id === 'marta' && ['taverna', 'retorno'].includes(stageId))
+    || (candidate.id === 'elio' && ['taverna', 'vila'].includes(stageId))
+    || (candidate.id === 'pipo' && ['interior', 'chefe', 'retorno'].includes(stageId)));
+  // Interação direta na frase: NPC agindo/falando ou jogador falando com ele.
+  const npcActs = /^\s*(?:,\s*[^,]{0,40},)?\s*(?:diz|fala|responde|pergunta|grita|sussurra|cruza|olha|sorri|ergue|bate|seca|serve|entrega|aponta|abraça|segura|entra|surge|aparece|está|esta|espera|observa|chora|ri|acena|encara|mede|torce|procura vocês|vem|chega|volta|levanta|senta|apoia|limpa|enche|oferece|mostra|conta|explica|confessa|admite|avisa|pede|implora|retruca|cospe|negocia|anuncia|ordena|rosna)\b/i.test(after);
+  const directed = /(?:agradece|agradecer|fala|conversa|pergunta|olha|aproxima|chega|entrega|abraça|beija|intimida|encara|encurrala|agarra|paga|oferece|mostra|conta|pede|implora|saúda|sauda|cumprimenta)\b[^.!?;]{0,45}$/i.test(before.slice(-80));
+  const quoteNear = /["“«'‘][^"”»'’]{2,}["”»'’]/.test(text.slice(end, end + 260))
+    && !/[.!?]\s+[A-ZÀ-Þ]/.test(text.slice(end, end + 120).replace(/^[^.!?]*[.!?]/, ''));
+  if (absentCitation && !npcActs && !directed) return false;
+  if (placeHere) return true;
+  if (npcActs || directed) return true;
+  if (quoteNear && /(?:diz|fala|responde|pergunta|grita|sussurra|cruza|olha|sorri|ergue|bate|seca|serve|entrega|aponta|encara|mede)\b/i.test(sentence)) return true;
+  if (/\b(?:diante de vocês|diante de voce|diante de você|ao lado|na porta|no balcão|no balcao|na praça|na praca|aqui|presente)\b/i.test(after.slice(0, 80))) return true;
+  return false;
+}
 function mentionedNpcPortraits(room) {
   const text = String(room.narration?.text || '');
   if (!text && !room.narration?.voiceSegments?.length) return [];
-  // Abertura da campanha principal: o quadro apresenta quem está na taverna
-  // (Marta e Élio), não criaturas citadas só no background/objetivo.
-  if (room.narration?.kind === 'opening' && campaignOf(room).id === DEFAULT_CAMPAIGN_ID)
-    return ['marta', 'elio'].filter((id) => !deadNpcById(room, id))
+  // Abertura da campanha principal: o quadro apresenta quem está na cena —
+  // jogadores presentes + Marta e Élio da taverna, sem exagero (máx. 3) e
+  // sem criaturas citadas só no background/objetivo.
+  if (room.narration?.kind === 'opening' && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
+    const players = presentCharacters(room).slice(0, 2).map((c) => playerPortrait(room, c));
+    const npcs = ['marta', 'elio'].filter((id) => !deadNpcById(room, id))
       .map((id) => npcPortrait(NPCS.find((n) => n.id === id), campaignOf(room).id));
+    return [...players, ...npcs].slice(0, 3);
+  }
   const campaign = campaignOf(room);
   const candidates = portraitCandidates(room);
   const found = [];
@@ -2125,29 +2488,29 @@ function mentionedNpcPortraits(room) {
       ? { ...CREATURE_PORTRAITS.find((c) => c.id === profile), kind: 'creature' } : null;
     add(candidate, -1000 + index, 1, true);
   }
-  const excludedMention = (candidate, match) => {
-    const context = text.slice(Math.max(0, match.index - 45), match.index + match[0].length + 45);
-    // Nome de lugar/brasão e background não são criatura presente na cena:
-    // "Taverna do Javali Dourado" não invoca um javali; "criado por lobos"
-    // não coloca um lobo no quadro.
-    if (candidate.id === 'boar' && /javali dourado|brasão do javali|brasao do javali/i.test(context)) return true;
-    if (candidate.id === 'wolf' && /criado por lobos|intimidade com lobos|língua dos lobos|lingua dos lobos/i.test(context)) return true;
-    if (candidate.id === 'goblin' && /os goblins de pedra alta/i.test(context)) return true;
-    return false;
-  };
   for (const candidate of candidates) {
     if (candidate.pattern) {
       const re = new RegExp(candidate.pattern.source, candidate.pattern.flags.includes('g') ? candidate.pattern.flags : candidate.pattern.flags + 'g');
       for (const match of text.matchAll(re)) {
-        if (excludedMention(candidate, match)) continue;
+        // Criatura só com presença de verdade na cena (falando/atacando/
+        // surgindo): adjetivo, metáfora, título do jogador, lugar,
+        // background e objetivo não invocam retrato de criatura.
+        if (!creatureMentionIsPresent(room, candidate, match, text)) continue;
         add(candidate, match.index, match[0].length); break;
       }
       continue;
     }
     for (const alias of candidate.aliases || [candidate.name]) {
       if (!alias || String(alias).length < 3) continue;
-      const match = new RegExp(`(?<![A-Za-zÀ-ÿ])${escapeRegExp(alias)}(?![A-Za-zÀ-ÿ])`, 'i').exec(text);
-      if (match) { add(candidate, match.index, match[0].length); break; }
+      const re = new RegExp(`(?<![A-Za-zÀ-ÿ])${escapeRegExp(alias)}(?![A-Za-zÀ-ÿ])`, 'gi');
+      let added = false;
+      for (const match of text.matchAll(re)) {
+        // NPC ausente citado no objetivo/background (Pipo sequestrado,
+        // Bruna mãe dele) não entra: só presente/falando/interagindo.
+        if (!npcMentionIsPresent(room, candidate, match, text)) continue;
+        add(candidate, match.index, match[0].length); added = true; break;
+      }
+      if (added) break;
     }
   }
   const accepted = [], usedIds = new Set(), spans = [];
@@ -2158,6 +2521,18 @@ function mentionedNpcPortraits(room) {
     usedIds.add(key); spans.push([item.at, item.at + item.span]);
     accepted.push(entityPortrait(item.candidate, campaign.id));
     if (accepted.length >= 3) break;
+  }
+  // Interação: a foto do personagem do jogador que está agindo entra no
+  // quadro AO LADO do NPC/criatura (era o pedido do print: "era pra ser eu
+  // aparecendo ali"). Sem NPC/criatura presente, volta a cena normal.
+  const kind = room.narration?.kind || 'scene';
+  if (kind === 'opening') {
+    const players = presentCharacters(room).slice(0, 2).map((c) => playerPortrait(room, c));
+    return [...players, ...accepted].slice(0, 3);
+  }
+  if (accepted.length && !['answer', 'dmanswer', 'xp', 'levelup'].includes(kind)) {
+    const actor = actingPlayer(room, text);
+    if (actor) return [playerPortrait(room, actor), ...accepted].slice(0, 3);
   }
   return accepted;
 }
@@ -4790,7 +5165,7 @@ function publicState(room, viewerPlayerId = null) {
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureVoiceFemale: AZURE_VOICE_FEMALE,
     azureVoiceMaleNpc: AZURE_VOICE_MALE_NPC, azureRegion: AZURE_REGION,
     server: !!AZURE_KEY, provider: AZURE_KEY ? 'azure' : 'device' },
-    ai: aiPublicStatus() };
+    ai: aiPublicStatus(), image: imagePublicStatus() };
 }
 function broadcast(room, msg) {
   const data = JSON.stringify(msg);
@@ -4914,9 +5289,14 @@ function voiceSegmentsForText(text, room = null) {
     const found = [];
     NPC_VOICE_SPEAKERS.forEach((speaker, order) => {
       const re = new RegExp(`(?<![A-Za-zÀ-ÿ])(?:${speaker.pattern})(?![A-Za-zÀ-ÿ])`, 'gi');
-      for (const match of context.matchAll(re))
+      for (const match of context.matchAll(re)) {
+        // Descrição/título não é falante: "gigante loiro" (o Ulfjorn),
+        // "Espírito do Lobo" (título dele), "criado por lobos", lugar.
+        const around = context.slice(Math.max(0, match.index - 45), match.index + match[0].length + 45);
+        if (!speaker.name && /(?:espírito|espirito|alma|coração|coracao|olhar)\s+(?:do|de|da)\s+(?:lobo|gigante)|gigante\s+(?:loiro|loira|ruivo|ruiva|moreno|morena|alto|alta)\b|(?:bárbaro|barbaro|homem|mulher|sombra|estatura)\s+gigante\b|criado por lobos|taverna do javali|como um\s+(?:lobo|gigante|monstro)\b/i.test(around)) continue;
         found.push({ ...speaker, order, index: match.index, end: match.index + match[0].length,
           dist: side === 'before' ? context.length - (match.index + match[0].length) : match.index });
+      }
     });
     for (const name of playerNames) {
       const re = new RegExp(`(?<![A-Za-zÀ-ÿ])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-zÀ-ÿ])`, 'gi');
@@ -4942,10 +5322,16 @@ function voiceSegmentsForText(text, room = null) {
     const afterHead = after.slice(0, 90);
     const afterCandidate = candidatesIn(afterHead, 'after')
       .find((c) => c.dist <= 70 && new RegExp(SPEECH_VERB, 'i').test(afterHead.slice(0, c.end + 30)));
-    const beforeTail = before.slice(-220);
+    const beforeTail = before.slice(-360);
+    // NPC nomeado encenando a fala conta mesmo sem verbo de fala colado:
+    // "Marta para de secar o caneco, ergue o queixo e cruza os braços,
+    // medindo o bárbaro de cima a baixo. 'Deusa eu não sou...'" é a Marta
+    // falando (voz feminina), com ou sem marcação [voz:Marta].
+    const actionVerb = new RegExp(`${SPEECH_VERB}|cruza|olha|sorri|ergue|bate|seca|serve|entrega|aponta|encara|mede|torce|abraça|segura|entra|surge|espera|observa|chora|acena|levanta|senta|apoia|limpa|enche|oferece|mostra|explica|rosna|uiva`, 'i');
     const beforeCandidate = candidatesIn(beforeTail, 'before')
-      .find((c) => c.dist <= 140 && (c.dist <= 45 || /[:—-]\s*$/.test(beforeTail)
-        || new RegExp(SPEECH_VERB, 'i').test(beforeTail.slice(c.end))));
+      .find((c) => c.dist <= 340 && (c.dist <= 45 || /[:—-]\s*$/.test(beforeTail)
+        || actionVerb.test(beforeTail.slice(c.end))
+        || (c.name && c.voice !== 'narrator' && c.dist <= 220)));
     const pronounAfter = afterHead.match(new RegExp(`^\\s*[,—-]?\\s*(?:${SPEECH_VERB}\\s+(ela|ele)|(ela|ele)\\s+${SPEECH_VERB})\\b`, 'i'));
     const pronounBefore = beforeTail.match(new RegExp(`\\b(ela|ele)\\s+${SPEECH_VERB}\\b[^.!?]{0,50}:?\\s*$`, 'i'));
     if (afterCandidate && afterCandidate.dist <= 55) return afterCandidate;
@@ -4958,23 +5344,39 @@ function voiceSegmentsForText(text, room = null) {
   };
   const segments = [];
   const push = (raw, voice, speaker, profile = null) => {
-    const spoken = speechText(raw).replace(/^["“«]+|["”»]+$/g, '').trim();
+    const spoken = speechText(raw).replace(/^["“«'‘—-]+|["”»'’]+$/g, '').trim();
     if (!spoken) return;
     const last = segments[segments.length - 1];
     if (last && last.voice === voice && last.speaker === speaker && (last.profile || null) === profile) last.text += ` ${spoken}`;
     else segments.push({ text: spoken, voice, speaker: speaker || null, ...(profile ? { profile } : {}) });
   };
   let cursor = 0, lastSpeaker = null, lastQuoteEnd = -999;
-  for (const match of clean.matchAll(/"([^"\n]{2,})"|“([^”\n]{2,})”|«([^»\n]{2,})»/g)) {
-    const quote = match[1] || match[2] || match[3] || '';
+  // Fala direta em qualquer formato: aspas duplas, aspas simples/curvas ou
+  // travessão de diálogo ("Marta cruza os braços. — Deusa eu não sou.").
+  const quoteMatches = [];
+  for (const match of clean.matchAll(/"([^"\n]{2,})"|“([^”\n]{2,})”|«([^»\n]{2,})»|‘([^’\n]{2,})’|(?<=^|[\s:;—-])'([^'\n]{2,}?)'(?=[\s.,;:!?—-]|$)/g))
+    quoteMatches.push({ index: match.index, full: match[0],
+      quote: match[1] || match[2] || match[3] || match[4] || match[5] || '', dash: false });
+  for (const match of clean.matchAll(/(?:^|[.!?]\s+|:\s*)—\s*([^—\n]{2,}?)(?=\s+—\s*(?:disse|diz|fala|responde|pergunta|grita|sussurra|rosna)\b|[.!?](?=\s|$)|$)/g)) {
+    const dashAt = match.index + match[0].indexOf('—');
+    quoteMatches.push({ index: dashAt, full: match[0].slice(match[0].indexOf('—')),
+      quote: match[1].trim(), dash: true });
+  }
+  quoteMatches.sort((a, b) => a.index - b.index);
+  for (const match of quoteMatches) {
+    if (match.index < cursor) continue; // sobreposição com fala já lida
+    const quote = match.quote;
     const before = clean.slice(cursor, match.index);
-    const after = clean.slice(match.index + match[0].length);
+    const after = clean.slice(match.index + match.full.length);
     const gap = match.index - lastQuoteEnd;
     const speaker = speakerForQuote(before, after, gap <= 90 ? lastSpeaker : null);
+    // Travessão sem falante atribuível é narração (inciso), não diálogo.
+    if (match.dash && speaker.voice === 'narrator'
+      && !new RegExp(SPEECH_VERB, 'i').test(before.slice(-90))) continue;
     push(before, 'narrator', null);
     push(quote, speaker.voice, speaker.name, speaker.profile || null);
     if (speaker.voice !== 'narrator') lastSpeaker = speaker;
-    lastQuoteEnd = match.index + match[0].length;
+    lastQuoteEnd = match.index + match.full.length;
     cursor = lastQuoteEnd;
   }
   push(clean.slice(cursor), 'narrator', null);
@@ -5093,7 +5495,7 @@ async function processNarrationQueue(room) {
       // Painel sincroniza NA HORA: texto/log/estado vão antes da síntese de
       // voz — ninguém fica olhando narração velha enquanto o áudio gera.
       const startedAt0 = Math.max(Date.now() + NARRATION_START_MS, q.nextStartAt || 0);
-      room.narration = { id, text, kind, paused: false, startedAt: startedAt0, durationMs,
+      room.narration = { id, text, kind, actorId: item.actorId || null, paused: false, startedAt: startedAt0, durationMs,
         endsAt: startedAt0 + durationMs, audioUrl: null, provider: null, voiceError: null,
         voiceSegments, queued: q.items.length };
       item.narration = room.narration;
@@ -5122,7 +5524,7 @@ async function processNarrationQueue(room) {
       if (room.narration?.id === id)
         Object.assign(room.narration, { startedAt, durationMs, endsAt: startedAt + durationMs,
           audioUrl, provider, voiceError, queued: q.items.length });
-      else room.narration = { id, text, kind, paused: false, startedAt, durationMs,
+      else room.narration = { id, text, kind, actorId: item.actorId || null, paused: false, startedAt, durationMs,
         endsAt: startedAt + durationMs, audioUrl, provider, voiceError, voiceSegments, queued: q.items.length };
       item.narration = room.narration;
       // Segunda transmissão só quando o áudio/erro de voz chegou (mesmo id,
@@ -5151,16 +5553,49 @@ async function processNarrationQueue(room) {
 }
 function narrate(room, text, kind = 'scene', ending = undefined) {
   const cap = NARRATION_CAPS[kind] || 700;
-  if (ending === undefined && ['opening', 'scene', 'answer', 'outcome', 'levelup', 'xp'].includes(kind)) ending = turnQuestion(room);
-  if (ending === undefined && kind === 'test' && room.pendingTest) ending = rollQuestion(room, room.characters[room.pendingTest.charId]);
-  const solo = soloText(room, stripInternalTags(text));
-  const finalRaw = ending ? withEnding(solo, ending, cap) : shortenNarration(solo, cap);
+  // Rolagem só é pedida com teste pendente DE VERDADE (perícia + bônus +
+  // CD anunciados). Sem teste, o fechamento pergunta o que o jogador quer
+  // fazer — nunca "você rola o d20 agora?" órfão (print: Marta respondeu a
+  // pergunta do Sskath e a narração pediu d20 sem teste nenhum).
+  const pt = room.pendingTest;
+  const hasTest = !!(pt && pt.skill && Number.isFinite(Number(pt.dc)) && room.characters[pt.charId]);
+  const rollAsk = /(?:você|voce)\s+rola\s+o\s+d20|rola\s+o\s+d20\s+agora|role\s+o\s+(?:d20|dado)/i;
+  let solo = soloText(room, stripInternalTags(text));
+  if (!hasTest) {
+    // Remove qualquer pedido de rolagem que a IA/roteiro tenha escrito sem
+    // teste definido; a cena fecha com pergunta de ação.
+    solo = splitSentences(solo).filter((s) => !rollAsk.test(s)).join(' ');
+    if (ending && rollAsk.test(ending)) ending = undefined;
+    if (kind === 'test') kind = 'scene';
+  }
+  if (hasTest && kind !== 'combat') {
+    const instruction = `Teste de ${pt.skill}: d20 ${Number(pt.bonus) >= 0 ? '+' : '−'} ${Math.abs(Number(pt.bonus) || 0)}, precisa de ${pt.dc} ou mais (CD ${pt.dc}).`;
+    // Anúncio do teste é protegido do corte por tamanho: encurta a cena,
+    // nunca a perícia/bônus/CD (era assim que o anúncio sumia e sobrava só
+    // o "rola o d20 agora?"). Remove anúncio anterior e recoloca o canônico.
+    const body = shortenNarration(splitSentences(solo)
+      .filter((s) => !rollAsk.test(s) && !/^Teste de .+d20/i.test(s)).join(' '),
+      Math.max(120, cap - instruction.length - 90));
+    solo = `${body} ${instruction}`;
+    ending = rollQuestion(room, room.characters[pt.charId]);
+  } else if (ending === undefined
+    && ['opening', 'scene', 'answer', 'outcome', 'levelup', 'xp', 'test'].includes(kind)) {
+    ending = turnQuestion(room, room.sceneActorId && kind === 'scene'
+      ? room.sceneActorId : room.turnOrder[room.turnIdx]);
+  }
+  const finalRaw = ending
+    ? withEnding(solo, ending, hasTest ? solo.length + ending.length + 1 : cap)
+    : shortenNarration(solo, cap);
   const finalText = stripVoiceMarkers(finalRaw).replace(/\s+/g, ' ').trim();
+  const actorId = (hasTest ? pt.charId : null) || room.sceneActorId
+    || (room.combat?.lastClash?.attackerKind === 'player' ? room.combat.lastClash.attackerId : null)
+    || (room.combat?.lastClash?.targetKind === 'player' ? room.combat.lastClash.targetId : null)
+    || null;
   const q = queueFor(room);
   return new Promise((resolve) => {
     // voiceText guarda as marcações [voz:Nome] só para escolher as vozes;
     // o texto exibido/logado vai sem marcação nenhuma.
-    q.items.push({ text: finalText, voiceText: finalRaw, kind, resolve, skip: false, narration: null });
+    q.items.push({ text: finalText, voiceText: finalRaw, kind, actorId, resolve, skip: false, narration: null });
     processNarrationQueue(room);
   });
 }
@@ -5360,7 +5795,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
 }
 // Briefing completo do papel do Mestre IA — vai no prompt de sistema de
 // TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
-const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de cada fala direta com [voz:Nome] imediatamente antes das aspas — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração.';
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de CADA fala direta, SEM EXCEÇÃO — inclusive na consequência de rolagem e mesmo se usar aspas simples ou travessão (prefira aspas duplas) — com [voz:Nome] imediatamente antes da fala — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração.';
 // ABERTURA COMPLETA OBRIGATÓRIA: a primeira narração é a introdução da
 // campanha, não só a cena inicial. Sem isto a IA pula direto para a taverna
 // e o jogador não sabe quem é, por que está ali nem qual é o objetivo.
@@ -5964,6 +6399,7 @@ async function monsterTurnsInner(room) {
     broadcastState(room); // painel mostra o turno do monstro já, sem esperar voz
     room.combat.lastClash = { attackerKind: 'monster', attackerId: mon.id,
       targetKind: 'player', targetId: target.id, at: Date.now() };
+    room.sceneActorId = target.id; // jogador alvo aparece no quadro do combate
     await narrate(room, `Turno de ${mon.name}. ${entityPronoun(mon) === 'ela' ? 'Ela' : 'Ele'} avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois ${entityPronoun(mon) === 'ela' ? 'dela' : 'dele'}, é a vez de ${next.label}.`, 'combat');
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
@@ -6538,6 +6974,7 @@ async function handle(client, raw) {
       const text = String(m.text || '').trim().slice(0, 500);
       if (!text) return err('Escreva o que seu personagem faz.');
       const ch = room.characters[me.charId];
+      room.sceneActorId = me.charId; // foto do jogador no quadro da interação
       if (hasCondition(ch, 'Inconsciente (breve)')) {
         removeCondition(ch, 'Inconsciente (breve)'); removeCondition(ch, 'Caído');
         log(room, `💧 ${ch.name} acorda do desmaio breve com tapinhas e água na cara, ainda ouvindo as risadas da sala.`);
@@ -6927,6 +7364,7 @@ async function handle(client, raw) {
       // motor só valida o dado e registra efeitos (descoberta/atitude/cena/XP).
       // Roteirizado só se a Groq estiver desligada ou falhar de verdade.
       const actor = room.characters[pt.charId];
+      room.sceneActorId = pt.charId;
       const head = `${actor.name} rolou ${roll} ${pt.bonus >= 0 ? '+' : '−'} ${Math.abs(pt.bonus)} = ${total}, precisava de ${pt.dc}: ${ok ? 'SUCESSO!' : 'Não foi dessa vez.'}${inspirationUsedNote}[${outcomeTier(roll, total, pt.dc).label}] `;
       const aiOutcome = await groqResolveOutcome(room, actor, pt, roll, total, ok);
       let text;
@@ -7031,6 +7469,7 @@ async function handle(client, raw) {
       const entry = room.combat.order[room.combat.idx];
       if (entry.kind !== 'player' || entry.charId !== me.charId) return err(`Aguarde: agora é o turno de ${entry.label}.`);
       const ch = room.characters[me.charId];
+      room.sceneActorId = me.charId;
       if (entry.surprised) return err(`${ch.name} foi pego pela emboscada: perde o primeiro turno e não pode reagir. O Mestre passa a vez automaticamente.`);
       if (ch.dead) return err(`${ch.name} morreu. Um aliado com magia de reviver pode levantar, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`);
       if (ch.hp <= 0 && m.type !== 'death_save')
@@ -8300,7 +8739,8 @@ const server = http.createServer(async (req, res) => {
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureVoiceFemale: AZURE_VOICE_FEMALE,
     azureVoiceMaleNpc: AZURE_VOICE_MALE_NPC, azureRegion: AZURE_REGION,
     gemini: !!GEMINI_KEY, geminiModel: GEMINI_MODEL,
-    groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus() });
+    groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus(),
+    ...imagePublicStatus() });
   // Teste da voz do servidor: só o anfitrião da sala (token), para ninguém gastar a cota de fora.
   if (url.pathname === '/api/voice/test' && req.method === 'POST') {
     let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 4096) break; }
@@ -8317,6 +8757,22 @@ const server = http.createServer(async (req, res) => {
       return json(200, { ok: true, provider, voice: AZURE_VOICE, voices,
         voiceFemale: AZURE_VOICE_FEMALE, voiceMaleNpc: AZURE_VOICE_MALE_NPC, audioUrl: `/api/audio/${id}` });
     } catch (e) { return json(502, { ok: false, provider: 'azure', error: e.message }); }
+  }
+  if (url.pathname.startsWith('/api/generated-image/')) {
+    // Só especificações registradas pelo próprio jogo (cenário/retrato sem
+    // oficial): ninguém de fora gasta a cota com prompt arbitrário.
+    const key = url.pathname.split('/').pop().replace(/\.jpg$/i, '');
+    if (!/^[a-f0-9]{32}$/.test(key) || !generatedImageSpecs.has(key)) {
+      res.writeHead(404, { 'cache-control': 'no-store' }); return res.end('sem imagem');
+    }
+    const image = await generatedImageBytes(key);
+    if (!image) { // Cloudflare/Pollinations falharam: cliente fica na arte local
+      res.writeHead(503, { 'cache-control': 'no-store' }); return res.end('imagem indisponível');
+    }
+    res.writeHead(200, { 'content-type': image.type,
+      'cache-control': 'public, max-age=86400, immutable',
+      'x-image-provider': image.provider });
+    return res.end(image.buf);
   }
   if (url.pathname.startsWith('/api/audio/')) {
     const buf = audioCache.get(url.pathname.split('/').pop());
@@ -8357,4 +8813,4 @@ server.on('upgrade', (req, socket) => {
   socket.on('data', (chunk) => client.feed(chunk, (msg) => handle(client, msg).catch((e) => { console.error(e); client.sendObj({ type: 'error', text: 'Erro interno do servidor.' }); }), onClose));
   socket.on('error', onClose); socket.on('close', onClose);
 });
-server.listen(PORT, () => console.log(`Mesa de RPG multiplayer em http://localhost:${server.address().port} (Azure: ${AZURE_KEY ? `${AZURE_VOICE} em ${AZURE_REGION}` : 'desligado'}, Mestre IA: ${aiProviders().length ? aiProviders().map((p) => `${p.label} ${p.model}`).join(' → ') + ' → roteirizado' : 'roteirizado (sem GEMINI_API_KEY/GROQ_API_KEY)'})`));
+server.listen(PORT, () => console.log(`Mesa de RPG multiplayer em http://localhost:${server.address().port} (Azure: ${AZURE_KEY ? `${AZURE_VOICE} em ${AZURE_REGION}` : 'desligado'}, Mestre IA: ${aiProviders().length ? aiProviders().map((p) => `${p.label} ${p.model}`).join(' → ') + ' → roteirizado' : 'roteirizado (sem GEMINI_API_KEY/GROQ_API_KEY)'}, Imagens: ${CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_API_TOKEN ? `Cloudflare ${CLOUDFLARE_IMAGE_MODEL}` : 'Pollinations (reserva)'} → arte local)`));
