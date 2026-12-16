@@ -1,7 +1,7 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini e Groq só no servidor.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let ws = null, me = null, state = null, mode = 'create', selectedChar = 'daichi', myPhoto = '';
+let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '';
 let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
 let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
 let charFilter = ''; // busca por nome do personagem ou do jogador
@@ -20,37 +20,9 @@ const FALLBACK_ART = {
 };
 const GENERIC_ART = '/aventureiro.svg';
 const MONSTER_ART = '/lobo-sombrio.svg';
-const SEED = [
-  { id:'daichi', name:'Daichi no Ikari', cls:'Monge', level:1, hp:9, maxHp:9, ac:14, xp:0 },
-  { id:'destruidor', name:'O Destruidor de Éons', cls:'Druida', level:1, hp:10, maxHp:10, ac:10, xp:0 },
-  { id:'vayl', name:'Vayl, o levantador de mortos', cls:'Bruxo', level:1, hp:10, maxHp:10, ac:12, xp:0 },
-];
-let savedCharacters = SEED;
-// Biblioteca persistente: o login mostra as fichas salvas no servidor, com
-// nível/XP/foto de onde cada um parou — inclusive personagens novos criados.
-fetch('/api/characters').then((r) => r.json()).then((j) => {
-  if (Array.isArray(j.characters) && j.characters.length) {
-    savedCharacters = j.characters;
-    if (!savedCharacters.some((c) => c.id === selectedChar)) selectedChar = savedCharacters[0].id;
-    renderCharChoices();
-    const mine = savedCharacters.find((c) => c.id === selectedChar);
-    if (!myPhoto && mine?.photo) $('#loginPhotoPreview').src = mine.photo;
-  }
-}).catch(() => {});
-function renderCharChoices() {
-  $('#charChoices').innerHTML = savedCharacters.map((c) =>
-    `<button type="button" class="char-choice ${c.id===selectedChar?'selected':''}" data-char="${c.id}">
-       <img class="char-thumb" src="${c.id===selectedChar && myPhoto ? myPhoto : (c.photo || DEFAULT_ART[c.id] || GENERIC_ART)}"
-         onerror="this.onerror=null;this.src='${FALLBACK_ART[c.id] || GENERIC_ART}'" alt="Retrato de ${esc(c.name)}">
-       <span><strong>${esc(c.name)}</strong> · ${esc(c.species ? c.species + ' · ' : '')}${esc(c.cls)} nível ${c.level || 1} · ${c.hp}/${c.maxHp || c.hp} PV · CA ${c.ac}${c.xp ? ` · ${c.xp} XP` : ''}<br>
-       <span class="muted small">💾 ficha salva${c.accountName || c.ownerName ? ` · jogador: ${esc(c.accountName || c.ownerName)}` : ''}${c.requiresPassword ? ' · 🔐 pede senha' : ''}</span></span></button>`).join('');
-  document.querySelectorAll('[data-char]').forEach((b) => b.onclick = () => {
-    selectedChar = b.dataset.char;
-    renderCharChoices();
-    if (!myPhoto) $('#loginPhotoPreview').src = savedCharacters.find((c) => c.id === selectedChar)?.photo || DEFAULT_ART[selectedChar] || GENERIC_ART;
-  });
-}
-renderCharChoices();
+// Tela inicial aberta: nenhuma ficha é listada publicamente. Quem já tem
+// conta entra com nome de jogador + senha e o servidor devolve só a ficha
+// dele; quem é novo importa a ficha (qualquer classe/espécie) e cria a conta.
 // Foto própria: reduz no aparelho (quadrado, até 512px) para caber na sala e
 // aparecer rápido para todos; prévia imediata no login e na ficha.
 async function compressPhoto(file) {
@@ -79,15 +51,13 @@ $('#loginPhoto').onchange = (e) => pickPhoto(e.target.files[0], (photo) => {
   $('#loginPhotoPreview').src = photo;
   $('#loginPhotoRemove').hidden = false;
   $('#loginPhotoStatus').textContent = 'Foto pronta! Ela entra com você e aparece para todos na sala.';
-  renderCharChoices();
 });
 $('#loginPhotoRemove').onclick = () => {
   myPhoto = '';
   $('#loginPhoto').value = '';
-  $('#loginPhotoPreview').src = DEFAULT_ART[selectedChar];
+  $('#loginPhotoPreview').src = GENERIC_ART;
   $('#loginPhotoRemove').hidden = true;
   $('#loginPhotoStatus').textContent = 'Opcional: sua foto substitui o retrato do personagem e aparece para todos na sala.';
-  renderCharChoices();
 };
 $('#myPhotoInput').onchange = (e) => pickPhoto(e.target.files[0], (photo) => {
   const myChar = state?.characters[state.players[me.playerId]?.charId];
@@ -103,10 +73,16 @@ $('#modeJoin').onclick = () => setMode('join');
 function setMode(m) { mode = m; $('#modeCreate').classList.toggle('active', m==='create'); $('#modeJoin').classList.toggle('active', m==='join'); $('#codeWrap').hidden = m !== 'join'; }
 const params = new URLSearchParams(location.search);
 if (params.get('sala')) { setMode('join'); $('#roomCode').value = params.get('sala').toUpperCase(); }
-$('#newCharToggle').onchange = (e) => {
-  $('#newCharForm').hidden = !e.target.checked;
-  $('#sheetPassword').closest('label').hidden = e.target.checked;
-};
+function setEntryMode(m) {
+  entryMode = m;
+  $('#entryAccount').classList.toggle('active', m === 'account');
+  $('#entryImport').classList.toggle('active', m === 'import');
+  $('#accountForm').hidden = m !== 'account';
+  $('#newCharForm').hidden = m !== 'import';
+  $('#loginError').textContent = '';
+}
+$('#entryAccount').onclick = () => setEntryMode('account');
+$('#entryImport').onclick = () => setEntryMode('import');
 let importFileDataUrl = '';
 $('#importFileBtn').onclick = () => $('#importFile').click();
 $('#importFile').onchange = (e) => {
@@ -162,20 +138,20 @@ $('#enterBtn').onclick = () => {
   try { const u = new SpeechSynthesisUtterance(''); speechSynthesis.speak(u); } catch {}
   const playerName = $('#playerName').value.trim();
   if (!playerName) { $('#loginError').textContent = 'Diga seu nome de jogador.'; return; }
-  if ($('#newCharToggle').checked) {
+  if (entryMode === 'import') {
     if (!$('#ncName').value.trim()) { $('#loginError').textContent = 'A ficha nova precisa de um nome (importe ou preencha a prévia).'; return; }
     const pin = $('#ncPassword').value.trim();
     if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
     if (pin !== $('#ncPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha de 8 dígitos nos dois campos.'; return; }
   } else if (!/^\d{8}$/.test($('#sheetPassword').value.trim())) {
-    $('#loginError').textContent = 'Digite a senha de 8 dígitos da ficha escolhida.';
+    $('#loginError').textContent = 'Digite a senha de 8 dígitos da sua conta.';
     return;
   }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => {
     const base = { playerName, photo: myPhoto || undefined };
-    if ($('#newCharToggle').checked) {
+    if (entryMode === 'import') {
       const lines = (id) => $(id).value.split(/[\n;,]+/).map((x) => x.trim()).filter(Boolean);
       base.accountPassword = $('#ncPassword').value.trim();
       base.newCharacter = { name: $('#ncName').value, species: $('#ncSpecies').value,
@@ -192,7 +168,7 @@ $('#enterBtn').onclick = () => {
         }),
         spells: lines('#ncSpells'), equipment: lines('#ncEquipment'),
         background: $('#ncBackground').value, objective: $('#ncObjective').value, photo: myPhoto };
-    } else { base.characterId = selectedChar; base.sheetPassword = $('#sheetPassword').value.trim(); }
+    } else { base.sheetPassword = $('#sheetPassword').value.trim(); } // servidor acha a ficha pela conta (nome + senha)
     send(mode === 'create' ? { type:'create_room', ...base } : { type:'join_room', code: $('#roomCode').value.trim().toUpperCase(), ...base });
   };
   ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
@@ -377,33 +353,61 @@ $('#sendCorrectionBtn').onclick = () => {
 // — só o texto final entra no jogo, igual a digitar.
 const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
 let activeRecognition = null;
+// Diagnóstico claro do microfone: cada navegador/aparelho falha de um jeito
+// (Safari/iPhone limitado, navegador dentro de app sem suporte, permissão
+// negada, página sem HTTPS). A mesa diz EXATAMENTE o que fazer em cada caso,
+// em vez de falhar em silêncio — e digitar (ou o microfone do teclado do
+// celular) sempre funciona como alternativa.
+const micUA = navigator.userAgent || '';
+const micIsIOS = /iPhone|iPad|iPod/.test(micUA) || (/Macintosh/.test(micUA) && navigator.maxTouchPoints > 1);
+const micIsSafari = /Safari/.test(micUA) && !/Chrome|Chromium|CriOS|Edg|OPR|FxiOS/.test(micUA);
+const micInApp = /FBAN|FBAV|Instagram|WhatsApp|Line\/|MicroMessenger/.test(micUA);
+function micHelpText() {
+  if (!window.isSecureContext)
+    return '🎤 O microfone só funciona em página segura (HTTPS). Abra a mesa pelo link oficial https:// e tente de novo — ou digite na caixa.';
+  if (micInApp)
+    return '🎤 Você abriu a mesa dentro de outro app, que não libera o microfone. Toque nos três pontinhos e escolha "Abrir no navegador" (Chrome ou Safari), ou digite na caixa.';
+  if (!SpeechRecognitionCtor && micIsIOS)
+    return '🎤 Neste iPhone/iPad o reconhecimento de voz da página não está disponível. Alternativa que funciona: toque na caixa de texto e use o 🎤 do teclado do iPhone para ditar — ou simplesmente digite.';
+  if (!SpeechRecognitionCtor)
+    return '🎤 Este navegador não suporta falar com o Mestre por voz. Use o Chrome ou o Edge (computador ou Android), ou digite na caixa acima.';
+  if (micIsIOS)
+    return '🎤 No iPhone: toque em Falar e permita o microfone quando o Safari perguntar. Se não perguntar, vá em Ajustes → Safari → Microfone → Permitir. Se ainda assim não transcrever, toque na caixa e dite pelo 🎤 do teclado.';
+  return '🎤 Toque em Falar e permita o microfone quando o navegador perguntar. Se negou antes, clique no cadeado ao lado do endereço e libere o microfone deste site.';
+}
 function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, sendBtnId = null } = {}) {
   const btn = document.getElementById(btnId);
   const box = document.getElementById(textId);
   const status = document.getElementById(statusId);
   if (!btn || !box) return;
   const setStatus = (t) => { if (status) status.textContent = t; };
-  if (!SpeechRecognitionCtor) {
-    btn.disabled = true;
-    btn.title = 'Microfone não suportado neste navegador';
-    setStatus('🎤 Este navegador não suporta falar com o Mestre por voz — sem problema: digite na caixa acima. (No Chrome/Edge costuma funcionar.)');
-    return;
+  if (!SpeechRecognitionCtor || !window.isSecureContext || micInApp) {
+    // Botão continua clicável para EXPLICAR o problema (desabilitado em
+    // silêncio era o "não está funcionando" sem pista nenhuma).
+    btn.textContent = '🎤 Voz indisponível aqui';
+    btn.title = 'Toque para ver como habilitar a voz neste aparelho';
+    setStatus(micHelpText());
+    btn.onclick = () => { setStatus(micHelpText()); toast(micHelpText()); box.focus(); };
+    return { stop: () => {} };
   }
   let recognition = null;
   let listening = false;
+  let wantListening = false; // usuário pediu para ouvir (Safari encerra sozinho)
   let baseText = '';
-  const stop = () => { try { recognition?.stop(); } catch {} };
-  btn.onclick = () => {
-    if (listening) { stop(); return; }
-    if (activeRecognition && activeRecognition !== recognition) { try { activeRecognition.stop(); } catch {} }
+  let finalText = '';
+  let lastError = '';
+  const stop = () => { wantListening = false; try { recognition?.stop(); } catch {} };
+  const startOnce = () => {
     recognition = new SpeechRecognitionCtor();
     recognition.lang = 'pt-BR';
     recognition.interimResults = true; // transcrição ao vivo, palavra por palavra
-    recognition.continuous = true;
-    baseText = box.value.trim() ? box.value.trim() + ' ' : '';
-    let finalText = '';
+    // Safari/iPhone encerra com continuous=true sem transcrever nada:
+    // nesses, sessões curtas reiniciadas automaticamente enquanto o
+    // jogador não tocar em Parar.
+    recognition.continuous = !(micIsIOS || micIsSafari);
+    recognition.maxAlternatives = 1;
     recognition.onstart = () => {
-      listening = true; activeRecognition = recognition;
+      listening = true; activeRecognition = recognition; lastError = '';
       btn.classList.add('recording'); btn.textContent = '⏹️ Parar';
       setStatus('🎤 Ouvindo… fale agora. O texto aparece na caixa; toque em Parar e revise antes de enviar.');
       if (typeof stopVoice === 'function') stopVoice(); // não captar a narração do Mestre
@@ -416,34 +420,66 @@ function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, s
         else interim += transcript;
       }
       box.value = (baseText + finalText + interim).replace(/\s+/g, ' ').trimStart();
-      box.focus();
     };
     recognition.onerror = (ev) => {
+      lastError = ev.error || 'desconhecido';
       const messages = {
-        'not-allowed': '🎤 Permissão do microfone negada. Libere o microfone nas configurações do navegador (cadeado ao lado do endereço) ou digite na caixa.',
-        'service-not-allowed': '🎤 O navegador bloqueou o reconhecimento de voz aqui. Libere o microfone ou digite na caixa.',
-        'audio-capture': '🎤 Nenhum microfone encontrado neste aparelho. Conecte um microfone ou digite na caixa.',
-        'no-speech': '🎤 Não ouvi nada. Toque em Falar e tente de novo, ou digite na caixa.',
-        'network': '🎤 O reconhecimento de voz precisa de internet e falhou agora. Tente de novo ou digite na caixa.',
+        'not-allowed': micIsIOS
+          ? '🎤 Permissão do microfone negada no iPhone. Vá em Ajustes → Safari → Microfone → Permitir, volte e toque em Falar. Ou toque na caixa e dite pelo 🎤 do teclado.'
+          : '🎤 Permissão do microfone negada. Clique no cadeado ao lado do endereço, libere o microfone deste site e toque em Falar de novo — ou digite na caixa.',
+        'service-not-allowed': '🎤 O navegador bloqueou o reconhecimento de voz aqui. Libere o microfone nas configurações do site (cadeado ao lado do endereço) ou digite na caixa.',
+        'audio-capture': '🎤 Nenhum microfone encontrado neste aparelho. Conecte um microfone, confira se outro app não está usando ele, ou digite na caixa.',
+        'no-speech': '🎤 Não ouvi nada. Chegue mais perto do microfone, toque em Falar e tente de novo — ou digite na caixa.',
+        'network': '🎤 O reconhecimento de voz precisa de internet e falhou agora. Confira a conexão, tente de novo ou digite na caixa.',
+        'language-not-supported': '🎤 Este navegador não reconhece português aqui. Tente no Chrome/Edge, ou digite na caixa.',
+        'aborted': '',
       };
-      if (messages[ev.error]) { setStatus(messages[ev.error]); toast(messages[ev.error]); }
+      const msg = messages[ev.error] ?? `🎤 O microfone falhou (${ev.error || 'erro desconhecido'}). Tente de novo, use o Chrome/Edge, ou digite na caixa.`;
+      if (msg) { setStatus(msg); toast(msg); }
+      if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(ev.error)) wantListening = false;
     };
     recognition.onend = () => {
-      const wasListening = listening;
+      const wasListening = listening || wantListening;
       listening = false;
       if (activeRecognition === recognition) activeRecognition = null;
+      // Safari/iPhone: sessão curta acabou sozinha, mas o jogador ainda
+      // quer falar — reinicia sem ele precisar tocar de novo.
+      if (wantListening && !lastError) { try { startOnce(); return; } catch {} }
+      wantListening = false;
       btn.classList.remove('recording'); btn.textContent = '🎤 Falar';
-      if (wasListening) setStatus(box.value.trim()
+      if (wasListening && !lastError) setStatus(box.value.trim()
         ? '🎤 Pronto! Revise o texto na caixa e toque em enviar.'
-        : '🎤 Nada foi transcrito. Toque em Falar para tentar de novo, ou digite.');
+        : `🎤 Nada foi transcrito. ${micHelpText()}`);
       const autoSend = autoSendCheckboxId && document.getElementById(autoSendCheckboxId)?.checked;
       if (wasListening && autoSend && box.value.trim() && sendBtnId)
         document.getElementById(sendBtnId)?.click();
     };
-    try { recognition.start(); }
-    catch { setStatus('🎤 Não consegui ligar o microfone agora. Tente de novo ou digite na caixa.'); }
+    recognition.start();
   };
-  return { stop: () => { if (listening) stop(); } };
+  btn.onclick = async () => {
+    if (listening || wantListening) { stop(); return; }
+    if (activeRecognition) { try { activeRecognition.stop(); } catch {} }
+    // Permissão já negada antes: avisa o caminho exato sem nem tentar.
+    try {
+      const perm = await navigator.permissions?.query?.({ name: 'microphone' });
+      if (perm?.state === 'denied') {
+        const msg = micIsIOS
+          ? '🎤 Microfone bloqueado para este site. No iPhone: Ajustes → Safari → Microfone → Permitir. Ou toque na caixa e dite pelo 🎤 do teclado.'
+          : '🎤 Microfone bloqueado para este site. Clique no cadeado ao lado do endereço, mude Microfone para "Permitir" e toque em Falar de novo.';
+        setStatus(msg); toast(msg); return;
+      }
+    } catch {}
+    baseText = box.value.trim() ? box.value.trim() + ' ' : '';
+    finalText = ''; lastError = ''; wantListening = true;
+    setStatus('🎤 Ligando o microfone… se o navegador perguntar, toque em Permitir.');
+    try { startOnce(); }
+    catch {
+      wantListening = false;
+      const msg = `🎤 Não consegui ligar o microfone agora. ${micHelpText()}`;
+      setStatus(msg); toast(msg);
+    }
+  };
+  return { stop: () => { if (listening || wantListening) stop(); } };
 }
 const voiceAction = setupVoiceInput('micActionBtn', 'actionText', 'micActionStatus',
   { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendActionBtn' });
@@ -583,6 +619,14 @@ function render() {
     `🌍 Vocês estão em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong> — cena atual: <strong>${esc(state.scene.title)}</strong>. Veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.`;
   if ($('#mapIntro') && camp) $('#mapIntro').innerHTML =
     `Campanha <strong>${esc(camp.title)}</strong> em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong>. Toque no mapa para ampliar.`;
+  document.body.dataset.phase = state.phase || 'lobby';
+  // Catálogo de campanhas: na aba Jogo só antes de começar (escolher a
+  // campanha depois do login); depois vive em Configurações com os saves.
+  const campaignBoxEl = $('#campaignBox'), configSlot = $('#configCampaignSlot');
+  if (campaignBoxEl && configSlot) {
+    const target = state.phase === 'lobby' ? document.querySelector('[data-panel="campanha"]') : configSlot;
+    if (campaignBoxEl.parentElement !== target) target.prepend(campaignBoxEl);
+  }
   renderCampaignBox();
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
@@ -617,10 +661,40 @@ function render() {
     send({ type: 'set_adult_mode', enabled: enabling });
   };
 
+  // Ordem de jogada por d20: antes da narração todos rolam, maior começa;
+  // a sequência fica visível e define os turnos da sessão.
+  const orderBox = $('#orderBox');
+  if (orderBox) {
+    const or = state.orderRoll;
+    const nameOf = (id) => state.characters[id]?.name || id;
+    if (state.phase === 'order' && or) {
+      orderBox.hidden = false;
+      const iMustRoll = or.pending?.includes(myPlayer?.charId)
+        && (or.rolls?.[myPlayer.charId]?.length || 0) < or.round;
+      orderBox.innerHTML = `<h3>🎲 Ordem de jogada — todos rolam um d20${or.round > 1 ? ' (desempate!)' : ''}</h3>
+        <p class="muted">Maior número joga primeiro; essa sequência define os turnos da sessão. Empate rerola entre os empatados.</p>` +
+        Object.values(state.players).filter((p) => p.connected).map((p) => {
+          const rolls = or.rolls?.[p.charId] || [];
+          const waiting = or.pending?.includes(p.charId) && rolls.length < or.round;
+          return `<p>${waiting ? '⏳' : '🎲'} <strong>${esc(nameOf(p.charId))}</strong> (${esc(p.name)}): ${rolls.length ? rolls.join(' → ') : 'ainda não rolou'}${waiting ? ' — aguardando rolar…' : ''}</p>`;
+        }).join('') +
+        (iMustRoll ? '<button class="btn gold" id="rollOrderBtn" type="button">🎲 Rolar meu d20 da ordem</button>' : '<p class="muted">Aguardando os outros rolarem…</p>');
+      const rob = $('#rollOrderBtn');
+      if (rob) rob.onclick = () => { rob.disabled = true; send({ type: 'roll_order' }); };
+    } else if (or?.done && state.turnOrder?.length > 1) {
+      orderBox.hidden = false;
+      orderBox.innerHTML = `<h3>🎲 Ordem de jogada da sessão</h3><p>` +
+        state.turnOrder.map((id, i) => `${i + 1}º <strong>${esc(nameOf(id))}</strong>${or.rolls?.[id]?.[0] ? ` (${or.rolls[id][0]})` : ''}`).join(' · ') +
+        `</p><p class="muted">Os turnos seguem essa sequência fora de combate.</p>`;
+    } else orderBox.hidden = true;
+  }
+
   const curId = currentCharId(), cur = state.characters[curId];
-  const myTurn = curId === myPlayer?.charId && state.phase !== 'lobby';
+  const myTurn = curId === myPlayer?.charId && state.phase !== 'lobby' && state.phase !== 'order';
   $('#turnBanner').textContent = state.phase === 'lobby'
-    ? '⏳ Sala de espera: marquem "Estou pronto". Quando todos estiverem prontos, o anfitrião começa e a narração toca para todos ao mesmo tempo.'
+    ? '⏳ Sala de espera: marquem "Estou pronto". Quando todos estiverem prontos, o anfitrião começa, todos rolam o d20 da ordem de jogada e a narração toca para todos ao mesmo tempo.'
+    : state.phase === 'order'
+    ? '🎲 Rolagem de ordem: cada jogador rola seu d20 — maior número começa e a sequência define os turnos da sessão.'
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
     : `⏳ Aguardando o turno de ${cur?.name || state.combat?.order[state.combat.idx]?.label || '…'}.`;
   $('#sendActionBtn').disabled = !myTurn || !!state.pendingTest;

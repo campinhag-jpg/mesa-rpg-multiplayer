@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="Símbolo da Mesa de RPG: escudo clássico com dado de vinte lados">
+      <defs>
+        <linearGradient id="logoGold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eecf7d"/><stop offset="1" stop-color="#a97b1f"/></linearGradient>
+        <linearGradient id="logoBlue" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2e568c"/><stop offset="1" stop-color="#1d3a61"/></linearGradient>
+      </defs>
+      <path d="M80 6 L138 24 V78 C138 116 112 140 80 154 C48 140 22 116 22 78 V24 Z" fill="url(#logoBlue)" stroke="url(#logoGold)" stroke-width="5"/>
+      <path d="M80 16 L128 31 V78 C128 110 106 131 80 143 C54 131 32 110 32 78 V31 Z" fill="none" stroke="#eecf7d" stroke-width="1.6" opacity=".75"/>
+      <polygon points="80,38 112,62 100,104 60,104 48,62" fill="#f7eed6" stroke="url(#logoGold)" stroke-width="3" stroke-linejoin="round"/>
+      <polygon points="80,38 96,72 64,72" fill="#efe0bd" stroke="#a97b1f" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon points="48,62 64,72 60,104" fill="#e4d0a2" stroke="#a97b1f" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon points="112,62 96,72 100,104" fill="#e4d0a2" stroke="#a97b1f" stroke-width="1.6" stroke-linejoin="round"/>
+      <text x="80" y="90" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="bold" fill="#9c3d2e">20</text>
+      <path d="M38 122 Q80 108 122 122" fill="none" stroke="#eecf7d" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="38" cy="122" r="3" fill="#eecf7d"/><circle cx="122" cy="122" r="3" fill="#eecf7d"/>
+    </svg>

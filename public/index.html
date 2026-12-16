@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mesa de RPG — Multiplayer</title>
-<link rel="icon" href="/daichi.jpg" type="image/jpeg">
+<link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
 <link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
 <link rel="preload" href="/mapa-verkalis.jpg" as="image" type="image/jpeg">
 <link rel="stylesheet" href="/style.css">
@@ -13,35 +13,48 @@
 <!-- TELA DE ENTRADA / LOGIN -->
 <section id="loginScreen" class="login-wrap">
   <div class="login-card">
-    <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
-    <h1 class="serif">Mesa de RPG</h1>
-    <p class="muted">Entre com seu nome de jogador e seu personagem. Depois disso, você acessa a mesa e joga só o turno do seu personagem.</p>
+    <div class="login-head">
+      <svg class="mesa-logo" viewBox="0 0 160 160" role="img" aria-label="Símbolo da Mesa de RPG: escudo clássico com dado de vinte lados">
+      <defs>
+        <linearGradient id="logoGold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eecf7d"/><stop offset="1" stop-color="#a97b1f"/></linearGradient>
+        <linearGradient id="logoBlue" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2e568c"/><stop offset="1" stop-color="#1d3a61"/></linearGradient>
+      </defs>
+      <path d="M80 6 L138 24 V78 C138 116 112 140 80 154 C48 140 22 116 22 78 V24 Z" fill="url(#logoBlue)" stroke="url(#logoGold)" stroke-width="5"/>
+      <path d="M80 16 L128 31 V78 C128 110 106 131 80 143 C54 131 32 110 32 78 V31 Z" fill="none" stroke="#eecf7d" stroke-width="1.6" opacity=".75"/>
+      <polygon points="80,38 112,62 100,104 60,104 48,62" fill="#f7eed6" stroke="url(#logoGold)" stroke-width="3" stroke-linejoin="round"/>
+      <polygon points="80,38 96,72 64,72" fill="#efe0bd" stroke="#a97b1f" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon points="48,62 64,72 60,104" fill="#e4d0a2" stroke="#a97b1f" stroke-width="1.6" stroke-linejoin="round"/>
+      <polygon points="112,62 96,72 100,104" fill="#e4d0a2" stroke="#a97b1f" stroke-width="1.6" stroke-linejoin="round"/>
+      <text x="80" y="90" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="bold" fill="#9c3d2e">20</text>
+      <path d="M38 122 Q80 108 122 122" fill="none" stroke="#eecf7d" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="38" cy="122" r="3" fill="#eecf7d"/><circle cx="122" cy="122" r="3" fill="#eecf7d"/>
+    </svg>
+      <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
+      <h1 class="serif login-title">Mesa de RPG</h1>
+      <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 ao 10.</p>
+    </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
       <button id="modeCreate" class="tab active" type="button">Criar sala (anfitrião)</button>
       <button id="modeJoin" class="tab" type="button">Entrar com código</button>
     </div>
     <label id="codeWrap" hidden>Código da sala <input id="roomCode" placeholder="Ex.: K7QX2P" style="text-transform:uppercase"></label>
-    <fieldset>
-      <legend>Seu personagem</legend>
-      <div id="charChoices" class="char-choices"></div>
+    <div class="row entry-tabs" role="tablist" aria-label="Como você entra">
+      <button id="entryAccount" class="tab active" type="button">🔐 Já tenho conta</button>
+      <button id="entryImport" class="tab" type="button">📥 Importar ficha nova</button>
+    </div>
+    <div id="accountForm">
       <label>🔐 Senha da ficha (8 dígitos)
         <input id="sheetPassword" type="password" inputmode="numeric" autocomplete="current-password"
           maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
-      <p class="muted small">Cada ficha salva é protegida pela senha do dono. Sem a senha certa, ninguém joga com ela.</p>
-      <div class="photo-picker">
-        <img id="loginPhotoPreview" class="photo-preview" src="/daichi.jpg" alt="Prévia da foto do seu personagem">
-        <div>
-          <button id="loginPhotoBtn" class="btn gold" type="button">📷 Colocar minha foto</button>
-          <button id="loginPhotoRemove" class="btn dark" type="button" hidden>Usar retrato padrão</button>
-          <p class="muted small" id="loginPhotoStatus">Opcional: sua foto substitui o retrato do personagem e aparece para todos na sala.</p>
-        </div>
-        <input id="loginPhoto" type="file" accept="image/*" hidden>
-      </div>
-      <label class="check"><input type="checkbox" id="newCharToggle"> 📥 Importar ficha nova / adicionar personagem</label>
-      <div id="newCharForm" hidden>
+      <p class="muted small">Entre com seu <strong>nome de jogador + senha</strong> e sua ficha salva volta exatamente de onde parou — nível, XP, foto e edições. As fichas dos outros jogadores só aparecem dentro da sala.</p>
+    </div>
+    <div id="newCharForm" hidden>
         <div class="import-box">
           <h3>📥 Importar ficha nova</h3>
+          <p class="muted small">Ainda não tem ficha? Crie a sua antes de jogar em
+          <a href="https://www.dndbeyond.com/characters" target="_blank" rel="noopener noreferrer">dndbeyond.com/characters</a>
+          e depois importe o PDF aqui — qualquer classe e espécie são bem-vindas.</p>
           <p class="muted small">Envie o <strong>PDF</strong> ou uma <strong>foto/print</strong> da ficha (ex.: D&amp;D Beyond), ou cole o texto dela.
           A IA do jogo faz a leitura completa e monta a ficha no mesmo padrão das outras — você confere e corrige na prévia antes de salvar.</p>
           <div class="row wrap">
@@ -82,7 +95,7 @@
         <label>Background
           <textarea id="ncBackground" rows="3" placeholder="História e personalidade do personagem"></textarea></label>
         <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar até o nível 10?"></label>
-        <p class="muted small">Foto do personagem: use o botão “Colocar minha foto” acima.</p>
+        <p class="muted small">Foto do personagem: use o botão “Colocar minha foto” abaixo.</p>
         <div class="import-box">
           <h3>🔐 Sua conta</h3>
           <p class="muted small">Sua conta é o <strong>nome de jogador</strong> (acima) + esta senha. A conta e a ficha ficam salvas juntas:
@@ -95,7 +108,15 @@
           </div>
         </div>
       </div>
-    </fieldset>
+    <div class="photo-picker">
+      <img id="loginPhotoPreview" class="photo-preview" src="/aventureiro.svg" alt="Prévia da foto do seu personagem">
+      <div>
+        <button id="loginPhotoBtn" class="btn gold" type="button">📷 Colocar minha foto</button>
+        <button id="loginPhotoRemove" class="btn dark" type="button" hidden>Usar retrato padrão</button>
+        <p class="muted small" id="loginPhotoStatus">Opcional: sua foto vira o retrato do personagem e aparece para todos na sala. Dá para trocar depois, na sua ficha.</p>
+      </div>
+      <input id="loginPhoto" type="file" accept="image/*" hidden>
+    </div>
     <button id="enterBtn" class="btn gold big">▶ Entrar na mesa</button>
     <p id="loginError" class="error" role="alert"></p>
   </div>
@@ -104,23 +125,22 @@
 <!-- MESA -->
 <main id="tableScreen" hidden>
   <nav class="tabs" id="tabs">
-    <button data-tab="campanha" class="tab active">📖 Campanha</button>
+    <button data-tab="campanha" class="tab active">🎲 Jogo</button>
     <button data-tab="mapa" class="tab">🗺️ Mapa</button>
     <button data-tab="personagens" class="tab">👥 Personagens</button>
     <button data-tab="combate" class="tab">⚔️ Combate</button>
     <button data-tab="dados" class="tab">🎲 Dados</button>
     <button data-tab="levelup" class="tab">📈 Level Up</button>
+    <button data-tab="config" class="tab">⚙️ Configurações</button>
   </nav>
   <div class="statusbar">
     <p><strong class="gold-text">Objetivo:</strong> <span id="objective">—</span></p>
     <div id="partyPills" class="pills"></div>
   </div>
-  <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
-    <button id="copyInvite" class="btn dark small">Copiar convite</button></p>
 
   <section data-panel="campanha">
     <div id="campaignBox" class="card campaign-box"></div>
-    <header class="hero">
+    <header class="hero" id="heroBox">
       <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
       <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
       <p id="sceneIntro">Aventura clássica de D&D no mundo de Verkalis: começa na Taverna do Javali Dourado, em Pedra Alta, reino de Mirendel, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
@@ -130,15 +150,9 @@
         <button id="startBtn" class="btn gold" hidden>▶ Começar narração para todos</button>
         <button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button>
       </div>
-      <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
-      <div class="row wrap controls">
-        <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
-        <button id="skipNarrationBtn" class="btn dark">⏭ Pular narração</button>
-        <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
-        <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
-      </div>
     </header>
 
+    <div class="game-layout">
     <div class="card scene-board">
       <h3>🖼️ Quadro de cena <span class="muted small">imagem gerada pela IA do jogo conforme a história avança</span></h3>
       <figure class="scene-figure">
@@ -150,8 +164,8 @@
       <div id="sceneLocalMap"></div>
       <p class="muted small" id="sceneWhereLine">🌍 Vocês estão em <strong>Pedra Alta, reino de Mirendel</strong> — veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.</p>
     </div>
-    <h2 class="serif section-title">A MESA <span class="muted small">O Mestre narra, vocês escrevem a ação, a mesa rola os dados com os bônus da ficha.</span></h2>
-    <div id="lobbyBox" class="card"></div>
+    <div class="game-side">
+    <div id="orderBox" class="card" hidden></div>
     <div id="turnBanner" class="turn-banner"></div>
     <div class="card">
       <h3>🎙️ Narração do Mestre</h3>
@@ -195,7 +209,9 @@
       <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
       <div id="dmAnswerBox" class="dm-answer"></div>
     </div>
-    <div class="card"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
+    </div>
+    </div>
+    <div class="card game-log"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
   </section>
 
   <section data-panel="mapa" hidden>
@@ -247,6 +263,24 @@
   </section>
 
   <section data-panel="levelup" hidden><div id="xpGrantBox"></div><div id="levelCards" class="cards"></div></section>
+
+  <section data-panel="config" hidden>
+    <h2 class="serif section-title">⚙️ Configurações <span class="muted small">Tudo que é ajuste fica aqui — a aba 🎲 Jogo fica só para jogar.</span></h2>
+  <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
+    <button id="copyInvite" class="btn dark small">Copiar convite</button></p>
+    <div id="configCampaignSlot"></div>
+    <div id="lobbyBox" class="card"></div>
+    <div class="card">
+      <h3>🎙️ Voz e narração</h3>
+      <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
+      <div class="row wrap controls">
+        <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
+        <button id="skipNarrationBtn" class="btn dark">⏭ Pular narração</button>
+        <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
+        <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
+      </div>
+    </div>
+  </section>
 </main>
 
 <input id="myPhotoInput" type="file" accept="image/*" hidden>

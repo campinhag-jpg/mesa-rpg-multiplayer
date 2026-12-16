@@ -248,3 +248,210 @@ legend{color:var(--gold2);font-family:Georgia,serif;padding:0 .4rem}
 #combatActionCard{border:2px solid var(--gold)}
 #combatNarrationText:empty{display:none}
 .init-current{color:var(--gold2);font-weight:900}
+
+
+/* ===== Visual clássico medieval refinado (pergaminho, tinta, molduras) =====
+   Inspirado em iluminuras e arte clássica de RPG: pergaminho, tinta sépia,
+   filetes dourados e tipografia clássica — sem copiar nenhuma imagem. */
+:root{--bg:#171008;--panel:#241809;--panel2:#2e2010;--gold:#c9a227;--gold2:#e8c766;
+  --text:#f3e7cf;--muted:#c8b28a;--green:#7fae4c;--danger:#d97a6c;
+  --parchment:#f0dfba;--parchment2:#e6d2a4;--ink:#2b1d0e;--ink-soft:#5a4326}
+body{background:
+  radial-gradient(1200px 600px at 50% -10%,rgba(201,162,39,.16),transparent 60%),
+  repeating-linear-gradient(90deg,rgba(0,0,0,.22) 0 2px,transparent 2px 140px),
+  linear-gradient(180deg,#241809,#171008 40%,#120b05);
+  color:var(--text);font-family:Georgia,"Palatino Linotype","Book Antiqua",serif}
+h1,h2,h3,h4,.serif{font-family:Georgia,"Palatino Linotype","Book Antiqua",serif;letter-spacing:.01em}
+.card{background:linear-gradient(180deg,var(--parchment),var(--parchment2));
+  color:var(--ink);border:1px solid #8a6d3b;border-radius:6px;
+  box-shadow:0 0 0 3px rgba(138,109,59,.35),0 0 0 4px rgba(43,29,14,.55),0 14px 34px rgba(0,0,0,.5);
+  position:relative}
+.card .muted{color:var(--ink-soft)}
+.card h3{border-bottom:2px double #8a6d3b;padding-bottom:.35rem;color:#4a2f10}
+.card input,.card textarea,.card select{background:#fbf3dd;color:var(--ink);border:1px solid #8a6d3b;border-radius:4px;font-family:inherit}
+.card .log p{color:#3a2a14}
+.narration{font-size:1.14rem;line-height:1.6}
+.narration::first-letter{font-size:1.9em;line-height:.85;float:left;padding:.05em .12em 0 0;color:#7a4a12;font-weight:700}
+.tab{background:linear-gradient(180deg,#3a2a12,#241809);border:1px solid #8a6d3b;border-radius:6px 6px 0 0;color:var(--parchment);font-family:inherit}
+.tab.active{background:linear-gradient(180deg,var(--parchment),var(--parchment2));color:var(--ink);border-bottom-color:var(--parchment2)}
+.tabs{background:transparent;border-bottom:2px double #8a6d3b}
+.btn{border-radius:4px;border:1px solid #8a6d3b;font-family:inherit;letter-spacing:.02em}
+.btn.gold{background:linear-gradient(180deg,#e8c766,#c9a227);color:#2b1d0e}
+.btn.dark{background:linear-gradient(180deg,#3a2a12,#241809);color:var(--parchment)}
+.hero{border:1px solid #8a6d3b;border-radius:6px;box-shadow:0 0 0 3px rgba(138,109,59,.35),0 18px 44px rgba(0,0,0,.55)}
+.seal{letter-spacing:.22em}
+.scene-figure{margin:0;border:3px double #8a6d3b;padding:6px;background:#1c1206}
+.scene-figure img{width:100%;display:block;border-radius:2px}
+.scene-figure figcaption{color:var(--parchment);padding:.5rem .2rem 0}
+.turn-banner{background:linear-gradient(180deg,#3a2a12,#241809);border:1px solid var(--gold);border-radius:6px;color:var(--parchment)}
+.pill{background:rgba(36,24,9,.85);border-color:#8a6d3b;color:var(--parchment)}
+.login-card{background:linear-gradient(180deg,rgba(240,223,186,.97),rgba(230,210,164,.97));color:var(--ink);border:1px solid #8a6d3b;border-radius:6px;box-shadow:0 0 0 3px rgba(138,109,59,.35),0 24px 70px rgba(0,0,0,.6)}
+.login-card .muted{color:var(--ink-soft)}
+.login-card input,.login-card textarea,.login-card select{background:#fbf3dd;color:var(--ink);border:1px solid #8a6d3b}
+.char-choice{background:#fbf3dd;color:var(--ink);border-color:#8a6d3b}
+.char-choice.selected{background:#e9d9ae;border-color:#7a4a12}
+.campaign-card{background:#fbf3dd;color:var(--ink);border:1px solid #8a6d3b;border-radius:6px}
+.campaign-card .muted{color:var(--ink-soft)}
+
+/* ===== Aba de JOGO imersiva: cena + ação lado a lado, registro perto ===== */
+.game-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr);gap:1rem;align-items:start}
+.game-layout .card{margin:0 0 1rem}
+.game-side{display:grid;gap:0}
+.game-side .card{margin:0 0 1rem}
+.game-log{margin-top:0}
+.scene-board{position:sticky;top:76px}
+/* Depois que a campanha começa, some a poluição: hero grande e catálogo
+   saem da aba de jogo (catálogo/saves vivem em Configurações). */
+body[data-phase="playing"] #heroBox .seal,
+body[data-phase="playing"] #heroBox #sceneIntro,
+body[data-phase="playing"] #heroBox .pill-note,
+body[data-phase="order"] #heroBox .seal,
+body[data-phase="order"] #heroBox #sceneIntro,
+body[data-phase="order"] #heroBox .pill-note{display:none}
+body[data-phase="playing"] #heroBox,body[data-phase="order"] #heroBox{padding:.7rem 1rem}
+body[data-phase="playing"] #heroBox h1,body[data-phase="order"] #heroBox h1{font-size:1.5rem}
+@media(max-width:900px){
+  .game-layout{grid-template-columns:1fr}
+  .scene-board{position:sticky;top:64px;z-index:3}
+  .scene-figure img{max-height:34vh;object-fit:cover}
+}
+.card .narration,.card p,.card li{color:var(--ink)}
+.campaign-card h4{color:#4a2f10}
+.card .dm-answer{color:var(--ink)}
+
+/* ===== Fundo claro de manuscrito iluminado (pedido do Gabriel) =====
+   Sai o marrom escuro predominante: a página vira uma folha de pergaminho
+   clara (creme/marfim), tinta sépia suave e detalhes em azul ultramarino,
+   dourado e vermelho das iluminuras. Mesma distribuição, só a pele muda. */
+:root{--bg:#f4e9d2;--panel:#fbf4e2;--panel2:#f1e3c2;--gold:#a97b1f;--gold2:#7a4a12;
+  --text:#332414;--muted:#6f5a3d;--green:#4e7d2e;--danger:#9c3d2e;
+  --parchment:#f7eed6;--parchment2:#efe0bd;--ink:#332414;--ink-soft:#6f5a3d;
+  --ultramarine:#274b7a;--vermilion:#9c3d2e}
+body{background:
+  radial-gradient(1100px 560px at 50% -8%,rgba(201,162,39,.20),transparent 62%),
+  radial-gradient(700px 420px at 8% 18%,rgba(39,75,122,.08),transparent 65%),
+  radial-gradient(700px 420px at 94% 30%,rgba(156,61,46,.06),transparent 65%),
+  repeating-linear-gradient(0deg,rgba(122,74,18,.035) 0 1px,transparent 1px 5px),
+  repeating-linear-gradient(90deg,rgba(122,74,18,.025) 0 1px,transparent 1px 7px),
+  linear-gradient(180deg,#f8efdb,#f1e2c2 55%,#ecd9ae);
+  color:var(--ink)}
+.gold-text{color:#7a4a12}
+.muted{color:var(--ink-soft)}
+.error{color:var(--vermilion)}
+a{color:var(--ultramarine)}
+.tabs{background:linear-gradient(180deg,rgba(248,239,219,.97),rgba(241,226,194,.94));
+  border-bottom:2px double #a97b1f;padding-top:.6rem}
+.tab{background:linear-gradient(180deg,#efe0bd,#e4d0a2);border:1px solid #b08d4f;color:#4a3418;
+  box-shadow:inset 0 1px 0 rgba(255,252,240,.8)}
+.tab:hover{border-color:var(--ultramarine)}
+.tab.active{background:linear-gradient(180deg,#fdf8ea,#f7eed6);color:var(--ultramarine);
+  border-color:#a97b1f;border-top:3px solid var(--ultramarine);
+  box-shadow:inset 0 1px 0 #fffdf4,0 -2px 8px rgba(122,74,18,.15)}
+.statusbar{color:var(--ink)}
+.roomline{color:var(--ink-soft)}
+.section-title{color:#4a2f10}
+.pill{background:linear-gradient(180deg,#fdf8ea,#f1e3c2);border:1px solid #b08d4f;color:var(--ink);
+  box-shadow:0 2px 6px rgba(122,74,18,.14)}
+.hpbar{background:#d9c69c}
+.xpbar{background:#d9c69c}
+.turn-banner{background:linear-gradient(180deg,#2e568c,#274b7a);border:1px solid #b98a2f;
+  color:#f7eed6;box-shadow:0 4px 14px rgba(39,75,122,.28)}
+.btn{background:linear-gradient(180deg,#fdf8ea,#efe0bd);border:1px solid #b08d4f;color:#4a3418;
+  box-shadow:inset 0 1px 0 #fffdf4,0 2px 0 rgba(122,74,18,.35)}
+.btn:hover{border-color:var(--ultramarine)}
+.btn:active{box-shadow:inset 0 1px 0 #fffdf4,0 1px 0 rgba(122,74,18,.35)}
+.btn.gold{background:linear-gradient(180deg,#eecf7d,#d9ae45);color:#3a2708;border-color:#a97b1f}
+.btn.dark{background:linear-gradient(180deg,#2e568c,#274b7a);color:#f7eed6;border-color:#1d3a61}
+.btn.danger{border-color:var(--vermilion);color:var(--vermilion);background:linear-gradient(180deg,#fdf3ec,#f6e3d3)}
+.btn:disabled{opacity:.5}
+input,textarea,select{background:#fdf8ea;border:1px solid #b08d4f;color:var(--ink);
+  box-shadow:inset 0 1px 4px rgba(122,74,18,.15)}
+input:focus,textarea:focus,select:focus{outline:2px solid rgba(39,75,122,.55)}
+fieldset{border-color:#b08d4f}
+legend{color:#7a4a12}
+.card{background:linear-gradient(180deg,#fdf8ea,#f6ead0);color:var(--ink);
+  border:1px solid #b08d4f;
+  box-shadow:0 0 0 3px rgba(185,138,47,.20),0 0 0 4px rgba(122,74,18,.28),0 10px 26px rgba(122,74,18,.18)}
+.card h3{border-bottom:2px double #b08d4f;color:#4a2f10}
+.card h4,.char-card h4,.char-sheet h4,.scene-board h4,.world-map-card h4{color:#7a4a12}
+.card .muted{color:var(--ink-soft)}
+.card .log p,.log p{color:#3a2a14}
+.narration{color:var(--ink)}
+.narration::first-letter{color:var(--vermilion)}
+.hero{border:1px solid #b08d4f;box-shadow:0 0 0 3px rgba(185,138,47,.22),0 14px 34px rgba(122,74,18,.25)}
+.pill-note{border-color:#b98a2f;background:rgba(253,248,234,.92);color:#4a3418}
+.voice-box{border:1px solid #b98a2f;background:linear-gradient(180deg,#fdf8ea,#f6ead0);color:var(--ink)}
+.scene-figure,.world-map-figure,.local-map-figure{background:#fdf8ea;border-color:#b08d4f}
+.scene-figure figcaption,.world-map-figure figcaption,.local-map-figure figcaption{
+  background:linear-gradient(180deg,#fdf8ea,#f6ead0);color:var(--ink)}
+.scene-figure figcaption strong{color:#7a4a12}
+.world-map-figure figcaption{color:#7a4a12}
+.map-pin{background:#fdf8ea;border-color:#b08d4f;color:var(--ink)}
+.map-pin.current{border-color:var(--ultramarine);color:var(--ultramarine)}
+.region-card,.feature,.monster,.choice-card,.char-row,.save-row,.attr-box,.dm-answer,.photo-picker{
+  background:linear-gradient(180deg,#fdf8ea,#f6ead0);border-color:#c4a15e;color:var(--ink)}
+.region-card.current{border-color:var(--ultramarine);background:linear-gradient(180deg,#eef2f8,#e3ebf5)}
+.region-card summary{color:#7a4a12}
+.region-card p,.feature p{color:#3a2a14}
+.char-row-head:hover{background:rgba(185,138,47,.10)}
+.char-row-detail{border-top-color:#c4a15e}
+.char-row-status.on{color:#4e7d2e}
+.char-chevron{color:#7a4a12}
+.host-char-actions{border-top-color:#c4a15e}
+.guide-card{background:linear-gradient(180deg,#fdf8ea,#f1e3c2);border-color:#b08d4f;color:var(--ink)}
+.guide-card:hover{border-color:var(--ultramarine)}
+.guide-card strong{color:#7a4a12}
+.guide-card em{color:var(--ink-soft)}
+.guide-kind{border-color:var(--ultramarine);color:var(--ultramarine)}
+.monster.current-target{border-color:var(--vermilion)}
+.skill-prof{color:#7a4a12}
+.badge-up,.badge-present{background:#e6efdb;border-color:#7fae4c;color:#3d6122}
+.badge-absent{background:#f1e3c2;border-color:#b08d4f;color:var(--ink-soft)}
+.import-box,.sheet-form,#correctBox{border-color:#b98a2f;background:rgba(185,138,47,.08);color:var(--ink)}
+.campaign-card{background:linear-gradient(180deg,#fdf8ea,#f6ead0);color:var(--ink);border-color:#b08d4f}
+.campaign-card.selected{border-color:var(--ultramarine);box-shadow:0 0 0 3px rgba(39,75,122,.25),0 12px 28px rgba(122,74,18,.20)}
+.campaign-card h4{color:#4a2f10}
+.campaign-meta{color:var(--ink-soft)}
+.login-wrap{background:
+  linear-gradient(180deg,rgba(248,239,219,.72),rgba(241,226,194,.90)),
+  url('/cena-taverna.jpg') center/cover no-repeat,url('/hero-floresta.jpg') center/cover no-repeat,#f4e9d2}
+.login-card{background:linear-gradient(180deg,rgba(253,248,234,.98),rgba(246,234,208,.98));color:var(--ink);
+  border:1px solid #b08d4f;box-shadow:0 0 0 3px rgba(185,138,47,.22),0 24px 60px rgba(122,74,18,.30)}
+.login-card .muted{color:var(--ink-soft)}
+.char-choice{background:#fdf8ea;color:var(--ink);border-color:#b08d4f}
+.char-choice.selected{background:#e9eef6;border-color:var(--ultramarine)}
+.seal{color:var(--vermilion)}
+#diceOverlay{background:rgba(244,233,210,.78)}
+#diceShape{background:linear-gradient(145deg,#eecf7d,#c9973f);color:#3a2708}
+#toast{background:linear-gradient(180deg,#fdf8ea,#f1e3c2);border-color:#b98a2f;color:var(--ink);
+  box-shadow:0 8px 24px rgba(122,74,18,.28)}
+.init-current{color:var(--vermilion)}
+.mic-btn.recording{background:linear-gradient(180deg,#b04a38,#8c3626);border-color:var(--vermilion);color:#fdf3ec}
+.hero{color:#f7eed6}
+.hero h1{color:#fdf8ea;text-shadow:0 2px 10px rgba(0,0,0,.65)}
+.hero .seal{color:#eecf7d}
+.hero .muted{color:#f1e3c2}
+
+/* ===== Tela inicial aberta: logo clássica, conta ou importar ficha =====
+   Sem lista pública de fichas: símbolo próprio (escudo + d20 em SVG),
+   nome em tipografia clássica e dois caminhos claros de entrada. */
+.login-card{max-width:680px}
+.login-head{text-align:center;margin-bottom:1rem}
+.mesa-logo{width:128px;height:128px;filter:drop-shadow(0 10px 22px rgba(122,74,18,.35))}
+.login-head .seal{margin:.4rem 0 0}
+.login-title{font-size:clamp(2.4rem,7vw,3.4rem);margin:.1rem 0;letter-spacing:.02em;color:#4a2f10;
+  text-shadow:0 1px 0 #fffdf4,0 3px 10px rgba(122,74,18,.25)}
+.login-sub{color:var(--ink-soft);max-width:52ch;margin:.3rem auto 0;line-height:1.5}
+.entry-tabs{margin:.9rem 0 .2rem}
+#accountForm,#newCharForm{border:1px solid #b08d4f;border-radius:14px;padding:.4rem 1rem 1rem;
+  background:linear-gradient(180deg,rgba(253,248,234,.85),rgba(246,234,208,.85));
+  box-shadow:inset 0 0 0 3px rgba(185,138,47,.14)}
+#newCharForm{margin-top:.2rem}
+
+/* Mesmo estilo em TODAS as telas: nenhum fundo escuro destoando do
+   pergaminho claro (mapas, retratos, dados, overlays e cartões). */
+.local-map-img,.scene-figure img,.char-card .char-portrait,.pill img,.avatar,
+.monster-thumb,.char-thumb,.char-row-thumb,.photo-preview{background:#efe0bd}
+#diceOverlay{background:rgba(244,233,210,.82)}
+.hero{background:linear-gradient(180deg,rgba(58,39,8,.10),rgba(58,39,8,.72) 78%,rgba(58,39,8,.88)),
+  url('/cena-taverna.jpg') center 38%/cover no-repeat,url('/hero-floresta.jpg') center 38%/cover no-repeat,#efe0bd}
