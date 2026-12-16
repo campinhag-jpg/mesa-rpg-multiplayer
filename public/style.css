@@ -455,3 +455,11 @@ legend{color:#7a4a12}
 #diceOverlay{background:rgba(244,233,210,.82)}
 .hero{background:linear-gradient(180deg,rgba(58,39,8,.10),rgba(58,39,8,.72) 78%,rgba(58,39,8,.88)),
   url('/cena-taverna.jpg') center 38%/cover no-repeat,url('/hero-floresta.jpg') center 38%/cover no-repeat,#efe0bd}
+
+/* Fluxo: página só de escolher campanha + cabeçalho pequeno do jogo */
+.campaign-screen{max-width:1180px;margin:0 auto;padding:1.2rem 1rem 2rem}
+.campaign-pick-wrap{text-align:center}
+.campaign-pick-wrap .campaign-box{text-align:left;margin:1rem 0}
+.game-header{padding:.7rem 1rem;margin-bottom:1rem}
+.game-header .seal{margin:0}
+.game-header p{margin:.25rem 0}

@@ -122,6 +122,17 @@
   </div>
 </section>
 
+<!-- ESCOLHER CAMPANHA (página separada, antes da mesa) -->
+<section id="campaignScreen" class="campaign-screen" hidden>
+  <div class="campaign-pick-wrap">
+    <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
+    <h1 class="serif">Escolher a campanha</h1>
+    <p class="muted">O anfitrião escolhe a história da mesa. Depois, todos vão para a área de jogo.</p>
+    <div id="campaignBox" class="card campaign-box"></div>
+    <button id="enterTableBtn" class="btn gold big" type="button">▶ Ir para a mesa</button>
+  </div>
+</section>
+
 <!-- MESA -->
 <main id="tableScreen" hidden>
   <nav class="tabs" id="tabs">
@@ -139,16 +150,12 @@
   </div>
 
   <section data-panel="campanha">
-    <div id="campaignBox" class="card campaign-box"></div>
-    <header class="hero" id="heroBox">
-      <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
-      <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
-      <p id="sceneIntro">Aventura clássica de D&D no mundo de Verkalis: começa na Taverna do Javali Dourado, em Pedra Alta, reino de Mirendel, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
-      <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
-      <div class="row wrap">
+    <header class="game-header card">
+      <p class="seal" id="gameCampaignLine">Campanha de D&amp;D · Os Goblins de Pedra Alta</p>
+      <p class="muted small" id="gameCampaignDesc"></p>
+      <div class="row wrap" id="gameStartRow">
         <button id="readyBtn" class="btn gold">✅ Estou pronto</button>
         <button id="startBtn" class="btn gold" hidden>▶ Começar narração para todos</button>
-        <button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button>
       </div>
     </header>
 
@@ -161,8 +168,6 @@
       </figure>
       <p class="muted small">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
       <div id="sceneSuggestions" class="row wrap"></div>
-      <div id="sceneLocalMap"></div>
-      <p class="muted small" id="sceneWhereLine">🌍 Vocês estão em <strong>Pedra Alta, reino de Mirendel</strong> — veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.</p>
     </div>
     <div class="game-side">
     <div id="orderBox" class="card" hidden></div>
@@ -198,17 +203,6 @@
       <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
       <p class="muted small">🎤 Fale e o texto aparece na caixa para você revisar antes de enviar — o áudio não é gravado nem enviado, só o texto entra no jogo. Sugestões do Mestre são só sugestões — quem decide é você.</p>
     </div>
-    <div class="card">
-      <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
-      <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
-      <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
-      <div class="row wrap">
-        <button id="micAskBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
-        <button id="askBtn" class="btn gold">Perguntar ao Mestre</button>
-      </div>
-      <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
-      <div id="dmAnswerBox" class="dm-answer"></div>
-    </div>
     </div>
     </div>
     <div class="card game-log"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
@@ -231,7 +225,6 @@
   </section>
 
   <section data-panel="personagens" hidden>
-    <div id="libraryBox" class="card"></div>
     <div id="charCards" class="char-list"></div>
   </section>
 
@@ -268,7 +261,17 @@
     <h2 class="serif section-title">⚙️ Configurações <span class="muted small">Tudo que é ajuste fica aqui — a aba 🎲 Jogo fica só para jogar.</span></h2>
   <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
     <button id="copyInvite" class="btn dark small">Copiar convite</button></p>
+    <header class="hero" id="heroBox">
+      <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
+      <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
+      <p id="sceneIntro">Aventura clássica de D&D no mundo de Verkalis: começa na Taverna do Javali Dourado, em Pedra Alta, reino de Mirendel, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
+      <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
+      <div class="row wrap">
+        <button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button>
+      </div>
+    </header>
     <div id="configCampaignSlot"></div>
+    <div id="libraryBox" class="card"></div>
     <div id="lobbyBox" class="card"></div>
     <div class="card">
       <h3>🎙️ Voz e narração</h3>
@@ -279,6 +282,17 @@
         <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
         <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
       </div>
+    </div>
+    <div class="card">
+      <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
+      <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
+      <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
+      <div class="row wrap">
+        <button id="micAskBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
+        <button id="askBtn" class="btn gold">Perguntar ao Mestre</button>
+      </div>
+      <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
+      <div id="dmAnswerBox" class="dm-answer"></div>
     </div>
   </section>
 </main>

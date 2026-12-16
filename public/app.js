@@ -180,7 +180,7 @@ function onMessage(m) {
     if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
   if (m.type === 'joined') {
     me = m;
-    $('#loginScreen').hidden = true; $('#tableScreen').hidden = false;
+    $('#loginScreen').hidden = true; $('#campaignScreen').hidden = false; $('#tableScreen').hidden = true;
     $('#roomCodeLabel').textContent = m.code;
     history.replaceState(null, '', `?sala=${m.code}`);
   }
@@ -286,7 +286,7 @@ function playNextNarration() {
       audioEl.onended = finishNarration;
       audioEl.onerror = () => speakDevice(n.text, finishNarration);
       audioEl.play().catch(() => speakDevice(n.text, finishNarration));
-    } else if (n.voiceError) { toast(`Voz do servidor falhou, usando a do aparelho. ${n.voiceError}`); speakDevice(n.text, finishNarration); }
+    } else if (n.voiceError) { speakDevice(n.text, finishNarration); } // voz do aparelho assume em silêncio, sem erro na tela
     else if (!state?.voice?.server) speakDevice(n.text, finishNarration);
     // Com Azure, o áudio vem junto na narração; a fila do servidor segura a próxima.
   }, delay);
@@ -498,6 +498,9 @@ $('#copyInvite').onclick = async () => {
   try { await navigator.clipboard.writeText(`Entra na nossa mesa de RPG! Link: ${link} · Código da sala: ${me.code}`); toast('Convite copiado!'); }
   catch { toast(`Link: ${link} · Código: ${me.code}`); }
 };
+let enteredTable = false;
+const enterTableBtn = document.getElementById('enterTableBtn');
+if (enterTableBtn) enterTableBtn.onclick = () => { enteredTable = true; lastCampaignSig = ''; if (state) render(); };
 document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#tabs .tab').forEach((x) => x.classList.toggle('active', x === b));
   document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
@@ -608,25 +611,34 @@ function render() {
          <figure class="local-map-figure"><img src="${esc(map.localMap.image)}" alt="${esc(map.localMap.title)}: vista de cima com grade" class="local-map-img">
          <figcaption>${esc(map.localMap.caption)}</figcaption></figure>`
       : '';
-    if ($('#sceneLocalMap')) $('#sceneLocalMap').innerHTML = localHtml;
     if ($('#tavernMapBox')) $('#tavernMapBox').innerHTML = localHtml;
   }
   const camp = state.scene?.campaign;
   $('#sceneTitle').textContent = camp?.title || state.scene?.title || 'Mesa de RPG';
   if ($('#sceneIntro') && camp) $('#sceneIntro').textContent =
     `${camp.description} Objetivo: ${camp.objective} Recompensa: ${camp.reward}. Liberdade total — o Mestre improvisa com vocês.`;
-  if ($('#sceneWhereLine') && camp) $('#sceneWhereLine').innerHTML =
-    `🌍 Vocês estão em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong> — cena atual: <strong>${esc(state.scene.title)}</strong>. Veja o mapa-múndi de <strong>Verkalis</strong> na aba 🗺️ Mapa.`;
   if ($('#mapIntro') && camp) $('#mapIntro').innerHTML =
     `Campanha <strong>${esc(camp.title)}</strong> em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong>. Toque no mapa para ampliar.`;
   document.body.dataset.phase = state.phase || 'lobby';
-  // Catálogo de campanhas: na aba Jogo só antes de começar (escolher a
-  // campanha depois do login); depois vive em Configurações com os saves.
+  // Fluxo: login -> página só de escolher a campanha -> mesa minimalista.
+  // Se a campanha já começou (reconexão), entra direto na mesa. Na mesa, o
+  // catálogo passa a viver em Configurações (trocar/salvar depois).
+  if (state.phase !== 'lobby') enteredTable = true;
+  $('#campaignScreen').hidden = enteredTable;
+  $('#tableScreen').hidden = !enteredTable;
   const campaignBoxEl = $('#campaignBox'), configSlot = $('#configCampaignSlot');
   if (campaignBoxEl && configSlot) {
-    const target = state.phase === 'lobby' ? document.querySelector('[data-panel="campanha"]') : configSlot;
-    if (campaignBoxEl.parentElement !== target) target.prepend(campaignBoxEl);
+    const target = enteredTable ? configSlot : document.querySelector('.campaign-pick-wrap');
+    if (campaignBoxEl.parentElement !== target) {
+      if (enteredTable) target.appendChild(campaignBoxEl);
+      else target.insertBefore(campaignBoxEl, $('#enterTableBtn'));
+      lastCampaignSig = '';
+    }
   }
+  if ($('#gameCampaignLine') && camp) $('#gameCampaignLine').textContent = `Campanha de D&D · ${camp.title}`;
+  if ($('#gameCampaignDesc') && camp) $('#gameCampaignDesc').textContent = camp.description;
+  const startRow = $('#gameStartRow');
+  if (startRow) startRow.hidden = state.phase !== 'lobby';
   renderCampaignBox();
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
     `<span class="pill">${avatar(c)}<strong>${esc(c.name.split(' ')[0])}</strong>
@@ -692,7 +704,7 @@ function render() {
   const curId = currentCharId(), cur = state.characters[curId];
   const myTurn = curId === myPlayer?.charId && state.phase !== 'lobby' && state.phase !== 'order';
   $('#turnBanner').textContent = state.phase === 'lobby'
-    ? '⏳ Sala de espera: marquem "Estou pronto". Quando todos estiverem prontos, o anfitrião começa, todos rolam o d20 da ordem de jogada e a narração toca para todos ao mesmo tempo.'
+    ? '⏳ Sala de espera: marquem "Estou pronto" no topo. Quando todos estiverem prontos, o anfitrião começa e todos rolam o d20 da ordem aqui.'
     : state.phase === 'order'
     ? '🎲 Rolagem de ordem: cada jogador rola seu d20 — maior número começa e a sequência define os turnos da sessão.'
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
@@ -743,7 +755,7 @@ function renderCampaignBox() {
   const box = $('#campaignBox'); if (!box || !state?.scene?.campaigns) return;
   const selected = state.scene.campaign, host = isHost(), started = state.phase !== 'lobby';
   const snaps = host ? (hostSaves?.snapshots || []) : [];
-  const sig = [selected.id, state.phase, host, snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
+  const sig = [selected.id, state.phase, host, enteredTable, snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
   if (sig === lastCampaignSig) return; // não apaga o que o anfitrião está digitando
   lastCampaignSig = sig;
   const cards = state.scene.campaigns.map((c) => `
@@ -761,7 +773,7 @@ function renderCampaignBox() {
           : `<p class="muted small">${c.id === selected.id ? 'É esta que vocês vão jogar.' : 'O anfitrião escolhe a campanha.'}</p>`}
       </div>
     </article>`).join('');
-  const savedHtml = host ? `
+  const savedHtml = !enteredTable ? '' : host ? `
     <h4>💾 Campanhas salvas / em andamento</h4>
     <p class="muted small">Saiu no meio? Salve e continue depois exatamente de onde parou — cena, objetivo,
     descobertas, NPCs, correções aprendidas, fichas/XP e turno — <strong>mesmo em sala nova</strong>.
@@ -871,7 +883,7 @@ function renderLibraryBox() {
         <label class="check"><input type="checkbox" id="resetClearPhoto"> limpar fotos ao resetar</label>
       </div>
       <p class="muted small">👇 As ações de cada ficha (zerar/ajustar XP, nível, resetar, renomear, duplicar, apagar, senha)
-      ficam na <strong>setinha ▼</strong> de cada personagem na lista abaixo — assim a aba continua organizada mesmo com muita gente.</p>
+      ficam logo abaixo, em <strong>Todas as fichas</strong>, aqui em Configurações — a aba Personagens mostra só quem está na sessão.</p>
       <h4>💾 Saves nomeados da mesa</h4>
       <div class="row wrap">
         <input id="snapshotName" placeholder="Nome do save (ex.: antes da dungeon)" maxlength="60">
@@ -885,6 +897,11 @@ function renderLibraryBox() {
           <button class="btn dark small" data-snap-export="${x.id}" type="button">⬇️ Exportar</button>
           <button class="btn dark small danger" data-snap-delete="${x.id}" data-name="${esc(x.name)}" type="button">🗑️ Apagar save</button>
         </div></div>`).join('') : '<p class="muted small">Nenhum save nomeado ainda. Crie um antes de uma dungeon ou de um teste arriscado.</p>'}
+      <h4>👑 Todas as fichas (presentes e ausentes) — ações do anfitrião</h4>
+      <p class="muted small">Na aba Personagens aparecem só quem está na sessão; aqui em Configurações você alcança também as fichas de quem ainda não entrou.</p>
+      ${chars.slice().sort((a,b)=>(b.present-a.present)||a.name.localeCompare(b.name,'pt-BR')).map((c)=>`
+        <details class="feature"><summary><strong>${esc(c.name)}</strong> <span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.present?'🟢 nesta sessão':'⚪ ausente'} · jogador: ${esc(charOwnerName(c))}</span></summary>
+        ${hostCharActionsHtml(c)}</details>`).join('')}
     </div>` : ''}`;
   const exp = $('#exportCharsBtn'); if (exp) exp.onclick = () => send({ type: 'export_characters' });
   const imp = $('#importCharsBtn'), file = $('#importCharsInput');
@@ -1020,14 +1037,15 @@ function renderCharList(myPlayer) {
     // Anfitrião: tudo recolhido e organizado na lista compacta.
     expandedChars = new Set();
   }
-  const chars = Object.values(state.characters).sort((a, b) =>
-    (b.present - a.present) || a.name.localeCompare(b.name, 'pt-BR'));
+  // Personagens: só quem está na sessão (ausentes só no painel em Configurações).
+  const chars = Object.values(state.characters).filter((c) => c.present).sort((a, b) =>
+    a.name.localeCompare(b.name, 'pt-BR'));
   const q = charFilter.trim().toLowerCase();
   box.innerHTML = `
     <div class="char-search-row">
       <input id="charSearch" type="search" placeholder="🔎 Buscar ficha por nome ou jogador…"
         value="${esc(charFilter)}" aria-label="Buscar ficha por nome ou jogador">
-      <span class="muted small">${chars.length} ficha(s) · toque na setinha ▼ para abrir</span>
+      <span class="muted small">${chars.length} ficha(s) na sessão · toque na setinha ▼ para abrir</span>
     </div>
     ${chars.map((c) => {
       const open = expandedChars.has(c.id);
@@ -1043,7 +1061,7 @@ function renderCharList(myPlayer) {
           <span class="char-chevron" aria-hidden="true">▼</span>
         </button>
         <div class="char-row-detail" ${open ? '' : 'hidden'}>
-          ${open ? sheetHtml(c, myPlayer, { compact: true }) + hostCharActionsHtml(c) : ''}
+          ${open ? sheetHtml(c, myPlayer, { compact: true }) : ''}
         </div>
       </div>`;
     }).join('')}
@@ -1181,7 +1199,7 @@ function renderLevelCards(myPlayer) {
   if (grantBtn) grantBtn.onclick = () => send({ type: 'grant_xp', amount: +$('#xpAmount').value, reason: $('#xpReason').value || 'marco da campanha' });
 
   const levelChars = isHost()
-    ? Object.values(state.characters)
+    ? Object.values(state.characters).filter((c) => c.present)
     : [state.characters[myPlayer?.charId]].filter(Boolean);
   $('#levelCards').innerHTML = levelChars.map((c) => {
     const p = c.nextLevelPreview, mine = c.ownerId === me.playerId;
