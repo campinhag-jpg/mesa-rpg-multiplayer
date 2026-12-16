@@ -734,14 +734,14 @@ const campaignCatalog = () => CAMPAIGNS.map(publicCampaign);
 
 const newStory = (campaignId = DEFAULT_CAMPAIGN_ID) => ({ version: 2, campaign: campaignById(campaignId).id, stage: 0, clues: [], discoveries: [],
   flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null, npcAttitude: {}, recentNarrations: [],
-  corrections: [], customNpcs: [], improv: [], aiSuggestions: [] });
+  corrections: [], customNpcs: [], improv: [], aiSuggestions: [], deadNpcs: [] });
 function ensureStory(room) {
   // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
   if (!room.story || typeof room.story !== 'object' || room.story.version !== 2) room.story = newStory();
   const story = room.story;
   story.clues ??= []; story.discoveries ??= []; story.flags ??= {}; story.actions ??= 0;
   story.discoveredStages ??= [story.stage || 0]; story.memory ??= []; story.npcAttitude ??= {}; story.recentNarrations ??= [];
-  story.corrections ??= []; story.customNpcs ??= []; story.improv ??= []; story.aiSuggestions ??= [];
+  story.corrections ??= []; story.customNpcs ??= []; story.improv ??= []; story.aiSuggestions ??= []; story.deadNpcs ??= [];
   story.tableStyle ??= { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 };
   story.campaign = campaignById(story.campaign).id; // campanha salva na sala/save
   story.stage = clamp(story.stage || 0, 0, stagesOf(room).length - 1);
@@ -806,6 +806,39 @@ function remember(room, fact) {
     story.memory.push(text);
     if (story.memory.length > 40) story.memory.shift();
   }
+}
+// Morte de NPC é fato permanente da campanha: registrado, ele nunca
+// reaparece vivo — só corpo, luto, guardas, consequências e substituto.
+function registerDeadNpc(room, npc) {
+  const story = ensureStory(room);
+  if (!npc?.id || story.deadNpcs.some((x) => x.id === npc.id)) return;
+  const entry = { id: npc.id, name: npc.name, short: npc.short || npc.name,
+    pronoun: npc.pronoun === 'ela' ? 'ela' : 'ele', place: stageOf(room).place, at: Date.now() };
+  story.deadNpcs.push(entry);
+  remember(room, `${entry.name} MORREU em ${entry.place} e não volta: nunca narre ${entry.pronoun} vivo(a) de novo — só o corpo, o luto, os guardas e as consequências.`);
+}
+const deadNpcById = (room, id) => ensureStory(room).deadNpcs.find((x) => x.id === id) || null;
+function deadNpcMentioned(room, t) {
+  return ensureStory(room).deadNpcs.find((x) => {
+    const known = npcById(x.id, room);
+    return (known.match && known.match.test(t))
+      || t.includes(String(x.short || x.name).toLowerCase().split(' ')[0]);
+  }) || null;
+}
+function deadNpcSummary(room) {
+  const rows = ensureStory(room).deadNpcs;
+  return rows.length
+    ? `NPCs MORTOS (fato permanente — NUNCA narre nenhum deles vivo, falando, reagindo ou presente; só corpo, luto, guardas, consequências ou substituto): ${rows.map((x) => `${x.name} (${x.pronoun}, morreu em ${x.place})`).join('; ')}`
+    : '';
+}
+// Guarda: narração que faz NPC morto agir/falar/reagir como vivo é inválida.
+function narrationRevivesDead(room, text) {
+  const t = String(text || '').toLowerCase();
+  return ensureStory(room).deadNpcs.some((x) => {
+    const short = String(x.short || x.name).toLowerCase().split(' ').at(-1);
+    const re = new RegExp(`${short}[^.!?]{0,60}\\b(franze|diz|fala|serve|olha|responde|acena|cruza os braços|bate|grita|sorri|escuta|pergunta|observa|levanta|ameaça|expulsa|ri|chora|trabalha|atende|entrega|aponta)\\b`);
+    return re.test(t) && !/(corpo|morto|morta|morreu|luto|velório|velorio|enterro|saudade|lembrança|lembranca)/.test(t);
+  });
 }
 // Correções da mesa: quando um jogador interrompe e corrige o Mestre, a
 // correção vira aprendizado permanente da campanha (entra no contexto da IA
@@ -980,24 +1013,95 @@ const hasCondition = (entity, name) => (entity.conditions || []).includes(name);
 function isRangedAttack(attackName = '', actionText = '') {
   return /(raio|explosão|explosao|arco|flecha|magia|truque|distância|distancia|tiro)/i.test(`${attackName} ${actionText}`);
 }
+// Gênero de quem está em cena (NPC/monstro/personagem): pronomes e
+// adjetivos concordam — Marta é ela/dela/desequilibrada/morta, nunca ele.
+function entityPronoun(e) {
+  if (e?.pronoun === 'ela' || e?.gender === 'f') return 'ela';
+  if (e?.pronoun === 'ele' || e?.gender === 'm') return 'ele';
+  const n = String(e?.name || '').toLowerCase();
+  if (/(marta|bruna|iara|coruja velha|dagna|sefira|madre|capitã|capita|lirien|taverneira|druida|ferreira|anciã|ancia|engenheira|guia|sacerdotisa|embaixadora|elfa)/.test(n)) return 'ela';
+  return 'ele';
+}
+const adjGender = (e, masc, fem) => entityPronoun(e) === 'ela' ? fem : masc;
 // Vantagem/desvantagem simplificadas e registradas como modificador claro:
 // Caído/Desequilibrado/Arma caída mexem no próximo ataque e são consumidos.
 function attackRollModifier(attacker, target, attackName = '', actionText = '') {
   let mod = 0; const notes = [], consume = [];
-  if (hasCondition(attacker, 'Caído')) { mod -= 2; notes.push(`${attacker.name} ataca caído (−2)`); consume.push([attacker, 'Caído']); }
+  if (hasCondition(attacker, 'Caído')) { mod -= 2; notes.push(`${attacker.name} ataca ${adjGender(attacker, 'caído', 'caída')} (−2)`); consume.push([attacker, 'Caído']); }
   if (hasCondition(attacker, 'Arma caída')) { mod -= 2; notes.push(`${attacker.name} recolhe a arma caída (−2)`); consume.push([attacker, 'Arma caída']); }
-  if (hasCondition(attacker, 'Desequilibrado')) { mod -= 2; notes.push(`${attacker.name} está desequilibrado (−2)`); consume.push([attacker, 'Desequilibrado']); }
+  if (hasCondition(attacker, 'Desequilibrado')) { mod -= 2; notes.push(`${attacker.name} está ${adjGender(attacker, 'desequilibrado', 'desequilibrada')} (−2)`); consume.push([attacker, 'Desequilibrado']); }
   if (target && hasCondition(target, 'Caído')) {
     const ranged = isRangedAttack(attackName, actionText);
     mod += ranged ? -2 : 2;
-    notes.push(ranged ? `${target.name} caído é alvo difícil à distância (−2)` : `${target.name} caído fica exposto de perto (+2)`);
+    notes.push(ranged ? `${target.name} ${adjGender(target, 'caído', 'caída')} é alvo difícil à distância (−2)` : `${target.name} ${adjGender(target, 'caído', 'caída')} fica ${adjGender(target, 'exposto', 'exposta')} de perto (+2)`);
   }
-  if (target && hasCondition(target, 'Desequilibrado')) { mod += 2; notes.push(`${target.name} desequilibrado fica exposto (+2)`); consume.push([target, 'Desequilibrado']); }
+  if (target && hasCondition(target, 'Desequilibrado')) { mod += 2; notes.push(`${target.name} ${adjGender(target, 'desequilibrado', 'desequilibrada')} fica ${adjGender(target, 'exposto', 'exposta')} (+2)`); consume.push([target, 'Desequilibrado']); }
   if (target && hasCondition(target, 'Defendendo')) { mod -= 2; notes.push(`${target.name} está defendendo (−2 no ataque)`); consume.push([target, 'Defendendo']); }
   return { mod, notes, consume };
 }
 function consumeAttackModifiers(plan) {
   for (const [entity, name] of plan?.consume || []) removeCondition(entity, name);
+}
+// Narração de combate DESCREVE a ação — nunca ecoa a frase do jogador
+// entre aspas ("Daichi tenta: 'Vou utilizar meu golpe duplo...'").
+function strikeNamesFrom(text, count) {
+  const t = String(text || '').toLowerCase();
+  const found = [];
+  const patterns = [
+    [/mão espalmada|mao espalmada|palma/, 'mão espalmada'],
+    [/chute|chutar/, 'chute'],
+    [/soco|soc[ao]r?|punho/, 'soco'],
+    [/cotovelada|cotovelo/, 'cotovelada'],
+    [/joelhada|joelho/, 'joelhada'],
+    [/cabeçada|cabecada/, 'cabeçada'],
+  ];
+  const hits = [];
+  for (const [re, name] of patterns) { const m = t.match(re); if (m) hits.push({ at: m.index, name }); }
+  hits.sort((a, b) => a.at - b.at);
+  for (const h of hits) if (!found.includes(h.name)) found.push(h.name);
+  const defaults = ['golpe desarmado', 'chute', 'mão espalmada', 'cotovelada', 'joelhada', 'soco giratório'];
+  while (found.length < count) found.push(defaults.find((x) => !found.includes(x)) || 'golpe desarmado');
+  return found.slice(0, count);
+}
+// Monge: golpe duplo = ataque da ação + ataque desarmado de ação bônus
+// (Artes Marciais, desde o nível 1). Rajada de Golpes gasta 1 Ponto de
+// Foco (nível 2+) e troca o bônus por 2 golpes (3 no nível 10, Foco
+// Aprimorado). Ataque Extra (nível 5+) soma na ação. Cada golpe rola.
+function monkStrikePlan(ch, text) {
+  if (ch.cls !== 'Monge') return null;
+  const t = String(text || '').toLowerCase();
+  const rajada = /(rajada|flurry)/.test(t);
+  const duplo = /(golpe duplo|dois golpes|dois ataques|ataque duplo|sequência de golpes|sequencia de golpes|mão espalmada e chute|mao espalmada e chute|palma e chute|soco e chute|chute e soco|três golpes|tres golpes)/.test(t);
+  if (!rajada && !duplo) return null;
+  const actionAttacks = ch.level >= 5 ? 2 : 1;
+  let bonusAttacks = 1, focusNote = '';
+  if (rajada) {
+    ch.focusUsed = ch.focusUsed || 0;
+    if (ch.level >= 2 && ch.focusUsed < ch.level) {
+      ch.focusUsed += 1;
+      bonusAttacks = ch.level >= 10 ? 3 : 2;
+      focusNote = `Rajada de Golpes: gasta 1 Ponto de Foco (${ch.level - ch.focusUsed} de ${ch.level} restantes; voltam em descanso curto).`;
+    } else if (ch.level < 2) focusNote = 'Rajada de Golpes libera no nível 2 (Foco); por ora vale o golpe duplo.';
+    else focusNote = 'Sem Foco sobrando: vira golpe duplo das Artes Marciais (descanso curto recupera).';
+  }
+  const total = actionAttacks + bonusAttacks;
+  const explain = `${actionAttacks} da ação${ch.level >= 5 ? ' (Ataque Extra)' : ''} + ${bonusAttacks} bônus (${bonusAttacks > 1 ? 'Rajada' : 'Artes Marciais'}) = ${total} ataques rolados um a um`;
+  return { total, explain, focusNote, names: strikeNamesFrom(text, total), rajada };
+}
+function describeWrittenAttack(ch, text, mon, monkPlan) {
+  if (monkPlan) return `${ch.name} gira o corpo e solta a sequência contra ${mon.name} — ${monkPlan.names.join(', ')} — um golpe atrás do outro`;
+  const t = String(text || '').toLowerCase();
+  const part = (t.match(/\b(peito|saco|rosto|joelho|pescoço|pescoco|cabeça|cabeca|barriga|perna|costas|queixo|nariz)\b/) || [])[1];
+  const partPhrase = part ? ` ${part === 'costas' ? 'nas costas' : ['cabeça', 'cabeca', 'barriga', 'perna'].includes(part) ? 'na ' + part : 'no ' + part} de ${mon.name}` : ` contra ${mon.name}`;
+  if (/chut/.test(t)) return `${ch.name} dispara um chute${partPhrase}`;
+  if (/mão espalmada|mao espalmada|palma/.test(t)) return `${ch.name} estoura a mão espalmada${partPhrase}`;
+  if (/cotovel/.test(t)) return `${ch.name} gira e crava a cotovelada${partPhrase}`;
+  if (/joelhad/.test(t)) return `${ch.name} sobe a joelhada${partPhrase}`;
+  if (/cabeçad|cabecad/.test(t)) return `${ch.name} abaixa a cabeça e acerta a cabeçada${partPhrase}`;
+  if (/soco|punho/.test(t)) return `${ch.name} solta um soco${partPhrase}`;
+  const weapon = (t.match(/\b(espada|adaga|cimitarra|foice|cajado|machado|lança|lanca|arco|besta|clava|martelo)\b/) || [])[1];
+  if (weapon) return `${ch.name} ataca ${mon.name} com ${['foice', 'adaga', 'cimitarra', 'lança', 'lanca', 'besta', 'clava'].includes(weapon) ? 'a' : 'o'} ${weapon}`;
+  return `${ch.name} parte para cima de ${mon.name} com ${ch.attack.name}`;
 }
 function attackKind(attackName = '', actionText = '') {
   const t = normalizeText(`${attackName} ${actionText}`);
@@ -1013,43 +1117,45 @@ function attackKind(attackName = '', actionText = '') {
 // jogadores recebem descrição física mais contida).
 function goreDescription({ attacker, target, attackName = '', actionText = '', dmg = 0, before = 0, tier, killed = false, againstEnemy = true }) {
   const kind = attackKind(attackName, actionText);
+  const pr = entityPronoun(target); // ela/dela ou ele/dele, conforme quem apanha
+  const morto = adjGender(target, 'morto', 'morta');
   const ratio = target.maxHp ? dmg / target.maxHp : 0;
   const brutal = tier?.id === 'critico' || ratio >= 0.6;
   const forte = tier?.id === 'sucesso-alto' || ratio >= 0.35;
   if (!againstEnemy) {
     if (killed) return `${target.name} desaba, fora de combate.`;
     if (brutal) return `O golpe pega ${target.name} em cheio: o impacto dobra o corpo, o ar sai dos pulmões e o sangue escorre pelo ferimento aberto.`;
-    if (forte) return `O impacto sacode ${target.name} inteiro e abre um ferimento feio, sangrando.`;
+    if (forte) return `O impacto sacode ${target.name} ${adjGender(target, 'inteiro', 'inteira')} e abre um ferimento feio, sangrando.`;
     if (tier?.id === 'sucesso-raspando') return `Raspa de leve: um corte superficial em ${target.name}, mais susto e ardor do que dano sério.`;
     return `O golpe acerta ${target.name} com um baque seco e um fio de sangue.`;
   }
   if (killed && brutal) {
-    if (kind === 'impacto') return `O impacto é absurdo: o peito de ${target.name} afunda para dentro com o estalo das costelas, a força atravessa o corpo e abre um buraco nas costas, espirrando sangue e fragmentos de osso. ${target.name} cai morto antes de entender o que aconteceu.`;
-    if (kind === 'lamina') return `A lâmina entra fundo e sai do outro lado: ${target.name} fica preso um instante no aço, sangue jorrando pela boca e pelo corte, até escorregar morto para o chão.`;
+    if (kind === 'impacto') return `O impacto é absurdo: o peito de ${target.name} afunda para dentro com o estalo das costelas, a força atravessa o corpo e abre um buraco nas costas, espirrando sangue e fragmentos de osso. ${target.name} cai ${morto} antes de entender o que aconteceu.`;
+    if (kind === 'lamina') return `A lâmina entra fundo e sai do outro lado: ${target.name} fica ${adjGender(target, 'preso', 'presa')} um instante no aço, sangue jorrando pela boca e pelo corte, até escorregar ${morto} para o chão.`;
     if (kind === 'fogo') return `${target.name} vira uma tocha viva: pele estourando, gordura chiando e o cheiro de carne queimada tomando o ar até o corpo carbonizado desabar.`;
     if (kind === 'magia') return `A energia detona dentro de ${target.name}: o corpo estoura por dentro, sangue e vísceras espalhados pela parede, e o que sobra cai em pedaços.`;
     if (kind === 'mordida') return `As presas rasgam a garganta de ${target.name} e arrancam um pedaço inteiro; o sangue jorra em arco enquanto o corpo convulsiona e apaga.`;
   }
   if (killed) {
-    if (kind === 'lamina') return `O corte abre ${target.name} de um lado ao outro; ele tenta segurar as próprias entranhas, cambaleia e cai morto numa poça de sangue.`;
+    if (kind === 'lamina') return `O corte abre ${target.name} de um lado ao outro; ${pr} tenta segurar as próprias entranhas, cambaleia e cai ${morto} numa poça de sangue.`;
     if (kind === 'fogo') return `${target.name} cai queimando, rolando no chão até parar de se mexer, a pele enegrecida e fumegante.`;
     return `O golpe final quebra ${target.name} por dentro — ossos estalam, sangue sai pela boca e o corpo desaba sem vida.`;
   }
   if (brutal) {
-    if (kind === 'impacto') return `O golpe afunda o peito de ${target.name}: costelas quebram com estalos secos, ele cospe sangue e voa para trás, o corpo dobrado em volta do impacto.`;
-    if (kind === 'lamina') return `A lâmina abre um talho profundo em ${target.name}, sangue espirrando em arco; ele grita segurando o corte, com a carne exposta.`;
-    if (kind === 'fogo') return `As chamas grudam em ${target.name}: pele borbulhando, roupa e cabelo em fogo, ele se debate gritando enquanto a carne queima.`;
-    if (kind === 'magia') return `A energia arrebenta ${target.name} por dentro: ele é lançado para trás cuspindo sangue, com o corpo fumegando pelo impacto.`;
+    if (kind === 'impacto') return `O golpe afunda o peito de ${target.name}: costelas quebram com estalos secos, ${pr} cospe sangue e voa para trás, o corpo dobrado em volta do impacto.`;
+    if (kind === 'lamina') return `A lâmina abre um talho profundo em ${target.name}, sangue espirrando em arco; ${pr} grita segurando o corte, com a carne exposta.`;
+    if (kind === 'fogo') return `As chamas grudam em ${target.name}: pele borbulhando, roupa e cabelo em fogo, ${pr} se debate gritando enquanto a carne queima.`;
+    if (kind === 'magia') return `A energia arrebenta ${target.name} por dentro: ${pr} é ${adjGender(target, 'lançado', 'lançada')} para trás cuspindo sangue, com o corpo fumegando pelo impacto.`;
     return `As presas afundam fundo e rasgam ao sair, levando um naco de carne; o sangue escorre grosso pelo ferimento de ${target.name}.`;
   }
   if (forte) {
-    if (kind === 'impacto') return `O impacto faz ${target.name} perder o ar e cuspir sangue; uma costela quebra com um estalo audível e ele cambaleia, pálido.`;
+    if (kind === 'impacto') return `O impacto faz ${target.name} perder o ar e cuspir sangue; uma costela quebra com um estalo audível e ${pr} cambaleia, ${adjGender(target, 'pálido', 'pálida')}.`;
     if (kind === 'lamina') return `O corte é fundo e feio: sangue escorre sem parar pelo ferimento de ${target.name}, que recua segurando o lado cortado.`;
-    if (kind === 'fogo') return `O fogo pega em ${target.name} e queima roupa e pele num chiado horrível; ele bate nas chamas, gritando.`;
+    if (kind === 'fogo') return `O fogo pega em ${target.name} e queima roupa e pele num chiado horrível; ${pr} bate nas chamas, gritando.`;
     return `O golpe abre um ferimento sério em ${target.name}, sangue escorrendo e o corpo tremendo com o choque.`;
   }
   if (tier?.id === 'sucesso-raspando') return `Acerta raspando: um corte superficial em ${target.name}, um fio de sangue e mais raiva do que dano — mas acertou.`;
-  return `O golpe pega ${target.name} com um baque úmido e abre um ferimento que sangra; ele rosna e continua de pé, com ${target.hp} PV.`;
+  return `O golpe pega ${target.name} com um baque úmido e abre um ferimento que sangra; ${pr} rosna e continua de pé, com ${target.hp} PV.`;
 }
 // Registra e narra a consequência escalonada de um ataque (jogador ou monstro).
 // O dano principal já foi aplicado pelo chamador; aqui entram condição,
@@ -1078,10 +1184,10 @@ function applyCombatOutcome(room, { attacker, target, roll, total, ac, dmg = 0, 
     }
   } else if (tier.ok && !killed && tier.id === 'critico') {
     addCondition(target, 'Caído');
-    effect = `${target.name} é derrubado pelo impacto e fica Caído, exposto ao próximo golpe de perto.`;
+    effect = `${target.name} é ${adjGender(target, 'derrubado', 'derrubada')} pelo impacto e fica ${adjGender(target, 'Caído', 'Caída')}, ${adjGender(target, 'exposto', 'exposta')} ao próximo golpe de perto.`;
   } else if (tier.ok && !killed && tier.id === 'sucesso-alto') {
     addCondition(target, 'Desequilibrado');
-    effect = `Feito impressionante: ${target.name} fica Desequilibrado, cambaleando e exposto (+2 para o próximo ataque contra ele).`;
+    effect = `Feito impressionante: ${target.name} fica ${adjGender(target, 'Desequilibrado', 'Desequilibrada')}, cambaleando e ${adjGender(target, 'exposto', 'exposta')} (+2 para o próximo ataque contra ${entityPronoun(target) === 'ela' ? 'ela' : 'ele'}).`;
   } else if (tier.id === 'falha-perto') {
     effect = 'Erra por pouco — sem punição, só o vento do golpe e o inimigo de olhos arregalados.';
   }
@@ -1309,6 +1415,7 @@ function soloText(room, text) {
     .replace(/cercam o grupo/g, 'cercam você').replace(/para cima do grupo/g, 'para cima de você').replace(/para o grupo/g, 'para você').replace(/para cima seu/g, 'para cima de você')
     .replace(/Você seguem/g, 'Você segue').replace(/você seguem/g, 'você segue')
     .replace(/Você deixam/g, 'Você deixa').replace(/Você entram/g, 'Você entra')
+    .replace(/A reputação do grupo/g, 'Sua reputação').replace(/a reputação do grupo/g, 'sua reputação')
     .replace(/a favor do grupo/g, 'a seu favor').replace(/contra o grupo/g, 'contra você')
     .replace(/com o grupo/g, 'com você').replace(/do grupo/g, 'seu')
     .replace(/O grupo segue/g, 'Você segue').replace(/o grupo segue/g, 'você segue')
@@ -1433,7 +1540,7 @@ function npcFor(room, t) {
     ];
     for (const [match, id, name, pronoun] of genericGroups)
       if (match.test(t)) return { id, name, short: name, pronoun };
-    return (camp.npcDefs || [])[0]
+    return (camp.npcDefs || []).find((n) => !deadNpcById(room, n.id))
       || { id: 'pessoa-do-lugar', name: 'uma pessoa do lugar', short: 'essa pessoa', pronoun: 'ela' };
   }
   if (!NPCS.some((n) => n.match.test(t))) {
@@ -1447,8 +1554,8 @@ function npcFor(room, t) {
     t.includes(n.name.toLowerCase().split(' ')[0]));
   if (custom) return { ...custom, short: custom.name.split(' ')[0], pronoun: 'ele' };
   return NPCS.find((n) => n.match.test(t))
-    || NPCS.find((n) => n.place === stage.id)
-    || { id: 'morador', name: 'um morador da vila' };
+    || NPCS.find((n) => n.place === stage.id && !deadNpcById(room, n.id))
+    || { id: 'morador', name: 'um morador da vila', short: 'o morador', pronoun: 'ele' };
 }
 // Perguntas e pedidos de explicação: resposta direta, NUNCA rolagem.
 function answerQuestion(room, char, t) {
@@ -1475,7 +1582,9 @@ function answerQuestion(room, char, t) {
   if (/(goblin|rak|dungeon|esconderijo)/.test(t))
     return story.flags.knowsDungeon
       ? `Vocês já sabem: os goblins se escondem numa dungeon na floresta, seguindo a trilha depois da vila. O chefe é Rak, vaidoso e perigoso com lacaios por perto.`
-      : `Ainda não sabem onde os goblins se escondem. Marta ouve tudo na taverna, o caçador Élio viu rastros e o prefeito oferece 150 peças de ouro pelo resgate. Perguntem, investiguem ou sigam para a floresta.`;
+      : deadNpcById(room, 'marta')
+        ? `Ainda não sabem onde os goblins se escondem. A Marta está morta e a taverna está de luto; o caçador Élio viu rastros e o prefeito oferece 150 peças de ouro pelo resgate. Perguntem a quem ficou, investiguem ou sigam para a floresta.`
+        : `Ainda não sabem onde os goblins se escondem. Marta ouve tudo na taverna, o caçador Élio viu rastros e o prefeito oferece 150 peças de ouro pelo resgate. Perguntem, investiguem ou sigam para a floresta.`;
   if (/(verkalis|mirendel|reino|mundo|mapa|barim|alandor|eudoria|mondor|daesir|notória|notoria|volkrannis|braham|unjatran)/.test(t)) {
     const region = WORLD.regions.find((r) => t.includes(r.name.toLowerCase())
       || t.includes(r.id));
@@ -1548,29 +1657,102 @@ function npcCombatSpec(room, npc) {
   const base = NPC_COMBAT_STATS[npc.id]
     || { hp: 12, ac: 12, bonus: 3, dice: 6, dmgBonus: 2, attackName: 'se defender e contra-atacar', art: '/aventureiro.svg' };
   const populated = ['taverna', 'vila', 'tronco-alto', 'portao-ferro', 'salao-cla', 'oasis', 'portoes-notoria', 'mercado-sombras', 'porto-alandor'].includes(stageOf(room).id);
-  return { ...base, name: npc.name, npcId: npc.id, guardJoins: populated && !['rak', 'pipo'].includes(npc.id) };
+  return { ...base, name: npc.name, short: npc.short || npc.name, pronoun: npc.pronoun || entityPronoun(npc), gender: npc.gender || (npc.pronoun === 'ela' ? 'f' : 'm'), npcId: npc.id, guardJoins: populated && !['rak', 'pipo'].includes(npc.id) };
+}
+// Fala social bem-intencionada NUNCA é ataque: "só quero ajudar", "vim para
+// acabar com o sofrimento da cidade", "acabar com o problema/medo/a ameaça
+// dos goblins" é conversa/persuasão com quem está ouvindo — o objeto de
+// "acabar com" é uma abstração, não a pessoa com quem se fala.
+function isBenignSocialSpeech(t) {
+  return /(só quero ajudar|so quero ajudar|quero ajudar|vim (para|pra) ajudar|estou aqui para ajudar|quero (proteger|salvar) (a cidade|a vila|vocês|voces|todos)|acabar com (o|a|os|as|esse|essa|este|esta)? ?(sofrimento|problema|medo|ameaça|ameaca|terror|pesadelo|perigo|fome|doença|doenca|corrupção|corrupcao|injustiça|injustica|violência|violencia|caos|maldição|maldicao|mal\b))/.test(t);
+}
+// Intenção CONDICIONAL não é ataque agora: "vou acalmá-los, caso eles me
+// ataquem, vou matar eles" = acalmar agora, lutar SÓ se atacarem. O verbo
+// de luta governado por "caso/se/quando ... atacarem/vierem" não inicia
+// combate; só verbo de luta incondicional ("ataco os goblins") inicia.
+const FIGHT_VERB_RE = /(matar|mato|atacar|ataco|lutar|enfrentar|combate|batalha|exterminar|agredir|bater|esfaque|apunhal|acabar com (os|as|o|a) (goblins|lobos|rak|inimigos?|cultistas|piratas|kobolds|monstros|guardas|criaturas))/;
+function hasUnconditionalFight(t) {
+  const parts = String(t || '').split(/([,;.!?]+)/);
+  let conditional = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const clause = parts[i] || '';
+    const delim = parts[i + 1] || '';
+    const condHere = /\b(caso|se|quando|apenas se|só se|so se|somente se)\b/.test(clause)
+      && /(ataquem|atacarem|atacar|vierem|avançarem|avancarem|partirem|tentarem|rosnarem|não|nao)/.test(clause);
+    if (FIGHT_VERB_RE.test(clause) && !conditional && !condHere) return true;
+    if (condHere) conditional = true;
+    else if (FIGHT_VERB_RE.test(clause)) conditional = false;
+    if (/[.!?]/.test(delim)) conditional = false;
+  }
+  return false;
+}
+const isConditionalFightOnly = (t) => FIGHT_VERB_RE.test(t) && !hasUnconditionalFight(t);
+// Domar/acalmar animais com calma — intimidade com lobos, postura de alfa,
+// chefe da alcateia, deixar tranquilos — é Lidar com Animais, narrando
+// calma e linguagem corporal. Intimidação/grito só se o jogador disser
+// assustar/gritar/berrar explicitamente.
+function isCalmAnimalIntent(t) {
+  return /(domar|amansar|acalm\w*|tranquiliz\w*|deixar (eles |os lobos )?tranquilos|intimidade com (os )?lobos|\balfa\b|chefe da alcateia|fazer amizade com (os )?lobos|ganhar a confiança dos lobos|ganhar a confianca dos lobos)/.test(t);
+}
+const wantsShoutScare = (t) => /(grit|berr|assust|espant|rugir|rugido)/.test(t);
+// Combate contra NPC só com verbo de ataque EXPLÍCITO dirigido a ele:
+// "ataco a Marta", "matar o mercador", "acabar com a Marta", "parto para
+// cima do prefeito". Verbo solto na frase mirando outra coisa ("digo para a
+// Marta que vim acabar com o sofrimento") não transforma o ouvinte em alvo.
+const NPC_ATTACK_VERB = '(?:atacar|ataco|ataque|matar|mato|agredir|agrido|bater|bato|soc[ao]r?|chut[ao]r?|esfaque\\w*|apunhal\\w*|derrub[ao]r?|enfrent[ao]r?|extermin[ao]r?|golpe[ao]r?|espanc[ao]r?|estrangul[ao]r?|enforc[ao]r?|lutar (?:contra|com)|partir para cima|parto para cima|parto pra cima|acabar com|murro|joelhada|cabeçada|cabecada|quebrar a cara)';
+function explicitAttackOn(t, targetSource) {
+  const directed = new RegExp(`${NPC_ATTACK_VERB}\\b[^.!?]{0,25}?(?:${targetSource})\\b`);
+  if (directed.test(t)) return true;
+  // "Marta, vou te matar!": alvo nomeado + ameaça direta em segunda pessoa.
+  if (new RegExp(`(?:${targetSource})\\b[^.!?]{0,30}\\b(?:te|você|voce|vc)\\b[^.!?]{0,15}\\b(?:matar|atacar|bater|agredir|esfaquear|apunhalar)\\b`).test(t)) return true;
+  // "Falo com a Marta e depois ataco ela": pronome retoma o alvo nomeado.
+  return new RegExp(`(?:${targetSource})\\b`).test(t)
+    && /\b(ataco|mato|bato|soco|chuto|agredo|esfaqueio|apunhalo)\b[^.!?]{0,15}\b(nela|nele|ela|ele)\b/.test(t);
 }
 function attackNpcTarget(room, t) {
-  const verb = /(atacar|ataco|matar|mato|lutar contra|enfrentar|agredir|bater n[aoe]|soc[ao]|murro|chut|esfaque|apunhal|derrubar|quebrar a cara|partir para cima|parto para cima|acabar com)/.test(t);
-  if (!verb) return null;
-  if (/(goblin|rak|lobo|cultista|pirata|kobold|guardião|guardiao|elemental)/.test(t)
-      && !NPCS.some((n) => n.id !== 'rak' && n.match.test(t))) return null;
+  const dead = deadNpcMentioned(room, t);
+  if (dead && explicitAttackOn(t, String(dead.short || dead.name).toLowerCase().split(' ').at(-1)))
+    return { ...dead, dead: true };
   const campNpc = (campaignOf(room).npcDefs || []).find((n) => n.match.test(t));
-  if (campNpc) return campNpc;
+  // "atacar os piratas" é luta contra piratas, não contra a Capitã Maré.
+  const campSource = campNpc?.id === 'capita-mare' ? '(?:capitã|capita|maré|mare)' : campNpc?.match.source;
+  if (campNpc && explicitAttackOn(t, campSource)) return campNpc;
   const custom = ensureStory(room).customNpcs.find((n) => t.includes(n.name.toLowerCase().split(' ')[0]));
-  if (custom) return { ...custom, short: custom.name.split(' ')[0], pronoun: 'ele' };
+  if (custom) {
+    const first = custom.name.toLowerCase().split(' ')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (explicitAttackOn(t, first)) return { ...custom, short: custom.name.split(' ')[0], pronoun: 'ele' };
+  }
   const named = NPCS.find((n) => n.id !== 'rak' && n.match.test(t));
-  if (named) {
+  // "bater no balcão" é bater no móvel, não na Marta.
+  const namedSource = named?.id === 'marta' ? '(?:marta|taverneira|garçom|garcom)' : named?.match.source;
+  if (named && explicitAttackOn(t, namedSource)) {
     const here = !named.place || named.place === stageOf(room).id || (named.id === 'elio' && ensureStory(room).stage <= 2);
     return here ? named : { ...named, absent: true };
   }
-  if (/mercador/.test(t)) return { id: 'mercador', name: 'o mercador', short: 'o mercador', pronoun: 'ele' };
-  if (/(cliente|viajante|bêbado|bebado)/.test(t)) return { id: 'cliente', name: 'um cliente da taverna', short: 'o cliente', pronoun: 'ele' };
-  if (/(morador|aldeão|aldeao|civil)/.test(t)) return { id: 'morador', name: 'um morador', short: 'o morador', pronoun: 'ele' };
+  if (explicitAttackOn(t, 'mercador')) return { id: 'mercador', name: 'o mercador', short: 'o mercador', pronoun: 'ele' };
+  if (explicitAttackOn(t, '(?:cliente|viajante|bêbado|bebado)')) return { id: 'cliente', name: 'um cliente da taverna', short: 'o cliente', pronoun: 'ele' };
+  if (explicitAttackOn(t, '(?:morador|aldeão|aldeao|civil)')) return { id: 'morador', name: 'um morador', short: 'o morador', pronoun: 'ele' };
   return null;
+}
+// A IA só pode decidir combate se o jogador pediu luta de verdade: ataque
+// explícito a NPC/inimigo ou vontade clara de lutar. Fala social de ajuda
+// ("acabar com o sofrimento") decidida como combate é rejeitada/regenerada.
+function hasExplicitCombatIntent(room, rawText) {
+  const t = String(rawText || '').toLowerCase();
+  // Acalmar/domar animais e luta só condicional ("caso me ataquem, mato")
+  // nunca são combate agora — nem contra os lobos, nem trocando o inimigo
+  // da cena (lobos presentes não viram goblins).
+  if (isCalmAnimalIntent(t) && !wantsShoutScare(t)) return false;
+  if (isConditionalFightOnly(t)) return false;
+  if (attackNpcTarget(room, t)) return true;
+  if (isBenignSocialSpeech(t)) return false;
+  return hasUnconditionalFight(t)
+    || /(quero (o )?combate|quero (a )?batalha|partir para cima|parto para cima)/.test(t);
 }
 function npcCombatResult(room, char, npc) {
   const story = ensureStory(room);
+  if (npc.dead || deadNpcById(room, npc.id))
+    return { kind: 'answer', text: `Espera, ${char.name}: ${npc.short || npc.name} já está ${npc.pronoun === 'ela' ? 'morta' : 'morto'} — o corpo continua onde caiu e ninguém ali esqueceu. Atacar de novo não muda nada além de piorar sua reputação diante de quem assiste, em luto e com medo. Quer lidar com as consequências, falar com quem ficou, ou seguir a missão?` };
   if (npc.absent)
     return { kind: 'answer', text: `Espera, ${char.name}: ${npc.short} não está aqui em ${stageOf(room).place}. Quer ir até onde ${npc.pronoun} está, ou atacar alguém que esteja aqui?` };
   const spec = npcCombatSpec(room, npc);
@@ -1644,7 +1826,9 @@ function everydayResult(room, char, rawText, kind) {
     if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && s.id === 'vila' && /taverna/.test(t)) {
       setStage(room, 0);
       return { kind: 'narrate', advance: false,
-        text: `${char.name} entra na Taverna do Javali Dourado e o calor da lareira bate no rosto. As conversas baixam por um instante, Marta levanta os olhos do balcão e os clientes medem o recém-chegado antes de voltar às canecas.` };
+        text: deadNpcById(room, 'marta')
+          ? `${char.name} entra na Taverna do Javali Dourado e o luto bate no rosto: conversas morrem, o ajudante treme atrás do balcão vazio da Marta e os clientes medem o recém-chegado com medo e raiva.`
+          : `${char.name} entra na Taverna do Javali Dourado e o calor da lareira bate no rosto. As conversas baixam por um instante, Marta levanta os olhos do balcão e os clientes medem o recém-chegado antes de voltar às canecas.` };
     }
     return { kind: 'narrate', advance: false,
       text: `${char.name} entra em ${s.place} sem que ninguém barre a passagem. Olhares se voltam por um instante — curiosidade, medo, avaliação — e o ambiente reage à chegada antes de retomar o próprio ritmo.` };
@@ -1699,7 +1883,7 @@ function stagedSceneLead(room, char, rawText, npc) {
   if (/(me aproximo|aproximo-me|chego perto|atravesso|cruzo)/.test(t))
     parts.push(`Ele se aproxima ${/balcão|balcao/.test(t) ? 'do balcão' : npc ? `de ${npc.short || npc.name}` : 'de quem quer falar'}, com a sala inteira acompanhando.`);
   if (/(peço|peco|pedir|quero).{0,30}(copo de água|copo de agua|água|agua)/.test(t))
-    parts.push(`Pede um copo de água e ${npc && npc.id === 'marta' ? 'Marta serve sem tirar os olhos dele' : 'quem atende serve sem tirar os olhos dele'}.`);
+    parts.push(`Pede um copo de água e ${npc && npc.id === 'marta' && !deadNpcById(room, 'marta') ? 'Marta serve sem tirar os olhos dele' : 'quem atende serve sem tirar os olhos dele'}.`);
   else if (/(peço|peco|pedir|quero).{0,30}(cerveja|caneca|comida|refeição|refeicao)/.test(t))
     parts.push(`Pede ${/cerveja|caneca/.test(t) ? 'uma caneca' : 'comida'} e é servido sob os olhares curiosos de quem está perto.`);
   if (/(sento|me sento)/.test(t) && !parts.some((x) => /senta/.test(x)))
@@ -1763,6 +1947,14 @@ function interpretActionInner(room, char, rawText) {
     || (campaignOf(room).npcDefs || []).some((n) => n.match.test(t))
     || /(morador|guarda|goblin|rak|pipo|grupo|todos|kobold|elfo|elfa|cultista|pirata|lenhador|mineiro|mercador|pescador|marinheiro)/.test(t) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
 
+  // 1b2) NPC morto não volta: mencionar/falar/atacar quem morreu narra
+  // corpo, luto e consequências — nunca ele vivo reagindo.
+  const deadMentioned = deadNpcMentioned(room, t);
+  if (deadMentioned && !isCrowdAnnouncement(t)) {
+    const ela = deadMentioned.pronoun === 'ela';
+    return { kind: 'narrate', advance: /(revist|saque|enterr|velório|velorio|luto|chor|corpo|desped)/.test(t),
+      text: `${deadMentioned.name} está ${ela ? 'morta' : 'morto'} — o corpo continua onde caiu em ${deadMentioned.place || s.place}, coberto por um pano por quem teve coragem de chegar perto. Ninguém responde por ${ela ? 'ela' : 'ele'}: há choro contido, gente de luto, um ajudante tremendo atrás do balcão e guardas a caminho para cobrar explicações. O que ${char.name} quer fazer diante disso — lidar com as consequências, falar com quem ficou, ou seguir o objetivo da campanha: ${campaignOf(room).objective}` };
+  }
   // 1) Pergunta/explicação PURA: nunca rolagem, nunca consome turno. Mas
   // ação social escrita como pergunta ("flerto com a Marta e pergunto...")
   // é ação no jogo, não dúvida ao Mestre.
@@ -1797,8 +1989,27 @@ function interpretActionInner(room, char, rawText) {
       `${char.name} examina a fechadura da jaula de Pipo: a chave está com Rak, mas uma ferramenta fina e paciência podem abrir sem chave. Pipo sussurra: "Rápido, antes que eles voltem!"`, char, { npcId: 'pipo', npcName: 'Pipo, o aprendiz' }) };
   }
 
-  // 3) Querer lutar/matar: combate acontece, sem discussão.
-  const wantsFight = /(matar|atacar|lutar|enfrentar|combate|batalha|acabar com|exterminar|agredir|bater|esfaque|apunhal)/.test(t);
+  // 3) Querer lutar/matar: combate acontece, sem discussão. Mas fala social
+  // de ajuda ("só quero ajudar, vim acabar com o sofrimento/a ameaça dos
+  // goblins") é conversa com quem ouve — nunca vira luta contra o ouvinte
+  // nem teleporte para o combate citado.
+  const benignSocial = isBenignSocialSpeech(t) && !attackNpcTarget(room, t);
+  // Domar/acalmar os lobos presentes (intimidade, postura calma de alfa,
+  // deixar tranquilos) = Lidar com Animais contra OS LOBOS da cena, sem
+  // grito inventado e sem trocar o inimigo. "Caso me ataquem, mato eles"
+  // é só prontidão condicional — a ação de agora é acalmar.
+  if (isCalmAnimalIntent(t) && !wantsShoutScare(t)
+      && (story.encounter === 'wolves' || story.stage === 2 || /(lobo|lobos)/.test(t))) {
+    if (story.encounter !== 'wolves' && story.stage !== 2 && campaignOf(room).id === DEFAULT_CAMPAIGN_ID)
+      return { kind: 'answer', text: `Espera, ${char.name}: não há lobos aqui em ${s.place} para acalmar. Os lobos rondam a floresta, seguindo a trilha depois da vila. Quer ir para a floresta atrás dos rastros, ou fazer outra coisa aqui?` };
+    const alfa = /(alfa|chefe da alcateia|intimidade)/.test(t);
+    const conditional = isConditionalFightOnly(t);
+    const lead = alfa
+      ? `${char.name} não grita nem avança: respira fundo, postura firme e calma de alfa, olhar direto sem desafio vazio, mãos visíveis. Quem tem intimidade com lobos fala a língua do corpo — os lobos farejam o ar, orelhas mexendo, medindo se aquele é o chefe da alcateia ou só mais uma presa.${conditional ? ' No corpo dele fica claro: paz, se aceitarem; defesa, só se atacarem.' : ''}`
+      : `${char.name} abaixa o corpo, mostra as mãos vazias e fala baixo com os lobos, do jeito que se fala com quem já foi família — sem grito, sem avanço brusco, só calma e linguagem corporal.${conditional ? ' E fica pronto, sem provocar: se atacarem, ele se defende; se aceitarem a paz, ninguém se machuca.' : ''}`;
+    return { kind: 'test', test: makeTest('calm-wolves', 'Lidar com Animais', 12, lead, char) };
+  }
+  const wantsFight = !benignSocial && hasUnconditionalFight(t);
   const campFight = campaignOf(room).id !== DEFAULT_CAMPAIGN_ID && wantsFight
     && /(kobold|cultista|pirata|guardião|guardiao|elemental|capitão|capitao|espírito da seiva|espirito da seiva|coração da montanha|coracao da montanha|guardião dos sinos|inimigo|inimigos|monstro|criatura)/.test(t);
   if (campFight) {
@@ -1835,13 +2046,19 @@ function interpretActionInner(room, char, rawText) {
         : `${char.name} parte para o ataque! Os goblins gritam, sacam cimitarras tortas e vêm para cima do grupo.` };
   }
   const npcTarget = attackNpcTarget(room, t);
-  if (npcTarget && !isCrowdAnnouncement(t)) return npcCombatResult(room, char, npcTarget);
+  if (npcTarget && !isCrowdAnnouncement(t)) {
+    // Ameaça condicional ("se me atacar, eu te mato") é aviso/intimidação,
+    // não ataque agora: combate só com verbo incondicional dirigido.
+    if (isConditionalFightOnly(t))
+      return { kind: 'test', test: makeTest('intimidate-npc', 'Intimidação', 12,
+        `${char.name} encara ${npcTarget.short} e deixa o aviso no ar, sem levantar a mão: paz, se houver paz; consequência, se houver ataque. ${npcTarget.pronoun === 'ela' ? 'Ela' : 'Ele'} mede o tom, decidindo se aquilo é blefe ou promessa.`, char, { npcId: npcTarget.id, npcName: npcTarget.name }) };
+    return npcCombatResult(room, char, npcTarget);
+  }
 
   // 3a) Gritar/intimidar INIMIGOS presentes: alvo e local atuais mandam.
   const scareVerb = /(grit|berr|rug|intimid|assust|espant|ameaç|ameac|rosn)/.test(t);
   if (scareVerb && /(lobo|lobos)/.test(t) && (story.encounter === 'wolves' || story.stage === 2)) {
-    const calm = /(acalm|calma|não viemos|nao viemos)/.test(t);
-    return { kind: 'test', test: makeTest('scare-wolves', calm ? 'Lidar com Animais' : 'Intimidação', 12,
+    return { kind: 'test', test: makeTest('scare-wolves', 'Intimidação', 12,
       `${char.name} enche o peito e solta um grito super alto na cara dos lobos, entre as árvores da floresta. Os lobos recuam um passo, orelhas baixas, medindo se aquilo é presa ou predador maior.`, char) };
   }
   if (scareVerb && /(assust|espant|intimid|grit|berr|rosn)[^.!?]{0,30}(lobo|lobos)/.test(t) && story.encounter !== 'wolves' && story.stage !== 2)
@@ -1865,7 +2082,12 @@ function interpretActionInner(room, char, rawText) {
     const martaAtt = attitudeOf(room, 'marta');
     const dc = clamp(13 + crowdAttempts + (martaAtt.score <= -2 ? 1 : 0), 10, 18);
     const intimidGroup = /(intimid|ameaç|ameac)/.test(t) && /(grupo|multidão|multidao|frequentadores|todos ali)/.test(t);
-    const leads = intimidGroup ? [
+    const martaDead = !!deadNpcById(room, 'marta');
+    const leads = martaDead ? [
+      `${char.name} sobe a voz para a taverna inteira, perguntando quem sabe onde os goblins se escondem. O salão responde com um silêncio horrorizado: o corpo da Marta continua coberto por um pano perto do balcão, um ajudante chora atrás dele e ninguém quer olhar para o assassino da taverneira.`,
+      `De novo, ${char.name} fala alto para o salão todo. Desta vez há vaias e choro: uma mulher grita que a Marta está morta por culpa dele, cadeiras arrastam para longe e um velho caçador tosse no canto, sem coragem de encarar.`,
+      `${char.name} insiste no anúncio público sobre o luto da taverna. A sala reage como um corpo só: murmúrios de medo, gente indo embora e o ajudante tremendo atrás do balcão vazio da Marta.`,
+    ] : intimidGroup ? [
       `${char.name} se aproxima do grupo da taverna com a cara séria e poucas palavras, perguntando se alguém sabe onde os goblins estão — e avisando que, sem resposta, todos ali sofrerão as consequências. O burburinho morre: canecas param no ar, os olhares se cruzam e ninguém quer ser o primeiro a falar.`,
       `De novo, ${char.name} encara o grupo reunido, voz baixa e perigosa, cobrando a verdade sobre os goblins. Desta vez o silêncio é mais tenso: um velho caçador tosse no canto, dois mercadores se entreolham e alguém sussurra que é melhor responder.`,
       `${char.name} insiste na pressão sobre o grupo, sem encostar em ninguém — só presença, olhar e ameaça velada. A taverna reage como um corpo só: risos nervosos, cadeiras arrastando e um silêncio que pesa.`,
@@ -2074,7 +2296,9 @@ function interpretActionInner(room, char, rawText) {
     && (NPCS.some((n) => n.id === npc.id && n.match.test(t)));
   const absentAnswer = () => ({ kind: 'answer', text: `Espera, ${char.name}: ${npc.short} não está aqui em ${s.place} — ${npc.pronoun} fica ${npc.place === 'taverna' ? 'na Taverna do Javali Dourado' : npc.place === 'vila' ? 'na praça da vila' : 'em outro lugar da aventura'}. Quer ir até lá, ou fazer outra coisa aqui?` });
   // 4) Intimidar/ameaçar/agarrar: o Mestre vira o NPC e pede Intimidação.
-  if (/(intimid|ameaç|ameac|agarr|pescoço|pescoco|encurral|gritar com|ordenar|exigir|forçar.*(falar|contar)|tirar.*(informação|informacao).*força|na marra)/.test(t)) {
+  // "A ameaça dos goblins" (substantivo) em fala de ajuda não é ameaçar
+  // ninguém: fala social benigna segue para Persuasão, nunca Intimidação.
+  if (!benignSocial && /(intimid|ameaç(ar|o|ando|ou|amos)|ameac(ar|o|ando|ou|amos)|agarr|pescoço|pescoco|encurral|gritar com|ordenar|exigir|forçar.*(falar|contar)|tirar.*(informação|informacao).*força|na marra)/.test(t)) {
     if (namedNpcAbsent) return absentAnswer();
     const att = attitudeOf(room, npc.id);
     // Só agarra/encurrala se o jogador disse isso explicitamente; intimidar
@@ -2159,12 +2383,16 @@ function interpretActionInner(room, char, rawText) {
       return { kind: 'answer', text: `Espera, ${char.name}: ${npc.short} não está aqui em ${s.place} — ${npc.pronoun} fica ${where}. Quer ir até lá falar com ${npc.pronoun === 'ela' ? 'ela' : 'ele'}, ou fazer outra coisa aqui?` };
     }
     const att = attitudeOf(room, npc.id);
+    const helping = isBenignSocialSpeech(t);
     const seducing = /(seduz|charme|carisma|galante|flert)/.test(t);
     const bribe = /(suborn|pagar|\bouro\b|moedas?\b|gorjeta)/.test(t);
     const hostileNote = att.score <= -2
       ? ` ${npc.short} já está ${attitudeLabel(att, npc.pronoun)} com o grupo depois das tentativas anteriores, então a conversa começa morro acima.`
       : '';
-    const leads = seducing ? [
+    const leads = helping ? [
+      `${char.name} fala com ${npc.name} com sinceridade: só quer ajudar e acabar com o sofrimento de quem vive aqui, sem pedir nada em troca. ${npc.short} escuta em silêncio, medindo se aquilo é promessa de herói ou só palavra bonita.${hostileNote}`,
+      `${char.name} insiste com calma diante de ${npc.name}: veio para ajudar, não para piorar as coisas. Desta vez o tom é outro — e ${npc.short} nota.${hostileNote}`,
+    ] : seducing ? [
       room.adultMode
         ? `${char.name} encosta no balcão perto de ${npc.name}, caneca na mão, sorriso fácil e olhar demorado de adulto para adulto — flerte claro, sem encostar sem convite, tentando arrancar informações na sedução.${hostileNote}`
         : `${char.name} chega em ${npc.name} com todo o charme, sorriso fácil e olhar demorado, tentando arrancar informações na sedução.${hostileNote}`,
@@ -2234,7 +2462,7 @@ function interpretActionInner(room, char, rawText) {
   if (story.encounter === 'wolves') {
     if (/(escond|furtiv|silêncio|silencio|passar sem)/.test(t))
       return { kind: 'test', test: makeTest('sneak-wolves', 'Furtividade', 13, `${char.name} prende a respiração e desliza entre as árvores, tentando passar pelos lobos sem virar jantar.`, char) };
-    if (/(acalm|animal|natureza|calma|comida|carne|não viemos|nao viemos)/.test(t))
+    if (/(acalm|domar|amansar|alfa|alcateia|intimidade|tranquil|animal|natureza|calma|comida|carne|não viemos|nao viemos)/.test(t))
       return { kind: 'test', test: makeTest('calm-wolves', 'Lidar com Animais', 12, `${char.name} abaixa o corpo, mostra as mãos vazias e fala baixo com os lobos, do jeito que se fala com quem já foi família.`, char) };
     if (/(fug|recuar|voltar|correr)/.test(t)) {
       story.encounter = null; setStage(room, 1);
@@ -2281,20 +2509,20 @@ function interpretActionInner(room, char, rawText) {
 
   // 9) Dormir/descansar/comprar: consequência de verdade, sem rolagem.
   if (/(dormir|descanso longo|passar a noite|acampar e dormir)/.test(t)) {
-    const healed = presentCharacters(room).map((c) => { const before = c.hp; c.hp = c.maxHp; c.conditions = []; c.stable = false; c.slotsUsed = 0; c.deathSaves = { s: 0, f: 0 }; return `${c.name} ${before}→${c.hp} PV`; }).join(', ');
+    const healed = presentCharacters(room).map((c) => { const before = c.hp; c.hp = c.maxHp; c.conditions = []; c.stable = false; c.slotsUsed = 0; c.focusUsed = 0; c.deathSaves = { s: 0, f: 0 }; return `${c.name} ${before}→${c.hp} PV`; }).join(', ');
     remember(room, `O grupo fez um descanso longo em ${s.place} e recuperou PV e recursos.`);
     return { kind: 'narrate', advance: true, text: `${char.name} organiza o descanso longo em ${s.place}: vigia combinada, comida quente e sono de verdade. Ao acordar, o grupo está inteiro de novo (${healed}) e os recursos diários voltaram. O mundo, porém, não dormiu: o tempo passou e o perigo continua lá fora.` };
   }
   if (/(descans|acamp|comer|beber|preparar)/.test(t)) {
     const gain = Math.min(char.maxHp - char.hp, Math.max(1, char.level + attrMod(char.attrs.CON)));
-    char.hp += gain;
+    char.hp += gain; char.focusUsed = 0;
     return { kind: 'narrate', advance: true, text: `${char.name} faz uma pausa de verdade em ${s.place}: come, bebe água, trata os ferimentos e respira. Recupera ${gain} PV (agora ${char.hp}/${char.maxHp}) e os recursos de descanso curto voltam. Aventureiro descansado volta vivo.` };
   }
   // 10) Qualquer outra ação livre: o mundo reage, sem recusar e sem loop.
   const reactions = [
-    `${char.name} faz exatamente isso: "${rawText}". A reação ao redor é imediata — ${npc.short} arregala os olhos, todo mundo se entreolha e a situação muda de um jeito que ninguém previu.`,
-    `${char.name} tenta: "${rawText}". Funciona do seu jeito torto e divertido: algo se move, alguém ri nervoso e uma oportunidade nova aparece.`,
-    `Sem hesitar, ${char.name} põe a ideia em prática: "${rawText}". O resultado não é o esperado, mas é real — e agora todos precisam lidar com a consequência.`,
+    `${char.name} põe a ideia em prática do próprio jeito, sem hesitar. A reação ao redor é imediata — ${npc.short} arregala os olhos, todo mundo se entreolha e a situação muda de um jeito que ninguém previu.`,
+    `${char.name} tenta do seu jeito torto e divertido — e funciona: algo se move, alguém ri nervoso e uma oportunidade nova aparece.`,
+    `Sem hesitar, ${char.name} age. O resultado não é o esperado, mas é real — e agora todos precisam lidar com a consequência.`,
   ];
   return { kind: 'narrate', advance: true, text: reactions[story.actions % reactions.length] };
 }
@@ -2385,7 +2613,9 @@ function resolveTest(room, char, pt, roll, total, ok) {
         recordSocial(room, 'marta', 'anúncio público na taverna', true, -1);
         remember(room, `${char.name} anunciou para a taverna inteira e a multidão respondeu.`);
         body = npcInfoText(room, char, 'Marta, a taverneira', 'crowd')
-          + ' Marta não gostou do escândalo na casa dela, mas agora a vila inteira sabe que vocês vão atrás dos goblins.';
+          + (deadNpcById(room, 'marta')
+            ? ' Ninguém olha para o pano que cobre o corpo da Marta; a vila inteira sabe o que aconteceu aqui — e também que vocês vão atrás dos goblins.'
+            : ' Marta não gostou do escândalo na casa dela, mas agora a vila inteira sabe que vocês vão atrás dos goblins.');
         break;
       }
       case 'intimidate-npc':
@@ -2449,10 +2679,14 @@ function resolveTest(room, char, pt, roll, total, ok) {
       case 'scare-goblins':
         body = `Os goblins recuam apavorados, tropeçando uns nos outros, e abrem caminho em ${s.place}. Medo, ali, vale mais que espada.`;
         break;
-      case 'calm-wolves':
+      case 'calm-wolves': {
         story.encounter = null; story.flags.wolvesResolved = true;
-        body = `Os lobos abaixam as orelhas. O maior cheira a mão de ${char.name} e deita na lama, liberando a trilha. Eles não eram aliados dos goblins: estavam famintos porque os goblins espantaram a caça.`;
+        const alfaWin = /(alfa|chefe da alcateia|intimidade|domar)/.test((pt.action || '').toLowerCase());
+        body = alfaWin
+          ? `Os lobos reconhecem o alfa: o maior abaixa a cabeça, orelhas para trás, e deita na lama diante de ${char.name}; os outros imitam, tranquilos, liberando a trilha. Nenhum grito, nenhuma luta — só respeito de alcateia. Eles estavam famintos porque os goblins espantaram a caça daqui.`
+          : `Os lobos abaixam as orelhas. O maior cheira a mão de ${char.name} e deita na lama, liberando a trilha. Eles não eram aliados dos goblins: estavam famintos porque os goblins espantaram a caça.`;
         break;
+      }
       case 'sneak-guards': case 'distract-guards': {
         story.encounter = null;
         if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID) {
@@ -2562,7 +2796,11 @@ function resolveTest(room, char, pt, roll, total, ok) {
       ? ` ${npc.short} está ${attitudeLabel(attNow, npc.pronoun)} com o grupo agora; insistir com ${ela ? 'ela' : 'ele'} ficou mais difícil. Outros caminhos: ${campaignOf(room).id === DEFAULT_CAMPAIGN_ID ? 'outro NPC, ajudar a vila, oferecer ouro ou seguir os rastros na floresta' : 'outra pessoa do lugar, ajudar quem precisa, oferecer ouro ou investigar o lugar por conta própria'}.`
       : '';
     const fails = {
-      'crowd-announce': [
+      'crowd-announce': deadNpcById(room, 'marta') ? [
+        `O salão inteiro fica em silêncio. Ninguém responde; só o crepitar da lareira, o choro do ajudante atrás do balcão e o pano sobre o corpo da Marta. Um bêbado ri sozinho, nervoso, e o tempo passa.`,
+        `Desta vez a sala reage pior: vaias baixas, alguém grita "assassino!" e uma mulher chora chamando pela Marta. No canto, um velho caçador faz sinal discreto com a cabeça para a porta dos fundos — talvez ele fale longe da multidão.`,
+        `O anúncio vira espetáculo de luto e medo: metade da taverna se levanta para ir embora, o ajudante foge para a cozinha e o prefeito Tomás, que acabava de entrar, viu o corpo e ouviu tudo — ele pode ser o caminho agora, ou o caçador Élio, lá fora.`,
+      ] : [
         `O salão inteiro fica em silêncio. Ninguém responde; só o crepitar da lareira e Marta, de braços cruzados atrás do balcão: "Aqui dentro quem grita sou eu." Um bêbado ri sozinho e o tempo passa — lá fora, o entardecer se aproxima, hora em que os goblins atacam.`,
         `Desta vez a sala reage pior: vaias baixas, alguém grita "sentem e bebam!" e Marta ameaça cobrar o dobro de vocês. Mas, no canto, um velho caçador faz sinal discreto com a cabeça para a porta dos fundos — talvez ele fale longe da multidão.`,
         `O anúncio vira espetáculo: metade da taverna ri, a outra metade se levanta para ir embora. Marta expulsa o grupo do balcão e o prefeito Tomás, que acabava de entrar, ouviu tudo — ele pode ser o caminho agora, ou o caçador Élio, lá fora.`,
@@ -2796,6 +3034,11 @@ function sanitizeStory(raw) {
       .filter((x) => x && typeof x.name === 'string')
       .map((x) => ({ id: String(x.id || 'npc').slice(0, 40), name: x.name.slice(0, 80),
         role: String(x.role || '').slice(0, 160) })) : [],
+    deadNpcs: Array.isArray(raw.deadNpcs) ? raw.deadNpcs.slice(0, 40)
+      .filter((x) => x && typeof x.name === 'string')
+      .map((x) => ({ id: String(x.id || 'npc').slice(0, 40), name: x.name.slice(0, 80),
+        short: String(x.short || x.name).slice(0, 40), pronoun: x.pronoun === 'ela' ? 'ela' : 'ele',
+        place: String(x.place || '').slice(0, 80) })) : [],
     npcAttitude: raw.npcAttitude && typeof raw.npcAttitude === 'object' && !Array.isArray(raw.npcAttitude)
       ? Object.fromEntries(Object.entries(raw.npcAttitude).slice(0, 40).map(([k, v]) => [String(k).slice(0, 40),
           { score: clamp(Math.round(Number(v?.score) || 0), -10, 10),
@@ -3273,6 +3516,7 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     'Detalhes do mundo (arquitetura de Mirendel, povos, clima, rumores de outros reinos) entram em pinceladas curtas, sem alongar a narração.',
     `ESQUELETO DA CAMPANHA (só objetivos e segredos possíveis — NÃO é roteiro nem ordem de cenas; você inventa caminhos, NPCs, subtramas e reviravoltas a partir das falas dos jogadores e adapta o objetivo se eles mudarem de rumo):\n${campaignOf(room).script}`,
     `Cena atual (referência de lugar, não cena obrigatória): ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
+    deadNpcSummary(room),
     correctionsSummary(room) ? `CORREÇÕES DA MESA — APRENDIZADO OBRIGATÓRIO (jogadores interromperam e corrigiram o Mestre; nunca repita estes erros, a correção é a verdade):\n${correctionsSummary(room)}` : '',
     customNpcSummary(room) ? `NPCs criados no improviso (existem na história, podem voltar): ${customNpcSummary(room)}` : '',
     story.improv.length ? `Reviravoltas já improvisadas (cânone da mesa): ${story.improv.slice(-6).join(' | ')}` : '',
@@ -3383,7 +3627,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
     'AÇÃO COTIDIANA SEM OPOSIÇÃO não é teste nem consome ação: agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar ou pedir água/comida só se narra (reação dos NPCs e transição de cena), sem rolagem. Teste só quando há oposição, risco ou incerteza real.',
     ANTI_REPETITION,
     TIER_INSTRUCTION,
-    'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
+    'Concordância de gênero: Marta, Bruna, Iara, Dagna, Sefira, Madre Véu, Capitã Maré e Lirien são ELA/DELA (desequilibrada, caída, morta); Tomás, Élio, Rak, Pipo, Breno e Thrain são ELE/DELE. NPC morto nunca reaparece vivo.',
     'Regras D&D 2024 (resumos próprios, aplique com precisão):\n' + DND_2024_KNOWLEDGE,
     'O motor determinístico só valida dado, PV, CA e XP: nunca invente resultado de dado, dano ou PV além dos fatos recebidos. Não decida pelos jogadores. Perguntas e pedidos de explicação são respondidos direto, sem rolagem.',
     ending
@@ -3394,6 +3638,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
   let result = await groqChat([{ role: 'system', content: system }, { role: 'user', content: user }],
     { temperature: 0.9, maxTokens: Math.max(maxTokens, 700) });
   if (!result.ok) return finish(fallback);
+  if (narrationRevivesDead(room, result.text)) return finish(fallback);
   if (tooSimilarToRecent(room, result.text)) {
     // Parecido com o histórico: regenera variando, em vez de cair no roteirizado.
     const retry = await groqChat([
@@ -3407,6 +3652,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
     else if (retry.ok) result = narrationSimilarity(retry.text, recentNarrations(room).at(-1) || '')
       < narrationSimilarity(result.text, recentNarrations(room).at(-1) || '') ? retry : result;
   }
+  if (narrationRevivesDead(room, result.text)) return finish(fallback);
   return finish(result.text);
 }
 
@@ -3428,9 +3674,13 @@ async function groqDecideAction(room, char, text) {
     'CENA ENCENADA PELO JOGADOR: se a fala encena a cena (ex.: entra na taverna com olhar calmo e concentrado, todos em volta ficam em silêncio, aproxima-se do balcão, pede um copo de água e tenta conversar com a Marta para reunir informações), a narration DEVE narrar essa entrada, o silêncio/olhares da sala, a aproximação e a Marta servindo a água reagindo a ele, incorporando os detalhes do jogador, ANTES de anunciar qualquer teste. Nunca resuma para "puxa conversa" nem pule direto para o teste.',
     'AÇÃO COTIDIANA SEM OPOSIÇÃO = mode "narrate" com advance:false, NUNCA teste: agradecer (ex.: "Agradeço Marta pelas informações e me retiro da taverna"), se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida. Narre a reação dos NPCs e a transição de cena (sair da taverna leva à praça; moveTo só se realmente muda de local) e devolva a vez ao mesmo jogador. Teste só com oposição, risco ou incerteza real — agradecer e sair não é abordagem social.',
     'ATITUDE DOS NPCs: respeite a memória social do contexto. NPC desconfiado/hostil exige CD maior, fala mais seca e pode recusar; sugira outros caminhos sem travar a história.',
+    'NARRAÇÃO DE COMBATE DESCREVE, NÃO ECOA: nunca repita a frase do jogador entre aspas ("Daichi tenta: \'vou utilizar meu golpe duplo...\'"); narre a ação acontecendo (gira o corpo, mão espalmada, chute). Monge com golpe duplo/rajada faz vários ataques (ação + bônus de Artes Marciais/Rajada gastando Foco) — o motor rola cada um; narre a sequência como sequência.',
+    'DOMAR/ACALMAR ANIMAIS É CALMA, NÃO GRITO: "vou tentar domar eles, pois tenho intimidade com lobos, e quero deixar eles tranquilos, mostrando que sou o alfa, o chefe da alcateia" = teste de Lidar com Animais narrando postura calma de alfa e linguagem corporal — NUNCA grito na cara dos lobos nem Intimidação, a menos que o jogador diga assustar/gritar/berrar explicitamente.',
+    'INTENÇÃO CONDICIONAL NÃO É ATAQUE AGORA: "vou acalmá-los, caso eles me ataquem, vou matar eles" = acalmar os lobos presentes agora (Lidar com Animais), lutar só SE atacarem. Nunca inicie combate por verbo condicional ("caso/se me atacarem") e nunca troque o inimigo da cena: lobos presentes não viram goblins.',
+    'FALA SOCIAL NUNCA É COMBATE: "digo para a Marta que só quero ajudar, vim para acabar com o sofrimento da cidade" (ou acabar com o problema/medo/a ameaça dos goblins) é conversa/persuasão com quem ouve — o objeto de "acabar com" é o sofrimento, não a Marta. mode "combat" SÓ quando o jogador atacar explicitamente alguém (atacar/bater/matar a Marta, os goblins, os lobos...). Sem verbo de ataque dirigido a um alvo, nunca inicie combate contra o NPC com quem ele está falando.',
     ANTI_REPETITION,
     TIER_INSTRUCTION,
-    'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
+    'Concordância de gênero: Marta, Bruna, Iara, Dagna, Sefira, Madre Véu, Capitã Maré e Lirien são ELA/DELA (desequilibrada, caída, morta); Tomás, Élio, Rak, Pipo, Breno e Thrain são ELE/DELE. NPC morto nunca reaparece vivo.',
     'Pergunta ou pedido de explicação (ex.: "não entendi, explique a cena") = mode "answer", NUNCA rolagem. A perícia pedida deve combinar com a ação exata — nada de Percepção genérica para tudo.',
     'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto e pela atitude do NPC.',
     'Regras resumidas:\n' + DND_2024_KNOWLEDGE,
@@ -3444,7 +3694,7 @@ async function groqDecideAction(room, char, text) {
   let lastProvider = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
-    if (attempt === 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu. Se a ação era cotidiana sem oposição (agradecer, despedir, sair/entrar, andar, pedir água), use mode "narrate" com advance:false, sem teste. Se o jogador encenou a cena, narre a entrada, o silêncio/olhares, a aproximação e a reação dos NPCs antes do teste.' });
+    if (attempt === 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu. Se a ação era cotidiana sem oposição (agradecer, despedir, sair/entrar, andar, pedir água), use mode "narrate" com advance:false, sem teste. Se era fala social de ajuda (só quero ajudar, acabar com o sofrimento/o problema/a ameaça), use mode "test" de Persuasão com o NPC que ouve — NUNCA mode "combat" sem ataque explícito do jogador. Se era domar/acalmar animais com calma (intimidade com lobos, alfa, deixar tranquilos) ou luta só condicional (caso/se me atacarem, mato), use mode "test" de Lidar com Animais contra os lobos presentes, narrando calma de alfa sem grito inventado — nunca Intimidação, nunca combate, nunca trocar lobos por goblins. Se o jogador encenou a cena, narre a entrada, o silêncio/olhares, a aproximação e a reação dos NPCs antes do teste.' });
     const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 900,
       exclude: attempt && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
     if (result.provider) lastProvider = result.provider;
@@ -3466,6 +3716,16 @@ async function groqDecideAction(room, char, text) {
     // Guarda do cotidiano: agradecer/sair/andar nunca vira teste nem gasta
     // a vez — decisão errada regenera; persistindo, o roteirizado assume.
     if (everyday && (parsed.mode === 'test' || parsed.mode === 'combat' || parsed.advance !== false)) continue;
+    // Guarda do combate inventado: sem ataque explícito do jogador, a IA
+    // não inicia luta — "acabar com o sofrimento" falando com a Marta é
+    // persuasão, não partir para cima dela. Regenera; persistindo, roteiro.
+    if (parsed.mode === 'combat' && !hasExplicitCombatIntent(room, text)) continue;
+    // Guarda do animal calmo: domar/acalmar/alfa não vira grito nem
+    // Intimidação inventada — regenera; persistindo, o roteirizado assume.
+    if (isCalmAnimalIntent(text.toLowerCase()) && !wantsShoutScare(text.toLowerCase())
+        && (parsed.skill === 'Intimidação' || /(grito super alto|grita na cara|berr\w* na cara|enche o peito e solta um grito)/i.test(narration))) continue;
+    // Guarda do NPC morto: decisão que faz morto agir/falar/reagir regenera.
+    if (narrationRevivesDead(room, narration)) continue;
     // Guarda da cena encenada: a narração precisa incorporar os detalhes
     // que o jogador encenou (entrada/postura, silêncio/olhares, balcão,
     // água servida, aproximação) e a reação dos NPCs antes do teste.
@@ -3482,7 +3742,8 @@ async function groqDecideAction(room, char, text) {
       const npc = crowd ? npcById('marta') : npcFor(room, text.toLowerCase());
       const target = actionTarget(text);
       const intent = crowd ? 'crowd-announce'
-        : target?.id === 'wolves' && ['Intimidação', 'Lidar com Animais'].includes(skill) ? 'scare-wolves'
+        : target?.id === 'wolves' && skill === 'Lidar com Animais' ? 'calm-wolves'
+        : target?.id === 'wolves' && skill === 'Intimidação' ? 'scare-wolves'
         : target?.id === 'goblins' && skill === 'Intimidação' ? 'scare-goblins'
         : skill === 'Intimidação' ? 'intimidate-npc' : skill === 'Persuasão' ? 'persuade'
         : skill === 'Enganação' ? 'deceive' : skill === 'Ataque criativo' ? 'creative-attack' : 'ai-test';
@@ -3508,7 +3769,7 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     TIER_INSTRUCTION,
     'A faixa do resultado vem nos fatos do dado: narre EXATAMENTE nessa escala — baixo pune/engana, raspando custa, alto impressiona com detalhes extras e informação bônus, 20 é lendário. O motor anexa o efeito registrado; não contradiga.',
     ANTI_REPETITION,
-    'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE. Anúncio para a multidão: quem reage é a sala inteira.',
+    'Concordância de gênero: Marta, Bruna, Iara, Dagna, Sefira, Madre Véu, Capitã Maré e Lirien são ELA/DELA; Tomás, Élio, Rak, Pipo, Breno e Thrain são ELE/DELE. NPC morto nunca reaparece vivo. Anúncio para a multidão: quem reage é a sala inteira.',
     'O motor já decidiu o dado: não invente outro resultado, dano ou PV. Responda SOMENTE com JSON válido, sem markdown: {"narration":"2 a 3 frases curtas em pt-BR, sem pergunta final e sem repetir os números do dado","revealInfo":true,"attitudeDelta":-1,"moveTo":null,"xp":25,"memory":"fato curto para lembrar depois","newNpc":null,"twist":null,"suggestions":["caminho possível"]}',
     'revealInfo=true só se a informação do esconderijo/segredo realmente foi revelada. attitudeDelta entre -2 e 2 para o NPC envolvido. xp entre 0 e 50, só em descoberta/marco. moveTo só se o grupo muda de local. Pode improvisar: newNpc/twist/suggestions opcionais no mesmo formato da decisão, e eles ficam salvos como cânone.',
   ].join('\n');
@@ -3709,7 +3970,7 @@ async function monsterTurnsInner(room) {
     }
     const target = targets[crypto.randomInt(targets.length)];
     const next = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
-    await narrate(room, `Turno de ${mon.name}. Ele avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois dele, é a vez de ${next.label}.`, 'combat');
+    await narrate(room, `Turno de ${mon.name}. ${entityPronoun(mon) === 'ela' ? 'Ela' : 'Ele'} avança contra ${target.name} para ${mon.attackName || 'atacar'}! Depois ${entityPronoun(mon) === 'ela' ? 'dela' : 'dele'}, é a vez de ${next.label}.`, 'combat');
     broadcastState(room); await sleep(Math.min(STEP_MS, 450));
     if (!room.combat) break;
     const plan = attackRollModifier(mon, target, mon.attackName || '');
@@ -3739,18 +4000,23 @@ async function monsterTurnsInner(room) {
     story.encounter = null;
     let text = '';
     if (kind === 'npc') {
-      const npcName = room.pendingNpcCombat?.name || 'O NPC';
-      text = `${npcName} cai ou foge, e o silêncio que sobra é pesado: todo mundo viu o que aconteceu em ${stageOf(room).place}. A reputação do grupo caiu, guardas podem vir cobrar explicações — e a história continua, com essa consequência no caminho. Objetivo: ${objectiveOf(room)}`;
-      remember(room, `O grupo venceu um combate contra ${npcName}; a reputação sofreu.`);
+      const spec = room.pendingNpcCombat || {};
+      const npcName = spec.name || 'O NPC';
+      // Morte registrada na campanha: nunca reaparece vivo depois.
+      if (spec.npcId) registerDeadNpc(room, { id: spec.npcId, name: npcName,
+        short: spec.short || npcName, pronoun: spec.pronoun || entityPronoun(spec) });
+      const ela = (spec.pronoun || entityPronoun(spec)) === 'ela';
+      text = `${npcName} cai ${ela ? 'morta' : 'morto'}, e o silêncio que sobra é pesado: todo mundo viu o que aconteceu em ${stageOf(room).place}. O corpo de ${spec.short || npcName} fica ali, gente chora, outros fogem — e guardas podem vir cobrar explicações. A reputação do grupo caiu, mas o objetivo da campanha continua o mesmo: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}.`;
+      remember(room, `O grupo matou ${npcName} em combate; a reputação sofreu e ${ela ? 'ela' : 'ele'} não volta.`);
       room.pendingNpcCombat = null;
     } else if (campaignOf(room).id !== DEFAULT_CAMPAIGN_ID) {
       const stages = stagesOf(room);
       if (kind === 'campaign-boss' && story.stage < stages.length - 1) setStage(room, stages.length - 1);
-      text = `O último inimigo cai ou foge, e o silêncio volta a ${stageOf(room).place}. ${stageOf(room).desc[0]} Objetivo: ${objectiveOf(room)}`;
+      text = `O último inimigo cai ou foge, e o silêncio volta a ${stageOf(room).place}. ${stageOf(room).desc[0]} O objetivo da campanha continua: ${campaignOf(room).objective}`;
       remember(room, `O grupo venceu um combate em ${campaignOf(room).title}.`);
     } else if (kind === 'wolves') {
       story.flags.wolvesResolved = true;
-      text = `O último lobo cai e a floresta silencia. A trilha dos goblins está livre — pegadas e rodas de carroça levam à encosta. Objetivo: ${objectiveOf(room)}`;
+      text = `O último lobo cai e a floresta silencia. A trilha dos goblins está livre — pegadas e rodas de carroça levam à encosta. O objetivo da campanha continua: ${campaignOf(room).objective}`;
       remember(room, 'O grupo venceu os lobos da floresta.');
     } else if (kind === 'boss') {
       story.flags.bossDefeated = true; story.flags.prisonerFree = true;
@@ -3758,16 +4024,16 @@ async function monsterTurnsInner(room) {
       text = `Rak cai do trono de sucata e os lacaios fogem gritando pela dungeon. Vocês recuperam o medalhão de Myrkul, libertam Pipo e voltam à vila como heróis: recompensa de 150 peças de ouro e festa na taverna! ${STAGES[6].desc[0]}`;
       remember(room, 'Rak foi derrotado, Pipo resgatado e o medalhão recuperado.');
     } else if (kind === 'guards') {
-      text = `Os guardas recuam, assustados com aventureiros que brigam com a própria vila. A reputação de vocês sofre um arranhão, mas a história continua: objetivo é ${objectiveOf(room)}`;
+      text = `Os guardas recuam, assustados com aventureiros que brigam com a própria vila. A reputação de vocês sofre um arranhão, mas o objetivo da campanha continua: ${campaignOf(room).objective}`;
     } else {
       story.flags.goblinsDefeated = true;
       if (story.stage === 3) {
         setStage(room, 4);
         text = `Os guardas goblins caem ou fogem, e a porta da dungeon fica livre. Vocês entram. ${STAGES[4].desc[0]}`;
       } else if (story.stage === 4) {
-        text = `Os goblins do salão caem ou fogem para a sala do chefe. Pipo, na jaula, grita: "A chave tá com o Rak! Cuidado, ele morde!" Objetivo: ${objectiveOf(room)}`;
+        text = `Os goblins do salão caem ou fogem para a sala do chefe. Pipo, na jaula, grita: "A chave tá com o Rak! Cuidado, ele morde!" O objetivo da campanha continua: ${campaignOf(room).objective}`;
       } else {
-        text = `Os goblins caem ou fogem, largando armas e suprimentos roubados. Silêncio — e a história continua. Objetivo: ${objectiveOf(room)}`;
+        text = `Os goblins caem ou fogem, largando armas e suprimentos roubados. Silêncio — e o objetivo da campanha continua: ${campaignOf(room).objective}`;
       }
       remember(room, 'O grupo venceu goblins em combate.');
     }
@@ -3793,7 +4059,8 @@ function startCombat(room, kind = 'goblins') {
   let monsters = Array.from({ length: cfg.count(players.length) }, (_, i) => ({
     id: `${kind}${i + 1}`, name: cfg.count(players.length) > 1 ? `${cfg.name} ${i + 1}` : cfg.name,
     art: cfg.art, hp: cfg.hp, maxHp: cfg.hp, ac: cfg.ac, bonus: cfg.bonus, dice: cfg.dice,
-    dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2 }));
+    dmgBonus: cfg.dmgBonus, attackName: cfg.attackName, conditions: [], init: d(20) + 2,
+    pronoun: cfg.pronoun || entityPronoun(cfg), gender: cfg.gender || null, npcId: cfg.npcId || null, short: cfg.short || cfg.name }));
   if (kind === 'npc' && room.pendingNpcCombat?.guardJoins && players.length > 1) {
     const g = MONSTER_KINDS.guards;
     monsters = monsters.concat([{ id: 'guarda-ajudando', name: 'Guarda da vila', art: g.art, hp: g.hp,
@@ -4073,7 +4340,7 @@ async function handle(client, raw) {
         // Conversar/entregar item em combate não vira ataque
         if (/^(converso|falo|digo|pergunto|entrego|dou meu|dou minha|jogo minha|jogo meu)\b/.test(lowText)
             && !/(ataco|matar|golpe|conjuro)/.test(lowText)) {
-          await endCombatAction(`${ch.name} usa o turno para isso, no meio do caos: \"${text}\". A cena reage — mas os inimigos não esperam gentileza.`);
+          await endCombatAction(`${ch.name} usa o turno para falar no meio do caos, sem atacar. A cena reage às palavras — mas os inimigos não esperam gentileza.`);
           break;
         }
         // Magia escrita em combate: usa CD/dano da magia, não o ataque com arma.
@@ -4149,25 +4416,38 @@ async function handle(client, raw) {
           monsterTurns(room);
           break;
         }
-        const plan = attackRollModifier(ch, mon, ch.attack.name, text);
-        const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
-        consumeAttackModifiers(plan);
-        const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
-        broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${text.slice(0, 40)}`, at: Date.now() } });
+        // Ataque escrito: narra a ação descrita (sem ecoar a frase) e,
+        // para o monge, golpe duplo/rajada rola TODOS os ataques.
+        const monkPlan = monkStrikePlan(ch, text);
+        const strikes = monkPlan ? monkPlan.names : [null];
+        const strikeLines = []; let lastHitOut = null;
+        for (let i = 0; i < strikes.length; i++) {
+          const strike = strikes[i];
+          if (mon.hp <= 0) { strikeLines.push(`O ${i + 1}º golpe nem precisa sair: ${mon.name} já caiu.`); break; }
+          const plan = attackRollModifier(ch, mon, strike || ch.attack.name, text);
+          const roll = d(20), total = roll + ch.attack.bonus + plan.mod;
+          consumeAttackModifiers(plan);
+          const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
+          broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, label: `${ch.name} — ${strike || ch.attack.name} contra ${mon.name}`, at: Date.now() } });
+          const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
+          const prefix = monkPlan ? `${i + 1}º golpe (${strike}): ` : '';
+          if (hit) {
+            const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
+            mon.hp = Math.max(0, mon.hp - dmg);
+            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: strike || ch.attack.name, actionText: text, againstEnemy: true });
+            lastHitOut = out;
+            // Sequência: linha compacta por golpe (o gore entra uma vez no
+            // fim) para nenhum ataque sumir no teto da narração de combate.
+            strikeLines.push(`${prefix}rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${monkPlan ? '' : ' ' + out.text}`);
+          } else {
+            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: strike || ch.attack.name, actionText: text, againstEnemy: true });
+            strikeLines.push(`${prefix}rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
+          }
+        }
         const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
         const ending = combatQuestion(room, nextEntry);
-        const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
-        if (hit) {
-          const dmg = d(ch.attack.dice) + (crit ? d(ch.attack.dice) : 0) + ch.attack.dmgBonus, before = mon.hp;
-          mon.hp = Math.max(0, mon.hp - dmg);
-          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, actionText: text, againstEnemy: true });
-          advanceTurn(room);
-          await narrate(room, `${ch.name} faz exatamente isso: \"${text}\" contra ${mon.name}! Rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV). ${out.text}`, 'combat', ending);
-        } else {
-          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: ch.attack.name, actionText: text, againstEnemy: true });
-          advanceTurn(room);
-          await narrate(room, `${ch.name} tenta: \"${text}\" contra ${mon.name}. Rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU! ${out.text || 'O inimigo desvia no último instante.'}`, 'combat', ending);
-        }
+        advanceTurn(room);
+        await narrate(room, `${describeWrittenAttack(ch, text, mon, monkPlan)}!${monkPlan ? ` (${monkPlan.explain}.${monkPlan.focusNote ? ' ' + monkPlan.focusNote : ''})` : ''} ${strikeLines.join(' ')}${monkPlan && lastHitOut?.text ? ' ' + lastHitOut.text : ''}`, 'combat', ending);
         broadcastState(room);
         monsterTurns(room);
         break;
@@ -4181,7 +4461,10 @@ async function handle(client, raw) {
       // fala do jogador e a programação só valida dado/PV/CA/XP e guardas
       // essenciais. O roteirizado só entra se a IA estiver desligada, no
       // limite ou falhar de verdade (fallback visível no cartão do anfitrião).
-      const npcAttack = attackNpcTarget(room, text.toLowerCase());
+      const npcAttackRaw = attackNpcTarget(room, text.toLowerCase());
+      // Ameaça condicional ("se me atacar, te mato") não bypassa a IA nem
+      // vira combate: é aviso/intimidação, decidido como ação normal.
+      const npcAttack = npcAttackRaw && !isConditionalFightOnly(text.toLowerCase()) ? npcAttackRaw : null;
       const aiDecision = npcAttack ? null : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
       let result;
       if (npcAttack) {
