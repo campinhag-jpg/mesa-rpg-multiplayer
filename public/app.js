@@ -1,7 +1,7 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini e Groq só no servidor.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '', pendingJoin = null;
+let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '', myPhotoFocus = null, pendingJoin = null;
 let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
 let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
 let charFilter = ''; // busca por nome do personagem ou do jogador
@@ -25,46 +25,92 @@ const MONSTER_ART = '/lobo-sombrio.svg';
 // Tela inicial aberta: nenhuma ficha é listada publicamente. Quem já tem
 // conta entra com nome de jogador + senha e o servidor devolve só a ficha
 // dele; quem é novo importa a ficha (qualquer classe/espécie) e cria a conta.
-// Foto própria: reduz no aparelho (quadrado, até 512px) para caber na sala e
-// aparecer rápido para todos; prévia imediata no login e na ficha.
+// Foto própria: alta qualidade, proporção inteira preservada (sem corte),
+// até 1600px de largura; prévia imediata no login e na ficha.
+// Senha ABNT2: letras com acento/ç, números e símbolos, 6-64, sem espaços.
+// Senha antiga de 8 dígitos continua aceita no login.
+const validPasswordClient = (pw) => pw.length >= 6 && pw.length <= 64 && !/\s/.test(pw);
+const PASSWORD_HINT_CLIENT = 'Crie uma senha de 6 a 64 caracteres: pode usar letras (com acento e ç), números e símbolos do teclado (@ # $ % & * ! ? etc.), sem espaços.';
 async function compressPhoto(file) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => {
       const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url;
     });
-    const side = Math.min(img.naturalWidth, img.naturalHeight);
-    const size = Math.min(512, side);
-    const canvas = document.createElement('canvas'); canvas.width = size; canvas.height = size;
-    canvas.getContext('2d').drawImage(img,
-      (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
-    return canvas.toDataURL('image/jpeg', 0.82);
+    // Qualidade e enquadramento: NUNCA corta a imagem (nada de quadrado no
+    // centro, que decapitava imagem larga) — mantém a proporção inteira,
+    // rosto e corpo, reduzindo só o tamanho com suavização de alta
+    // qualidade. Tenta do maior/melhor para o menor até caber no teto da
+    // sala; imagem já pequena entra praticamente intacta.
+    const MAX_CHARS = 430000; // teto do servidor: 450000
+    const widths = [1600, 1400, 1280, 1152, 1024, 900, 800]
+      .filter((w) => w < img.naturalWidth);
+    widths.unshift(Math.min(1600, img.naturalWidth));
+    let best = '';
+    for (const w of [...new Set(widths)]) {
+      const h = Math.max(1, Math.round(img.naturalHeight * w / img.naturalWidth));
+      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      for (const q of [0.92, 0.88, 0.84]) {
+        const out = canvas.toDataURL('image/jpeg', q);
+        if (!best) best = out;
+        if (out.length <= MAX_CHARS) return out;
+        best = out.length < best.length ? out : best;
+      }
+    }
+    return best;
   } finally { URL.revokeObjectURL(url); }
+}
+// Detecção de rosto no próprio navegador (FaceDetector, quando o aparelho
+// suporta): acha o maior rosto e devolve o centro dele em % da imagem, para
+// a borda do círculo da miniatura encaixar no rosto. Sem suporte, sem rosto
+// ou qualquer erro: fallback seguro topo/centro — nunca trava o upload.
+async function detectFaceFocus(file) {
+  const fallback = { x: 50, y: 18 };
+  try {
+    if (!('FaceDetector' in window)) return fallback;
+    const bitmap = await createImageBitmap(file);
+    try {
+      const faces = await new FaceDetector({ fastMode: true, maxDetectedFaces: 5 }).detect(bitmap);
+      if (!faces?.length) return fallback;
+      const face = faces.sort((a, b) =>
+        (b.boundingBox.width * b.boundingBox.height) - (a.boundingBox.width * a.boundingBox.height))[0];
+      const cx = (face.boundingBox.x + face.boundingBox.width / 2) / bitmap.width * 100;
+      const cy = (face.boundingBox.y + face.boundingBox.height / 2) / bitmap.height * 100;
+      return { x: Math.round(Math.min(90, Math.max(10, cx))),
+        y: Math.round(Math.min(85, Math.max(8, cy))) };
+    } finally { bitmap.close?.(); }
+  } catch { return fallback; }
 }
 async function pickPhoto(file, onDone) {
   if (!file) return;
   if (!file.type.startsWith('image/')) { toast('Escolha um arquivo de imagem para a foto.'); return; }
-  try { onDone(await compressPhoto(file)); }
-  catch { toast('Não consegui ler essa foto. Tente outra imagem.'); }
+  try {
+    const [photo, focus] = await Promise.all([compressPhoto(file), detectFaceFocus(file)]);
+    onDone(photo, focus);
+  } catch { toast('Não consegui ler essa foto. Tente outra imagem.'); }
 }
 $('#loginPhotoBtn').onclick = () => $('#loginPhoto').click();
-$('#loginPhoto').onchange = (e) => pickPhoto(e.target.files[0], (photo) => {
-  myPhoto = photo;
+$('#loginPhoto').onchange = (e) => pickPhoto(e.target.files[0], (photo, focus) => {
+  myPhoto = photo; myPhotoFocus = focus;
+  $('#loginPhotoPreview').style.objectPosition = `${focus.x}% ${focus.y}%`;
   $('#loginPhotoPreview').src = photo;
   $('#loginPhotoRemove').hidden = false;
   $('#loginPhotoStatus').textContent = 'Foto pronta! Ela entra com você e aparece para todos na sala.';
 });
 $('#loginPhotoRemove').onclick = () => {
-  myPhoto = '';
+  myPhoto = ''; myPhotoFocus = null;
   $('#loginPhoto').value = '';
   $('#loginPhotoPreview').src = GENERIC_ART;
   $('#loginPhotoRemove').hidden = true;
   $('#loginPhotoStatus').textContent = 'Opcional: sua foto substitui o retrato do personagem e aparece para todos na sala.';
 };
-$('#myPhotoInput').onchange = (e) => pickPhoto(e.target.files[0], (photo) => {
+$('#myPhotoInput').onchange = (e) => pickPhoto(e.target.files[0], (photo, focus) => {
   const myChar = state?.characters[state.players[me.playerId]?.charId];
-  if (myChar) { myChar.photo = photo; render(); } // prévia imediata
-  send({ type:'set_photo', photo });
+  if (myChar) { myChar.photo = photo; myChar.photoFocus = focus; render(); } // prévia imediata
+  send({ type:'set_photo', photo, photoFocus: focus });
   toast('Foto colocada! Ela já aparece para todos na sala.');
   e.target.value = '';
 });
@@ -106,6 +152,19 @@ $('#importFile').onchange = (e) => {
   reader.onerror = () => { $('#importStatus').textContent = 'Não consegui ler esse arquivo. Tente outro PDF/imagem ou cole o texto.'; };
   reader.readAsDataURL(file);
 };
+const APPEARANCE_KEYS = ['age', 'height', 'weight', 'eyes', 'hair', 'skin', 'build', 'marks'];
+const APPEARANCE_LABELS = { age: 'Idade', height: 'Altura', weight: 'Peso', eyes: 'Olhos',
+  hair: 'Cabelo', skin: 'Pele', build: 'Porte', marks: 'Marcas' };
+function appearanceLine(c) {
+  const a = c?.appearance || {};
+  return APPEARANCE_KEYS.filter((k) => a[k]).map((k) => `${APPEARANCE_LABELS[k]}: ${a[k]}`).join(' · ');
+}
+const inventoryLine = (x) => [x.name, `qtd ${x.qty || 1}`,
+  x.weight ? `${x.weight} lb` : '', x.notes || '', x.attuned ? 'sintonizado' : (x.magic ? 'mágico' : '')]
+  .filter(Boolean).join(' | ');
+const attackLine = (a) => [a.name, a.hit || '', a.damage || '', a.notes || ''].filter(Boolean).join(' | ');
+const spellDetailLine = (x) => [x.name, x.source || '', x.saveAtk || '', x.time || '',
+  x.range || '', x.components || '', x.duration || '', x.page || '', x.notes || ''].join(' | ').replace(/\s*\|\s*$/g, '');
 function fillSheetPreview(c) {
   const set = (id, v) => { const el = $(id); if (el && v !== undefined && v !== null && v !== '') el.value = v; };
   set('#ncName', c.name); set('#ncSpecies', c.species); set('#ncCls', c.cls);
@@ -119,6 +178,28 @@ function fillSheetPreview(c) {
   set('#ncSpells', (c.spells || []).join('\n'));
   set('#ncEquipment', (c.equipment || []).join('\n'));
   set('#ncBackground', c.background); set('#ncObjective', c.objective);
+  set('#ncBackgroundName', c.backgroundName); set('#ncAlignment', c.alignment);
+  set('#ncFaith', c.faith); set('#ncGender', c.gender); set('#ncSize', c.size);
+  set('#ncTempHp', c.tempHp ?? 0);
+  const heroic = $('#ncHeroicInspiration'); if (heroic) heroic.checked = !!c.heroicInspiration;
+  set('#ncSavingThrows', (c.savingThrowsProficient || []).join(', '));
+  set('#ncDefenses', (c.defenses || []).join('\n')); set('#ncSenses', (c.senses || []).join('\n'));
+  set('#ncProfArmor', (c.proficiencies?.armor || []).join('\n'));
+  set('#ncProfWeapons', (c.proficiencies?.weapons || []).join('\n'));
+  set('#ncProfTools', (c.proficiencies?.tools || []).join('\n'));
+  set('#ncProfLanguages', (c.proficiencies?.languages || []).join('\n'));
+  set('#ncInventory', (c.inventory || []).map(inventoryLine).join('\n'));
+  set('#ncCoinCp', c.coins?.cp ?? 0); set('#ncCoinSp', c.coins?.sp ?? 0);
+  set('#ncCoinEp', c.coins?.ep ?? 0); set('#ncCoinGp', c.coins?.gp ?? c.gold ?? 15);
+  set('#ncCoinPp', c.coins?.pp ?? 0);
+  set('#ncAttacks', (c.attacks || []).map(attackLine).join('\n'));
+  set('#ncSpellDetails', (c.spellDetails || []).map(spellDetailLine).join('\n'));
+  set('#ncSpellClass', c.spellcasting?.class); set('#ncSpellAbility', c.spellcasting?.ability);
+  set('#ncSpellDc', c.spellcasting?.saveDc); set('#ncSpellAtk', c.spellcasting?.attackBonus);
+  set('#ncTraits', c.personality?.traits); set('#ncIdeals', c.personality?.ideals);
+  set('#ncBonds', c.personality?.bonds); set('#ncFlaws', c.personality?.flaws);
+  set('#ncAllies', c.allies); set('#ncNotes', c.notes);
+  for (const k of APPEARANCE_KEYS) set('#ncApp-' + k, c.appearance?.[k]);
 }
 $('#importReadBtn').onclick = async () => {
   const text = $('#importText').value.trim();
@@ -158,24 +239,24 @@ $('#enterBtn').onclick = () => {
     const problem = window.MesaCreator.validate();
     if (problem) { $('#loginError').textContent = problem; return; }
     const pin = $('#crPassword').value.trim();
-    if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
-    if (pin !== $('#crPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha de 8 dígitos nos dois campos.'; return; }
+    if (!validPasswordClient(pin)) { $('#loginError').textContent = PASSWORD_HINT_CLIENT; return; }
+    if (pin !== $('#crPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha nos dois campos.'; return; }
   } else if (entryMode === 'import') {
     if (!$('#ncName').value.trim()) { $('#loginError').textContent = 'A ficha nova precisa de um nome (importe ou preencha a prévia).'; return; }
     const pin = $('#ncPassword').value.trim();
-    if (!/^\d{8}$/.test(pin)) { $('#loginError').textContent = 'Crie uma senha de 8 dígitos (só números) para a sua conta.'; return; }
-    if (pin !== $('#ncPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha de 8 dígitos nos dois campos.'; return; }
-  } else if (!/^\d{8}$/.test($('#sheetPassword').value.trim())) {
-    $('#loginError').textContent = 'Digite a senha de 8 dígitos da sua conta.';
+    if (!validPasswordClient(pin)) { $('#loginError').textContent = PASSWORD_HINT_CLIENT; return; }
+    if (pin !== $('#ncPassword2').value.trim()) { $('#loginError').textContent = 'As duas senhas não conferem. Digite a mesma senha nos dois campos.'; return; }
+  } else if (!$('#sheetPassword').value.trim()) {
+    $('#loginError').textContent = 'Digite a senha da sua conta.';
     return;
   }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => {
-    const base = { playerName, photo: myPhoto || undefined };
+    const base = { playerName, photo: myPhoto || undefined, photoFocus: myPhotoFocus || undefined };
     if (entryMode === 'create') {
       base.accountPassword = $('#crPassword').value.trim();
-      try { base.newCharacter = { ...window.MesaCreator.build(), photo: myPhoto }; }
+      try { base.newCharacter = { ...window.MesaCreator.build(), photo: myPhoto, photoFocus: myPhotoFocus }; }
       catch { $('#loginError').textContent = 'Não consegui montar a ficha criada. Confira nome, espécie e classe, ou use “Importar ficha nova” e preencha a prévia manualmente.'; return; }
     } else if (entryMode === 'import') {
       const lines = (id) => $(id).value.split(/[\n;,]+/).map((x) => x.trim()).filter(Boolean);
@@ -193,7 +274,27 @@ $('#enterBtn').onclick = () => {
           return { level: 1, name: name.trim(), desc: rest.join(' — ').trim() };
         }),
         spells: lines('#ncSpells'), equipment: lines('#ncEquipment'),
-        background: $('#ncBackground').value, objective: $('#ncObjective').value, photo: myPhoto };
+        backgroundName: $('#ncBackgroundName').value, alignment: $('#ncAlignment').value,
+        faith: $('#ncFaith').value, gender: $('#ncGender').value, size: $('#ncSize').value,
+        tempHp: +$('#ncTempHp').value, heroicInspiration: $('#ncHeroicInspiration').checked,
+        savingThrowsProficient: lines('#ncSavingThrows'),
+        defenses: lines('#ncDefenses'), senses: lines('#ncSenses'),
+        proficiencies: { armor: lines('#ncProfArmor'), weapons: lines('#ncProfWeapons'),
+          tools: lines('#ncProfTools'), languages: lines('#ncProfLanguages') },
+        inventory: $('#ncInventory').value.split('\n').map((x) => x.trim()).filter(Boolean),
+        coins: { cp: +$('#ncCoinCp').value, sp: +$('#ncCoinSp').value, ep: +$('#ncCoinEp').value,
+          gp: +$('#ncCoinGp').value, pp: +$('#ncCoinPp').value },
+        gold: +$('#ncCoinGp').value,
+        attacks: $('#ncAttacks').value.split('\n').map((x) => x.trim()).filter(Boolean),
+        spellDetails: $('#ncSpellDetails').value.split('\n').map((x) => x.trim()).filter(Boolean),
+        spellcasting: { class: $('#ncSpellClass').value, ability: $('#ncSpellAbility').value,
+          saveDc: $('#ncSpellDc').value === '' ? null : +$('#ncSpellDc').value,
+          attackBonus: $('#ncSpellAtk').value === '' ? null : +$('#ncSpellAtk').value },
+        personality: { traits: $('#ncTraits').value, ideals: $('#ncIdeals').value,
+          bonds: $('#ncBonds').value, flaws: $('#ncFlaws').value },
+        allies: $('#ncAllies').value, notes: $('#ncNotes').value,
+        background: $('#ncBackground').value, objective: $('#ncObjective').value,
+        appearance: Object.fromEntries(APPEARANCE_KEYS.map((k) => [k, $('#ncApp-' + k)?.value || ''])), photo: myPhoto, photoFocus: myPhotoFocus };
     } else { base.sheetPassword = $('#sheetPassword').value.trim(); } // servidor acha a ficha pela conta (nome + senha)
     pendingJoin = mode === 'create' ? { type:'create_room', ...base } : { type:'join_room', code: $('#roomCode').value.trim().toUpperCase(), ...base };
     send(pendingJoin);
@@ -716,7 +817,11 @@ function charArt(c) {
 }
 function avatar(c, cls = '') {
   const fallback = FALLBACK_ART[c.id] || GENERIC_ART;
-  return `<img class="${cls}" src="${charArt(c)}" onerror="this.onerror=null;this.src='${fallback}'" alt="Retrato de ${esc(c.name)}">`;
+  // Miniatura circular centrada no rosto detectado; retrato grande mostra a
+  // imagem inteira (contain), sem precisar de foco.
+  const focus = c.photoFocus && cls !== 'char-portrait'
+    ? ` style="object-position:${c.photoFocus.x}% ${c.photoFocus.y}%"` : '';
+  return `<img class="${cls}"${focus} src="${charArt(c)}" onerror="this.onerror=null;this.src='${fallback}'" alt="Retrato de ${esc(c.name)}">`;
 }
 // Nome curto do cartão do topo (pill): primeira palavra SEM pontuação
 // grudada — "Slash, o Cronista Errante" vira "Slash" (nunca "Slash,") e
@@ -763,6 +868,39 @@ function render() {
   }
   if ($('#scenePlace')) $('#scenePlace').textContent = state.scene?.title || 'Cena atual';
   if ($('#sceneDesc')) $('#sceneDesc').textContent = state.scene?.description || state.scene?.text || '';
+  // Qualquer NPC/criatura falando ou mencionado na narração atual toma o
+  // quadro de cena com retrato e nome (oficial quando houver, gerado
+  // detalhado quando não houver). Sem menção na próxima narração, o
+  // servidor manda portraits vazio e a imagem normal da cena volta.
+  const scenePortraits = state.scene?.portraits || (state.scene?.portrait ? [state.scene.portrait] : []);
+  const portraitBox = $('#scenePortraits');
+  if (portraitBox && sceneImg) {
+    const showingPortraits = scenePortraits.length > 0;
+    portraitBox.hidden = !showingPortraits;
+    sceneImg.hidden = showingPortraits;
+    $('#sceneFigure')?.classList.toggle('has-npc-portrait', showingPortraits);
+    portraitBox.innerHTML = showingPortraits ? scenePortraits.map((p) => `
+      <figure class="scene-portrait">
+        <img src="${esc(p.art)}" alt="${esc(p.alt || `Retrato oficial de ${p.name}`)}"
+          style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
+          onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
+        <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}</figcaption>
+      </figure>`).join('') : '';
+  }
+  const sceneNpcs = state.scene?.npcs || [];
+  const sceneNpcBox = $('#sceneNpcs');
+  if (sceneNpcBox) {
+    sceneNpcBox.hidden = !sceneNpcs.length;
+    sceneNpcBox.innerHTML = sceneNpcs.length
+      ? `<span class="scene-npcs-label">Na cena:</span>` + sceneNpcs.map((p) => `
+        <span class="scene-npc-chip" title="${esc(p.name)}${p.role ? ` — ${esc(p.role)}` : ''}">
+          <img src="${esc(p.art)}" alt="${esc(p.alt || `Retrato oficial de ${p.name}`)}"
+            style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
+            onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
+          <strong>${esc(p.short || p.name)}</strong>
+        </span>`).join('')
+      : '';
+  }
   // Sugestões do Mestre são SÓ de quem está no turno agora: quem aguarda
   // não vê sugestão nenhuma (nem as do turno anterior de outro jogador,
   // ex.: flerte do Daichi aparecendo para o Slash no turno do Vayl). O
@@ -1313,23 +1451,56 @@ function renderCharList(myPlayer) {
 function sheetHtml(c, myPlayer, opts = {}) {
   const mine = c.ownerId === me.playerId;
   return `<div class="${opts.compact ? 'char-sheet' : 'card char-card'}">${opts.compact ? '' : `${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>`}
-    <p>${esc(c.species ? c.species + ' · ' : '')}${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}</p>
+    <p>${esc(c.species ? c.species + ' · ' : '')}${esc(c.cls)}${c.subclass ? ` · ${esc(c.subclass)}` : ''} · nível ${c.level} · proficiência +${c.profBonus ?? 2}${c.backgroundName ? ` · antecedente ${esc(c.backgroundName)}` : ''}</p>
+    ${[c.alignment && `Alinhamento: ${esc(c.alignment)}`, c.faith && `Fé: ${esc(c.faith)}`,
+      c.gender && `Gênero: ${esc(c.gender)}`, c.size && `Tamanho: ${esc(c.size)}`].filter(Boolean).length
+      ? `<p class="muted">${[c.alignment && `Alinhamento: ${esc(c.alignment)}`, c.faith && `Fé: ${esc(c.faith)}`,
+        c.gender && `Gênero: ${esc(c.gender)}`, c.size && `Tamanho: ${esc(c.size)}`].filter(Boolean).join(' · ')}</p>` : ''}
     <p>${c.present
       ? '<span class="badge-present">🟢 nesta sessão</span>'
       : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
-    <p><strong>${c.hp}/${c.maxHp} PV</strong> · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}</p>
+    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
     ${xpBarHtml(c)}
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
       `<span class="attr-box"><strong>${k}</strong> ${v}<br><span class="muted">${signed(modOf(v))}</span></span>`).join('')}</div>
-    <p>Ataque: <strong>${esc(c.attack.name)}</strong> ${signed(c.attack.bonus)}, dano d${c.attack.dice}${c.attack.dmgBonus ? signed(c.attack.dmgBonus) : ''}</p>
+    <p>Ataque principal: <strong>${esc(c.attack.name)}</strong> ${signed(c.attack.bonus)}, dano d${c.attack.dice}${c.attack.dmgBonus ? signed(c.attack.dmgBonus) : ''}</p>
+    ${c.attacks?.length ? `<h4>⚔️ Ataques e truques de ataque</h4><ul class="sheet-list">${c.attacks.map((a) =>
+      `<li><strong>${esc(a.name)}</strong> ${esc(a.hit)} · ${esc(a.damage)}${a.notes ? ` <span class="muted small">(${esc(a.notes)})</span>` : ''}</li>`).join('')}</ul>` : ''}
+    <h4>🛡️ Resistências e passivos</h4>
+    <div class="skill-list">${(c.savingThrows || []).map((x) =>
+      `<span class="${x.proficient ? 'skill-prof' : 'muted'}">${x.proficient ? '●' : '○'} ${esc(x.attr)} ${signed(x.bonus)}</span>`).join('')}</div>
+    <p class="muted small">Passivos — Percepção ${c.passives?.perception ?? '—'} · Intuição ${c.passives?.insight ?? '—'} · Investigação ${c.passives?.investigation ?? '—'}</p>
+    ${c.defenses?.length ? `<p><strong>Defesas:</strong> ${c.defenses.map(esc).join(' · ')}</p>` : ''}
+    ${c.senses?.length ? `<p><strong>Sentidos:</strong> ${c.senses.map(esc).join(' · ')}</p>` : ''}
+    ${(c.proficiencies?.armor?.length || c.proficiencies?.weapons?.length || c.proficiencies?.tools?.length || c.proficiencies?.languages?.length)
+      ? `<h4>🎓 Proficiências e idiomas</h4>
+        ${c.proficiencies.armor?.length ? `<p><strong>Armaduras:</strong> ${c.proficiencies.armor.map(esc).join(', ')}</p>` : ''}
+        ${c.proficiencies.weapons?.length ? `<p><strong>Armas:</strong> ${c.proficiencies.weapons.map(esc).join(', ')}</p>` : ''}
+        ${c.proficiencies.tools?.length ? `<p><strong>Ferramentas:</strong> ${c.proficiencies.tools.map(esc).join(', ')}</p>` : ''}
+        ${c.proficiencies.languages?.length ? `<p><strong>Idiomas:</strong> ${c.proficiencies.languages.map(esc).join(', ')}</p>` : ''}` : ''}
     ${c.resources?.length ? `<h4>Recursos</h4>${c.resources.map((r) => `<p><strong>${esc(r.name)}:</strong> ${esc(r.value)}<br><span class="muted small">${esc(r.desc)}</span></p>`).join('')}` : ''}
     <h4>Perícias</h4>
     <div class="skill-list">${(c.skills || []).map((s) =>
       `<span class="${s.proficient ? 'skill-prof' : 'muted'}">${s.proficient ? '●' : '○'} ${esc(s.name)} ${signed(s.bonus)}</span>`).join('')}</div>
     ${featuresHtml(c.features, 'Habilidades')}
-    ${c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
-    <h4>Equipamento</h4><p>🪙 <strong>${c.gold ?? 15} po</strong>${c.equipment?.length ? ' · ' + c.equipment.map(esc).join(' · ') : ''}</p>
-    ${c.background ? `<h4>Background</h4><p class="muted">${esc(c.background)}</p>` : ''}
+    ${c.spellDetails?.length ? `<h4>✨ Magias${c.spellcastingDerived?.class ? ` — ${esc(c.spellcastingDerived.class)}` : ''}${c.spellcastingDerived?.saveDc != null ? ` · CD ${c.spellcastingDerived.saveDc} · ataque ${signed(c.spellcastingDerived.attackBonus)}` : ''}</h4>
+      <ul class="sheet-list">${c.spellDetails.map((x) => `<li><strong>${esc(x.name)}</strong>${x.prepared === false ? ' <span class="muted small">(não preparada)</span>' : ''}${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).length
+        ? `<br><span class="muted small">${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).map(esc).join(' · ')}</span>` : ''}</li>`).join('')}</ul>`
+      : c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
+    <h4>🎒 Inventário e moedas</h4>
+    <p>🪙 CP <strong>${c.coins?.cp || 0}</strong> · SP <strong>${c.coins?.sp || 0}</strong> · EP <strong>${c.coins?.ep || 0}</strong> · GP <strong>${c.gold ?? c.coins?.gp ?? 15} po</strong> · PP <strong>${c.coins?.pp || 0}</strong></p>
+    ${c.inventory?.length ? `<ul class="sheet-list">${c.inventory.map((x) =>
+      `<li><strong>${esc(x.name)}</strong> ×${x.qty || 1}${x.weight ? ` <span class="muted small">(${x.weight} lb cada)</span>` : ''}${x.attuned ? ' ✨ <span class="muted small">item mágico sintonizado</span>' : x.magic ? ' ✨ <span class="muted small">item mágico</span>' : ''}${x.notes ? `<br><span class="muted small">${esc(x.notes)}</span>` : ''}</li>`).join('')}</ul>`
+      : '<p class="muted">Inventário vazio.</p>'}
+    <p class="muted small">Peso carregado: ${c.carry?.weightLb ?? 0} lb (${c.carry?.weightKg ?? 0} kg) · sobrecarga a partir de ${c.carry?.encumberedLb ?? '—'} lb · empurrar/arrastar/levantar até ${c.carry?.pushDragLiftLb ?? '—'} lb</p>
+    ${appearanceLine(c) ? `<h4>🧍 Características físicas</h4><p>${esc(appearanceLine(c))}</p>` : ''}
+    ${c.personality?.traits ? `<h4>🎭 Traços de personalidade</h4><p class="muted">${esc(c.personality.traits)}</p>` : ''}
+    ${c.personality?.ideals ? `<h4>💡 Ideais</h4><p class="muted">${esc(c.personality.ideals)}</p>` : ''}
+    ${c.personality?.bonds ? `<h4>🤝 Vínculos</h4><p class="muted">${esc(c.personality.bonds)}</p>` : ''}
+    ${c.personality?.flaws ? `<h4>⚠️ Fraquezas</h4><p class="muted">${esc(c.personality.flaws)}</p>` : ''}
+    ${c.allies ? `<h4>🏰 Aliados e organizações</h4><p class="muted">${esc(c.allies)}</p>` : ''}
+    ${c.background ? `<h4>📖 História / background</h4><p class="muted">${esc(c.background)}</p>` : ''}
+    ${c.notes ? `<h4>🗒️ Notas adicionais</h4><p class="muted">${esc(c.notes)}</p>` : ''}
     <p class="muted">Objetivo: ${esc(c.objective || 'a definir')} · Jogador: ${esc(state.players[c.ownerId]?.name || c.ownerName || 'livre')}</p>
     ${mine ? `<div class="photo-actions">
       <button class="btn gold" data-my-photo="1" type="button">📷 ${c.photo?.startsWith('data:image/') ? 'Trocar minha foto' : 'Colocar minha foto'}</button>
@@ -1362,7 +1533,21 @@ function openSheetEditor(c) {
       <label>CA <input id="sfAc" type="number" min="5" max="30" value="${c.ac}"></label>
       <label>Iniciativa <input id="sfInit" type="number" value="${c.init}"></label>
       <label>Deslocamento (m) <input id="sfSpeed" type="number" step="0.5" value="${c.speed ?? 9}"></label>
-      <label>Ouro (po) <input id="sfGold" type="number" min="0" value="${c.gold ?? 15}"></label>
+      <label>PV temporários <input id="sfTempHp" type="number" min="0" value="${c.tempHp || 0}"></label>
+      <label>Antecedente <input id="sfBackgroundName" value="${esc(c.backgroundName || '')}"></label>
+      <label>Alinhamento <input id="sfAlignment" value="${esc(c.alignment || '')}"></label>
+      <label>Fé / divindade <input id="sfFaith" value="${esc(c.faith || '')}"></label>
+      <label>Gênero <input id="sfGender" value="${esc(c.gender || '')}"></label>
+      <label>Tamanho <input id="sfSize" value="${esc(c.size || '')}"></label>
+      <label class="check"><input id="sfHeroicInspiration" type="checkbox" ${c.heroicInspiration ? 'checked' : ''}> Inspiração Heroica disponível</label>
+      <label>Resistências proficientes <input id="sfSavingThrows" value="${esc((c.savingThrowsProficient || []).join(', '))}" placeholder="FOR, DES"></label>
+    </div>
+    <div class="grid3">
+      <label>CP (cobre) <input id="sfCoinCp" type="number" min="0" value="${c.coins?.cp || 0}"></label>
+      <label>SP (prata) <input id="sfCoinSp" type="number" min="0" value="${c.coins?.sp || 0}"></label>
+      <label>EP (electro) <input id="sfCoinEp" type="number" min="0" value="${c.coins?.ep || 0}"></label>
+      <label>GP / ouro (po) <input id="sfGold" type="number" min="0" value="${c.gold ?? 15}"></label>
+      <label>PP (platina) <input id="sfCoinPp" type="number" min="0" value="${c.coins?.pp || 0}"></label>
     </div>
     <div class="grid3">${Object.entries(c.attrs).map(([k, v]) =>
       `<label>${k} <input id="sfAttr${k}" type="number" min="3" max="24" value="${v}"></label>`).join('')}</div>
@@ -1376,9 +1561,39 @@ function openSheetEditor(c) {
     <fieldset><legend>Perícias com proficiência</legend><div class="skill-checks">
       ${(c.skills || []).map((s) => `<label class="check"><input type="checkbox" data-skill="${esc(s.name)}" ${s.proficient ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}
     </div></fieldset>
-    <label>Magias (uma por linha) <textarea id="sfSpells" rows="4">${esc((c.spells || []).join('\n'))}</textarea></label>
-    <label>Equipamento (um por linha) <textarea id="sfEquipment" rows="3">${esc((c.equipment || []).join('\n'))}</textarea></label>
-    <label>Background <textarea id="sfBackground" rows="3">${esc(c.background || '')}</textarea></label>
+    <div class="grid2">
+      <label>Defesas (uma por linha) <textarea id="sfDefenses" rows="2">${esc((c.defenses || []).join('\n'))}</textarea></label>
+      <label>Sentidos (um por linha) <textarea id="sfSenses" rows="2">${esc((c.senses || []).join('\n'))}</textarea></label>
+      <label>Proficiências — armaduras <textarea id="sfProfArmor" rows="2">${esc((c.proficiencies?.armor || []).join('\n'))}</textarea></label>
+      <label>Proficiências — armas <textarea id="sfProfWeapons" rows="2">${esc((c.proficiencies?.weapons || []).join('\n'))}</textarea></label>
+      <label>Proficiências — ferramentas <textarea id="sfProfTools" rows="2">${esc((c.proficiencies?.tools || []).join('\n'))}</textarea></label>
+      <label>Idiomas <textarea id="sfProfLanguages" rows="2">${esc((c.proficiencies?.languages || []).join('\n'))}</textarea></label>
+    </div>
+    <label>🎒 Inventário detalhado (um item por linha: Nome | qtd 2 | 5 lb | notas | sintonizado)
+      <textarea id="sfInventory" rows="6">${esc((c.inventory || []).map(inventoryLine).join('\n'))}</textarea></label>
+    <label>⚔️ Ataques (um por linha: Nome | acerto | dano/tipo | notas)
+      <textarea id="sfAttacks" rows="4">${esc((c.attacks || []).map(attackLine).join('\n'))}</textarea></label>
+    <label>✨ Magias detalhadas (uma por linha: Nome | fonte | CD/ataque | tempo | alcance | componentes | duração | página | notas)
+      <textarea id="sfSpellDetails" rows="5">${esc((c.spellDetails || []).map(spellDetailLine).join('\n'))}</textarea></label>
+    <div class="grid2">
+      <label>Classe de conjuração <input id="sfSpellClass" value="${esc(c.spellcasting?.class || '')}"></label>
+      <label>Atributo de conjuração <input id="sfSpellAbility" value="${esc(c.spellcasting?.ability || '')}"></label>
+      <label>CD de magia <input id="sfSpellDc" type="number" value="${c.spellcasting?.saveDc ?? ''}"></label>
+      <label>Bônus de ataque de magia <input id="sfSpellAtk" type="number" value="${c.spellcasting?.attackBonus ?? ''}"></label>
+    </div>
+    <fieldset><legend>🧍 Características físicas (o Mestre usa para narrar sua aparência)</legend>
+      <div class="grid2">${APPEARANCE_KEYS.map((k) => `
+        <label>${APPEARANCE_LABELS[k]} <input id="sfApp-${k}" value="${esc(c.appearance?.[k] || '')}" placeholder="Escolha na criação ou escreva aqui"></label>`).join('')}
+      </div></fieldset>
+    <div class="grid2">
+      <label>Traços de personalidade <textarea id="sfTraits" rows="3">${esc(c.personality?.traits || '')}</textarea></label>
+      <label>Ideais <textarea id="sfIdeals" rows="3">${esc(c.personality?.ideals || '')}</textarea></label>
+      <label>Vínculos <textarea id="sfBonds" rows="3">${esc(c.personality?.bonds || '')}</textarea></label>
+      <label>Fraquezas <textarea id="sfFlaws" rows="3">${esc(c.personality?.flaws || '')}</textarea>
+      <label>Aliados e organizações <textarea id="sfAllies" rows="3">${esc(c.allies || '')}</textarea>
+      <label>Notas adicionais <textarea id="sfNotes" rows="3">${esc(c.notes || '')}</textarea>
+    </div>
+    <label>História / background <textarea id="sfBackground" rows="4">${esc(c.background || '')}</textarea></label>
     <label>Objetivo <input id="sfObjective" value="${esc(c.objective || '')}"></label>
     <div class="row wrap">
       <button class="btn gold" type="submit">💾 Salvar ficha</button>
@@ -1397,8 +1612,26 @@ function openSheetEditor(c) {
       attack: { name: $('#sfAttackName').value, bonus: +$('#sfAttackBonus').value,
         dice: +$('#sfAttackDice').value, dmgBonus: +$('#sfDmgBonus').value },
       skillsProficient: [...document.querySelectorAll('[data-skill]:checked')].map((x) => x.dataset.skill),
-      spells: $('#sfSpells').value, equipment: $('#sfEquipment').value,
+      tempHp: +$('#sfTempHp').value, heroicInspiration: $('#sfHeroicInspiration').checked,
+      backgroundName: $('#sfBackgroundName').value, alignment: $('#sfAlignment').value,
+      faith: $('#sfFaith').value, gender: $('#sfGender').value, size: $('#sfSize').value,
+      savingThrowsProficient: $('#sfSavingThrows').value.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean),
+      defenses: $('#sfDefenses').value, senses: $('#sfSenses').value,
+      proficiencies: { armor: $('#sfProfArmor').value, weapons: $('#sfProfWeapons').value,
+        tools: $('#sfProfTools').value, languages: $('#sfProfLanguages').value },
+      inventory: $('#sfInventory').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      coins: { cp: +$('#sfCoinCp').value, sp: +$('#sfCoinSp').value, ep: +$('#sfCoinEp').value,
+        gp: +$('#sfGold').value, pp: +$('#sfCoinPp').value },
+      attacks: $('#sfAttacks').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      spellDetails: $('#sfSpellDetails').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      spellcasting: { class: $('#sfSpellClass').value, ability: $('#sfSpellAbility').value,
+        saveDc: $('#sfSpellDc').value === '' ? null : +$('#sfSpellDc').value,
+        attackBonus: $('#sfSpellAtk').value === '' ? null : +$('#sfSpellAtk').value },
+      personality: { traits: $('#sfTraits').value, ideals: $('#sfIdeals').value,
+        bonds: $('#sfBonds').value, flaws: $('#sfFlaws').value },
+      allies: $('#sfAllies').value, notes: $('#sfNotes').value,
       background: $('#sfBackground').value, objective: $('#sfObjective').value,
+      appearance: Object.fromEntries(APPEARANCE_KEYS.map((k) => [k, $('#sfApp-' + k)?.value || ''])),
     } });
     editingSheetId = null;
     toast('💾 Ficha salva e sincronizada para todos!');
@@ -1580,11 +1813,51 @@ function renderCombat(myPlayer) {
   const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId && !entry.surprised;
   const ambush = state.combat.ambush;
   const ambushBanner = ambush ? `<p class="notice">🫥 <strong>Emboscada ${ambush.side === 'players' ? 'do grupo' : 'dos inimigos'}:</strong> Furtividade ${ambush.stealthTotal} contra Percepção passiva. ${ambush.surprisedIds?.length ? 'Quem foi surpreendido perde o primeiro turno, sem reação.' : 'Ninguém foi surpreendido.'} ${ambush.advantagePending ? 'Primeiro golpe do emboscador com <strong>vantagem</strong> (2d20, fica o maior).' : ambush.firstStrikeDone ? 'Primeiro golpe da emboscada já foi resolvido.' : 'Sem vantagem de emboscada.'}</p>` : '';
-  box.innerHTML = `<h3>⚔️ Combate — vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}</h3>
+  const entryDefeated = entry.kind === 'monster'
+    && !(state.combat.monsters.find((m) => m.id === entry.monsterId)?.hp > 0);
+  box.innerHTML = `<h3>⚔️ Combate — ${entryDefeated ? `${esc(entry.label)} foi derrotado, o turno avança sozinho…` : `vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}`}</h3>
     ${ambushBanner}
     <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => i === state.combat.idx ? `<span class="init-current">▶ ${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}</span>` : `${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(' → ')}</p>
+    ${(() => {
+      // Arena visual: grupo de um lado, inimigos do outro, lado a lado,
+      // com retrato, PV e destaque de quem ataca / quem é o alvo.
+      const clash = state.combat.lastClash;
+      const fighter = (kind, id, img, name, hp, maxHp, down, focus, fallback) => {
+        const isAtk = clash?.attackerKind === kind && clash?.attackerId === id;
+        const isTgt = clash?.targetKind === kind && clash?.targetId === id;
+        const isTurn = (kind === 'player' && entry.kind === 'player' && entry.charId === id)
+          || (kind === 'monster' && entry.kind === 'monster' && entry.monsterId === id);
+        const fxType = isTgt && clash?.effectType ? clash.effectType : '';
+        const fxIcon = { perfurante: '🏹', cortante: '🗡️', contundente: '💥', fogo: '🔥',
+          gelo: '❄️', raio: '⚡', acido: '🧪', veneno: '☠️', necrotico: '💀', radiante: '☀️',
+          psiquico: '🧠', trovejante: '🌩️', forca: '✨', agua: '🌊', terra: '🪨', ar: '🌪️' }[fxType] || '';
+        return `<div class="arena-fighter ${isAtk || (!clash && isTurn) ? 'is-attacker' : ''} ${isTgt ? 'is-target' : ''} ${down ? 'is-down' : ''} ${fxType ? `fx fx-${fxType}` : ''} ${isTgt && clash?.crit ? 'fx-crit' : ''} ${isTgt && clash?.killed ? 'fx-killed' : ''} ${isTgt && clash?.healed ? 'fx-heal' : ''}">
+          ${fxIcon ? `<span class="arena-fx" aria-hidden="true">${fxIcon}</span>` : ''}
+          <img src="${esc(img)}"${focus ? ` style="object-position:${focus.x}% ${focus.y}%"` : ''} alt="Retrato de ${esc(name)}" onerror="this.onerror=null;this.src='${esc(fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'">
+          <span class="arena-name">${esc(name)}</span>
+          <span class="hpbar"><i style="width:${maxHp ? Math.max(0, hp / maxHp * 100) : 0}%"></i></span>
+          <span class="arena-hp">${down ? (kind === 'monster' ? '💀 DERROTADO' : '💀 caído') : `${hp}/${maxHp} PV`}</span>
+          ${isAtk ? '<span class="arena-tag attacker">⚔️ ATACANDO</span>'
+            : isTgt ? '<span class="arena-tag target">🎯 ALVO</span>'
+            : isTurn ? '<span class="arena-tag attacker">▶ VEZ</span>' : ''}
+        </div>`;
+      };
+      const party = Object.values(state.characters).filter((c) => c.present);
+      const atkName = clash ? (clash.attackerKind === 'player'
+        ? state.characters[clash.attackerId]?.name
+        : state.combat.monsters.find((m) => m.id === clash.attackerId)?.name) : '';
+      const tgtName = clash ? (clash.targetKind === 'player'
+        ? state.characters[clash.targetId]?.name
+        : state.combat.monsters.find((m) => m.id === clash.targetId)?.name) : '';
+      return `<div class="combat-arena" aria-label="Arena do combate">
+        <div class="arena-side">${party.map((c) => fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus)).join('')}</div>
+        <div class="arena-vs">⚔️<br>VS</div>
+        <div class="arena-side">${state.combat.monsters.map((m) => fighter('monster', m.id, m.art || MONSTER_ART, m.name, m.hp, m.maxHp, m.hp <= 0, m.artFocus, m.artFallback)).join('')}</div>
+        ${atkName && tgtName ? `<p class="arena-caption">⚔️ ${esc(atkName)} atacando 🎯 ${esc(tgtName)}</p>` : ''}
+      </div>`;
+    })()}
     <h4>👹 Inimigos nesta luta</h4>` +
-    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}" alt="Retrato de ${esc(m.name)}"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
+    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" src="${esc(m.art || MONSTER_ART)}"${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
     (() => {
@@ -1607,6 +1880,7 @@ function renderCombat(myPlayer) {
         ? `<p class="notice">💀 Você morreu. Um aliado com magia de reviver pode te levantar, ou o anfitrião reviva em <strong>Configurações → Painel do anfitrião → ✨ Reviver</strong>.</p>`
         : `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV e tem até 3 chances, uma por turno: qualquer sucesso (10+) levanta com 1 PV; só morre com 3 falhas. A rolagem é automática no seu turno. Aliados podem estabilizar/curar nos botões acima no turno deles.</p>`)
       : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">🏃 Fugir do combate</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
+            : entryDefeated ? `<p class="muted">${esc(entry.label)} já foi derrotado e sai da iniciativa — o turno passa automaticamente para o próximo vivo.</p>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
   document.querySelectorAll('[data-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attack }));
   const db = $('#defendBtn'); if (db) db.onclick = () => send({ type:'defend' });

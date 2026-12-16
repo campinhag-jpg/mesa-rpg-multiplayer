@@ -249,13 +249,117 @@
         noise({ dur: 0.8, vol: 0.14, type: 'bandpass', freq: 220, freqEnd: 140, q: 2.5 });
         tone({ freq: 70, freqEnd: 50, dur: 0.35, vol: 0.16, delay: 0.75 });
         break;
+      // --- Efeitos por arma/elemento + reação de dor (volume de efeitos,
+      // curtos e abaixo da narração; ambiente já abaixa com duck) ---
+      case 'sword': // espada cortando o ar + tinido do aço
+        noise({ dur: 0.18, vol: 0.22, type: 'bandpass', freq: 4200, freqEnd: 900, q: 2 });
+        tone({ freq: 2637, type: 'triangle', dur: 0.28, vol: 0.07, delay: 0.1 });
+        noise({ dur: 0.12, vol: 0.16, type: 'lowpass', freq: 700, freqEnd: 160, delay: 0.12 });
+        break;
+      case 'arrow': // flecha assobiando + impacto cravando
+        noise({ dur: 0.32, vol: 0.15, type: 'bandpass', freq: 900, freqEnd: 3200, q: 3 });
+        noise({ dur: 0.1, vol: 0.24, type: 'lowpass', freq: 650, freqEnd: 140, delay: 0.3 });
+        tone({ freq: 140, freqEnd: 70, type: 'sine', dur: 0.16, vol: 0.22, delay: 0.3 });
+        break;
+      case 'fire':
+        noise({ dur: 0.7, vol: 0.28, type: 'lowpass', freq: 1400, freqEnd: 300 });
+        noise({ dur: 0.5, vol: 0.12, type: 'highpass', freq: 3000, delay: 0.08 });
+        break;
+      case 'water':
+        noise({ dur: 0.65, vol: 0.24, type: 'bandpass', freq: 500, freqEnd: 1100, q: 0.8 });
+        tone({ freq: 420, freqEnd: 180, type: 'sine', dur: 0.4, vol: 0.10, delay: 0.1 });
+        break;
+      case 'earth':
+        tone({ freq: 58, freqEnd: 34, type: 'sine', dur: 0.7, vol: 0.36 });
+        for (let i = 0; i < 5; i++) noise({ dur: 0.08, vol: 0.2, type: 'lowpass', freq: 420, delay: i * 0.09 });
+        break;
+      case 'air':
+        noise({ dur: 0.6, vol: 0.2, type: 'bandpass', freq: 600, freqEnd: 2400, q: 1.1 });
+        break;
+      case 'lightning':
+        noise({ dur: 0.14, vol: 0.34, type: 'highpass', freq: 2400 });
+        tone({ freq: 1800, freqEnd: 180, type: 'sawtooth', dur: 0.35, vol: 0.13, delay: 0.03 });
+        noise({ dur: 0.5, vol: 0.16, type: 'lowpass', freq: 500, freqEnd: 90, delay: 0.16 });
+        break;
+      case 'ice':
+        for (let i = 0; i < 6; i++) tone({ freq: 2400 + r() * 1800, type: 'triangle', dur: 0.16, vol: 0.08, delay: i * 0.06 });
+        noise({ dur: 0.4, vol: 0.1, type: 'highpass', freq: 5200 });
+        break;
+      case 'acid': case 'poison':
+        for (let i = 0; i < 7; i++) tone({ freq: 300 + r() * 700, freqEnd: 900, type: 'sine', dur: 0.12, vol: 0.07, delay: i * 0.07 });
+        noise({ dur: 0.55, vol: 0.13, type: 'highpass', freq: 3600 });
+        break;
+      case 'necrotic':
+        tone({ freq: 220, freqEnd: 55, type: 'sawtooth', dur: 0.8, vol: 0.13 });
+        tone({ freq: 233, freqEnd: 58, type: 'sawtooth', dur: 0.8, vol: 0.10 });
+        break;
+      case 'radiant': case 'divine': // luz/oração: sino + coro de harmônicos
+        tone({ freq: 1318, type: 'sine', dur: 0.9, vol: 0.13 });
+        [NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) =>
+          tone({ freq: f, type: 'triangle', dur: 0.8, vol: 0.10, delay: 0.08 + i * 0.1 }));
+        break;
+      case 'psychic':
+        tone({ freq: 880, freqEnd: 1760, type: 'sine', dur: 0.5, vol: 0.10 });
+        tone({ freq: 932, freqEnd: 1864, type: 'sine', dur: 0.5, vol: 0.08 });
+        break;
+      case 'thunder':
+        noise({ dur: 0.9, vol: 0.34, type: 'lowpass', freq: 700, freqEnd: 60 });
+        tone({ freq: 70, freqEnd: 32, type: 'sine', dur: 0.8, vol: 0.32 });
+        break;
+      case 'force': case 'arcane': // arcanismo: brilhos ascendentes
+        [660, 880, 1100, 1320, 1760].forEach((f, i) =>
+          tone({ freq: f, type: 'sine', dur: 0.35, vol: 0.09, delay: i * 0.07 }));
+        noise({ dur: 0.45, vol: 0.06, type: 'highpass', freq: 4600 });
+        break;
+      case 'pain-goblin': // goblin tomando dano: gritinho fino de dor
+        tone({ freq: 950, freqEnd: 520, type: 'square', dur: 0.22, vol: 0.075 });
+        tone({ freq: 1150, freqEnd: 600, type: 'square', dur: 0.18, vol: 0.06, delay: 0.2 });
+        break;
+      case 'pain-monster': // monstro grande: rugido curto de dor
+        tone({ freq: 180, freqEnd: 90, type: 'sawtooth', dur: 0.45, vol: 0.16 });
+        noise({ dur: 0.4, vol: 0.14, type: 'lowpass', freq: 600, freqEnd: 150 });
+        break;
+      case 'pain-player': // personagem: resmungo/grito curto de dor
+        tone({ freq: 340, freqEnd: 210, type: 'triangle', dur: 0.28, vol: 0.13 });
+        noise({ dur: 0.16, vol: 0.08, type: 'bandpass', freq: 700, q: 1 });
+        break;
+      case 'death-scream': // morrendo e gritando (tom cai e some)
+        tone({ freq: 880, freqEnd: 160, type: 'sawtooth', dur: 0.85, vol: 0.12 });
+        noise({ dur: 0.7, vol: 0.12, type: 'lowpass', freq: 900, freqEnd: 120, delay: 0.08 });
+        break;
       default: break;
     }
   }
   let lastLogSeen = null;
+  let lastClashAt = 0;
+  const FX_SOUND = { perfurante: 'arrow', cortante: 'sword', contundente: 'hit',
+    fogo: 'fire', gelo: 'ice', raio: 'lightning', acido: 'acid', veneno: 'poison',
+    necrotico: 'necrotic', radiante: 'radiant', psiquico: 'psychic',
+    trovejante: 'thunder', forca: 'arcane', agua: 'water', terra: 'earth', ar: 'air' };
   function observeState(state) {
     if (!state) return;
     setAmbience(sceneKind(state));
+    // Confronto novo na arena: som da arma/elemento + reação de dor de quem
+    // apanhou (goblin fino, monstro grave, personagem humano), crítico e
+    // morte com grito. Uma vez por confronto, volume de efeitos.
+    const clash = state.combat?.lastClash;
+    if (clash?.at && clash.at !== lastClashAt && clash.effectType) {
+      const first = lastClashAt === 0;
+      lastClashAt = clash.at;
+      if (!first && Date.now() - clash.at < 15000) {
+        if (clash.healed) playEffect('divine');
+        else if (clash.hit) {
+          playEffect(FX_SOUND[clash.effectType] || 'hit');
+          const targetName = clash.targetKind === 'monster'
+            ? (state.combat.monsters.find((m) => m.id === clash.targetId)?.name || '')
+            : '';
+          setTimeout(() => playEffect(clash.killed ? 'death-scream'
+            : clash.targetKind === 'player' ? 'pain-player'
+            : /goblin/i.test(targetName) ? 'pain-goblin' : 'pain-monster'), 260);
+          if (clash.crit) setTimeout(() => playEffect('crit'), 520);
+        } else playEffect('miss');
+      }
+    }
     const lines = (state.log || []).map((l) => String(l.text || ''));
     if (lastLogSeen === null) { lastLogSeen = lines.length; return; } // não repete o passado ao entrar
     if (lines.length < lastLogSeen) lastLogSeen = 0; // mesa reiniciada
@@ -549,7 +653,10 @@
   const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8];
   const creator = { edition: '2024', species: 'Humano', cls: 'Guerreiro', background: 'Soldado',
     attrs: { FOR: 15, DES: 13, CON: 14, INT: 10, SAB: 12, CAR: 8 },
-    bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '', explain: true, appliedMsg: '' };
+    bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '', explain: true, appliedMsg: '',
+    appearance: { age: '', height: '', weight: '', eyes: '', hair: '', skin: '', build: '', marks: '' },
+    details: { faith: '', gender: '', traits: '', ideals: '', bonds: '', flaws: '',
+      allies: '', notes: '', extraInventory: '', languages: '', heroicInspiration: true } };
 
   // ===== Guia para iniciantes (linguagem simples, resumos originais) =====
   const ATTR_INFO = {
@@ -743,6 +850,31 @@
     'Leal e Mau': 'Usa regras e hierarquia para dominar.', 'Neutro e Mau': 'Só pensa em si, sem código nenhum.',
     'Caótico e Mau': 'Destruição e crueldade sem freio.',
   };
+  // Características físicas: opções sugeridas (datalist) + texto livre.
+  const APPEARANCE_OPTIONS = {
+    age: ['18 anos', '25 anos', '30 anos', '40 anos', '60 anos', '100 anos', '200 anos'],
+    height: ['1,50 m', '1,65 m', '1,75 m', '1,85 m', '1,95 m', '2,10 m'],
+    weight: ['55 kg', '70 kg', '80 kg', '95 kg', '110 kg', '140 kg'],
+    eyes: ['castanhos', 'pretos', 'verdes', 'azuis', 'cinzentos', 'âmbar', 'vermelhos', 'um de cada cor'],
+    hair: ['preto e longo', 'castanho curto', 'loiro ondulado', 'ruivo cacheado', 'grisalho', 'branco', 'raspado', 'careca', 'trançado', 'moicano'],
+    skin: ['clara', 'morena', 'negra', 'bronzeada', 'pálida', 'acinzentada', 'esverdeada', 'escamas verdes', 'escamas vermelhas', 'escamas douradas'],
+    build: ['esguio', 'magro', 'atlético', 'robusto', 'musculoso', 'corpulento', 'pequeno e ágil', 'alto e imponente'],
+    marks: ['cicatriz no rosto', 'cicatriz no braço', 'tatuagem no braço', 'tatuagem nas costas', 'marca de nascença', 'orelha cortada', 'barba longa', 'barba trançada', 'sem marcas'],
+  };
+  const APPEARANCE_LABELS = { age: 'Idade', height: 'Altura', weight: 'Peso', eyes: 'Cor dos olhos',
+    hair: 'Cabelo (cor e estilo)', skin: 'Pele', build: 'Porte / constituição', marks: 'Marcas, cicatrizes e tatuagens' };
+  function appearanceFromForm() {
+    const out = { ...creator.appearance };
+    for (const k of Object.keys(APPEARANCE_LABELS)) {
+      const el = document.getElementById('crApp-' + k);
+      if (el) out[k] = el.value.trim();
+    }
+    return out;
+  }
+  const appearanceLine = (a) => [
+    a.age && `idade ${a.age}`, a.height && `altura ${a.height}`, a.weight && `peso ${a.weight}`,
+    a.build && `porte ${a.build}`, a.eyes && `olhos ${a.eyes}`, a.hair && `cabelo ${a.hair}`,
+    a.skin && `pele ${a.skin}`, a.marks && `marcas: ${a.marks}`].filter(Boolean).join(', ');
   function recommendation() {
     const cls = curClass(), sp = curSpecies(), g = CLASS_GUIDE[cls.name];
     const bg = BACKGROUNDS.find((b) => b.name === g.bg) || BACKGROUNDS[0];
@@ -810,6 +942,65 @@
       default: return 12;
     }
   }
+  const CLASS_PROFICIENCIES = {
+    'Bárbaro': { armor: ['Armadura leve', 'Armadura média', 'Escudo'], weapons: ['Armas simples', 'Armas marciais'], tools: [] },
+    'Bardo': { armor: ['Armadura leve'], weapons: ['Armas simples'], tools: ['Instrumento musical'] },
+    'Bruxo': { armor: ['Armadura leve'], weapons: ['Armas simples'], tools: [] },
+    'Clérigo': { armor: ['Armadura leve', 'Armadura média', 'Escudo'], weapons: ['Armas simples'], tools: [] },
+    'Druida': { armor: ['Armadura leve', 'Escudo'], weapons: ['Armas simples'], tools: ['Kit de herbalismo'] },
+    'Feiticeiro': { armor: [], weapons: ['Armas simples'], tools: [] },
+    'Guerreiro': { armor: ['Armadura leve', 'Armadura média', 'Armadura pesada', 'Escudo'], weapons: ['Armas simples', 'Armas marciais'], tools: [] },
+    'Ladino': { armor: ['Armadura leve'], weapons: ['Armas simples', 'Armas marciais de acuidade ou leves'], tools: ['Ferramentas de ladrão'] },
+    'Mago': { armor: [], weapons: ['Armas simples'], tools: [] },
+    'Monge': { armor: [], weapons: ['Armas simples', 'Armas marciais leves'], tools: ['Ferramenta de artesão ou instrumento musical'] },
+    'Paladino': { armor: ['Armadura leve', 'Armadura média', 'Armadura pesada', 'Escudo'], weapons: ['Armas simples', 'Armas marciais'], tools: [] },
+    'Patrulheiro': { armor: ['Armadura leve', 'Armadura média', 'Escudo'], weapons: ['Armas simples', 'Armas marciais'], tools: [] },
+    'Artífice': { armor: ['Armadura leve', 'Armadura média', 'Escudo'], weapons: ['Armas simples'], tools: ['Ferramentas de ladrão', 'Ferramentas de artesão'] },
+    'Cavaleiro': { armor: ['Armadura leve', 'Armadura média', 'Armadura pesada', 'Escudo'], weapons: ['Armas simples', 'Armas marciais'], tools: [] },
+    'Psiônico': { armor: ['Armadura leve'], weapons: ['Armas simples'], tools: [] },
+  };
+  const SPECIES_DETAILS = {
+    'Humano': { size: 'Médio ou Pequeno', languages: ['Comum'], senses: [], defenses: [] },
+    'Elfo': { size: 'Médio', languages: ['Comum', 'Élfico'], senses: ['Visão no escuro 18 m'], defenses: ['Vantagem contra Enfeitiçado', 'Imune a sono mágico'] },
+    'Anão': { size: 'Médio', languages: ['Comum', 'Anão'], senses: ['Visão no escuro 36 m'], defenses: ['Resistência a veneno'] },
+    'Halfling': { size: 'Pequeno', languages: ['Comum', 'Halfling'], senses: [], defenses: ['Vantagem contra Amedrontado'] },
+    'Dragonborn': { size: 'Médio', languages: ['Comum', 'Dracônico'], senses: ['Visão no escuro 18 m'], defenses: ['Resistência ao elemento dracônico'] },
+    'Gnomo': { size: 'Pequeno', languages: ['Comum', 'Gnômico'], senses: ['Visão no escuro 18 m'], defenses: ['Vantagem em testes mentais contra magia'] },
+    'Orc': { size: 'Médio', languages: ['Comum', 'Órquico'], senses: ['Visão no escuro 36 m'], defenses: [] },
+    'Tiefling': { size: 'Médio', languages: ['Comum', 'Infernal'], senses: ['Visão no escuro 18 m'], defenses: ['Resistência a fogo'] },
+    'Aasimar': { size: 'Médio ou Pequeno', languages: ['Comum', 'Celestial'], senses: ['Visão no escuro 18 m'], defenses: ['Resistência a necrótico e radiante'] },
+    'Golias': { size: 'Médio', languages: ['Comum', 'Gigante'], senses: [], defenses: [] },
+  };
+  const parseCreatorItem = (raw) => {
+    let text = String(raw || '').trim();
+    if (!text) return null;
+    let qty = 1, weight = 0, notes = '', attuned = false, magic = false;
+    const parts = text.split(/\s*[|—–]\s*/).map((x) => x.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      text = parts[0];
+      for (const part of parts.slice(1)) {
+        const q = part.match(/^(?:qtd\.?|qty|quantidade)\s*(\d+)$/i);
+        const w = part.match(/^(\d+(?:[.,]\d+)?)\s*(lb|kg)$/i);
+        if (/sintoniz|attuned/i.test(part)) { attuned = true; magic = true; }
+        else if (/mágic|magic/i.test(part)) magic = true;
+        else if (q) qty = +q[1];
+        else if (w) weight = Number(w[1].replace(',', '.')) * (/kg/i.test(w[2]) ? 2.20462 : 1);
+        else notes = notes ? `${notes}; ${part}` : part;
+      }
+    }
+    const m = text.match(/^(.+?)\s*\((\d+)\)$/) || text.match(/^(\d+)\s*x\s+(.+)$/i);
+    if (m) { qty = +(m[1].match(/^\d+$/) ? m[1] : m[2]); text = (m[1].match(/^\d+$/) ? m[2] : m[1]).trim(); }
+    return { name: text, qty, weight: Math.round(weight * 100) / 100, notes, attuned, magic };
+  };
+  function detailsFromForm() {
+    const out = { ...creator.details };
+    for (const k of Object.keys(out)) {
+      const el = document.getElementById('crDetail-' + k);
+      if (!el) continue;
+      out[k] = el.type === 'checkbox' ? el.checked : el.value.trim();
+    }
+    return out;
+  }
   function creatorBuild() {
     const cls = curClass(), sp = curSpecies(), bg = curBg();
     const pack = cls.packages[Math.min(creator.pack, cls.packages.length - 1)];
@@ -821,6 +1012,9 @@
     const story = ($('#crStory')?.value || '').trim();
     const objective = ($('#crObjective')?.value || '').trim();
     const editionName = EDITIONS.find((e) => e.id === creator.edition)?.name || creator.edition;
+    const details = detailsFromForm();
+    const classProf = CLASS_PROFICIENCIES[cls.name] || { armor: [], weapons: [], tools: [] };
+    const speciesDetails = SPECIES_DETAILS[sp.name] || { size: 'Médio', languages: ['Comum'], senses: [], defenses: [] };
     return {
       name, species: sp.name, cls: cls.name, subclass: creator.subclass || '', level: 1,
       hp, maxHp: hp, ac: armorClass(cls, pack, attrs), init: mod(attrs.DES), speed: sp.speed,
@@ -837,10 +1031,35 @@
         { level: 1, name: 'Testes de resistência', desc: cls.saves.join(' e ') },
       ],
       spells: [...creator.spells],
+      spellDetails: creator.spells.map((name) => ({ name, source: cls.name, prepared: true,
+        saveAtk: '', time: '', range: '', components: '', duration: '', page: '', notes: '' })),
+      spellcasting: cls.spells.length ? { class: cls.name, ability: cls.primary,
+        saveDc: 8 + 2 + mod(attrs[cls.primary]), attackBonus: 2 + mod(attrs[cls.primary]) } : { class: '', ability: '', saveDc: null, attackBonus: null },
       equipment: [...new Set([...pack.items, ...bg.items, bg.tool])],
+      inventory: [...pack.items, ...bg.items, bg.tool,
+        ...String(details.extraInventory || '').split('\n').map((x) => x.trim()).filter(Boolean)]
+        .map(parseCreatorItem).filter(Boolean),
+      coins: { cp: 0, sp: 0, ep: 0, gp: pack.gold + bg.gold, pp: 0 },
       gold: pack.gold + bg.gold,
-      background: `Antecedente: ${bg.name}. Alinhamento: ${creator.alignment}. ${story}`.trim(),
-      objective,
+      backgroundName: bg.name, alignment: creator.alignment, faith: details.faith,
+      gender: details.gender, size: speciesDetails.size || 'Médio',
+      tempHp: 0, heroicInspiration: !!details.heroicInspiration,
+      savingThrowsProficient: [...cls.saves],
+      defenses: [...(speciesDetails.defenses || [])],
+      senses: [...(speciesDetails.senses || [])],
+      proficiencies: {
+        armor: [...(classProf.armor || [])], weapons: [...(classProf.weapons || [])],
+        tools: [...new Set([...(classProf.tools || []), bg.tool])],
+        languages: [...new Set([...(speciesDetails.languages || ['Comum']),
+          ...String(details.languages || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean)])],
+      },
+      attacks: [{ name: pack.attack.name, hit: signed(2 + mod(attrs[atkAbility])),
+        damage: `1d${pack.attack.dice}${signed(mod(attrs[atkAbility]))}`, notes: 'Ataque principal' }],
+      personality: { traits: details.traits, ideals: details.ideals,
+        bonds: details.bonds, flaws: details.flaws },
+      allies: details.allies, notes: details.notes,
+      background: story || `Antecedente: ${bg.name}.`,
+      objective, appearance: appearanceFromForm(),
     };
   }
   function creatorValidate() {
@@ -862,6 +1081,8 @@
     const built = creatorBuild();
     const rec = recommendation(), cg = CLASS_GUIDE[cls.name], sg = SPECIES_GUIDE[sp.name], bgg = BG_GUIDE[bg.name];
     const explain = creator.explain;
+    creator.appearance = appearanceFromForm();
+    creator.details = detailsFromForm();
     const keepName = $('#crName')?.value || '', keepStory = $('#crStory')?.value || '',
       keepObjective = $('#crObjective')?.value || '', keepPw = $('#crPassword')?.value || '', keepPw2 = $('#crPassword2')?.value || '';
     const spellLimit = cls.spells.length ? (cls.name === 'Mago' ? 9 : 6) : 0;
@@ -964,7 +1185,28 @@
           .map((a) => `<option ${creator.alignment === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
       </div>
       ${explain ? `<p class="step-help">Alinhamento é só o jeito moral do personagem: <strong>${esc(creator.alignment)}</strong> — ${esc(ALIGNMENT_INFO[creator.alignment] || '')} História e objetivo ajudam o Mestre IA a colocar seu personagem dentro da campanha; duas ou três frases bastam.</p>` : ''}
-      <label>História e personalidade <textarea id="crStory" rows="3" placeholder="De onde veio, o que teme, como fala...">${esc(keepStory)}</textarea></label>
+      <h4>🧍 Características físicas <span class="muted small">(opcional — o Mestre usa para narrar sua aparência; escolha uma opção ou escreva a sua)</span></h4>
+      <div class="grid2">${Object.entries(APPEARANCE_LABELS).map(([k, label]) => `
+        <label>${label} <input id="crApp-${k}" list="crAppList-${k}" value="${esc(creator.appearance[k] || '')}" placeholder="Escolha ou escreva...">
+          <datalist id="crAppList-${k}">${APPEARANCE_OPTIONS[k].map((o) => `<option value="${esc(o)}">`).join('')}</datalist></label>`).join('')}
+      </div>
+      <div class="grid2">
+        <label>Fé / divindade <input id="crDetail-faith" value="${esc(creator.details.faith)}" placeholder="Helm, Myrkul, nenhuma..."></label>
+        <label>Gênero <input id="crDetail-gender" value="${esc(creator.details.gender)}" placeholder="Masculino, feminino..."></label>
+        <label>Idiomas extras <input id="crDetail-languages" value="${esc(creator.details.languages)}" placeholder="Élfico, Anão... (separados por vírgula)"></label>
+        <label class="check"><input id="crDetail-heroicInspiration" type="checkbox" ${creator.details.heroicInspiration ? 'checked' : ''}> Começar com Inspiração Heroica</label>
+      </div>
+      <label>História <textarea id="crStory" rows="3" placeholder="De onde veio, o que teme, como fala...">${esc(keepStory)}</textarea></label>
+      <div class="grid2">
+        <label>Traços de personalidade <textarea id="crDetail-traits" rows="2" placeholder="Calmo, teimoso, fala filosófico...">${esc(creator.details.traits)}</textarea></label>
+        <label>Ideais <textarea id="crDetail-ideals" rows="2" placeholder="Equilíbrio, liberdade, justiça...">${esc(creator.details.ideals)}</textarea></label>
+        <label>Vínculos <textarea id="crDetail-bonds" rows="2" placeholder="Templo, família, mentor, cidade...">${esc(creator.details.bonds)}</textarea></label>
+        <label>Fraquezas <textarea id="crDetail-flaws" rows="2" placeholder="Apressado, orgulhoso, medo de...">${esc(creator.details.flaws)}</textarea></label>
+        <label>Aliados e organizações <textarea id="crDetail-allies" rows="2" placeholder="Templo, guilda, família...">${esc(creator.details.allies)}</textarea></label>
+        <label>Notas adicionais <textarea id="crDetail-notes" rows="2" placeholder="Qualquer detalhe da ficha...">${esc(creator.details.notes)}</textarea></label>
+      </div>
+      <label>🎒 Itens extras do inventário <span class="muted small">(um por linha: Nome | qtd 2 | 5 lb | notas | sintonizado)</span>
+        <textarea id="crDetail-extraInventory" rows="3" placeholder="Poção de cura | qtd 2 | 0,5 lb&#10;Corda | qtd 1 | 10 lb">${esc(creator.details.extraInventory)}</textarea></label>
       <label>Objetivo até o nível 10 <input id="crObjective" value="${esc(keepObjective)}" placeholder="O que ele quer alcançar?"></label>
     </fieldset>
     <div class="creator-preview">
@@ -974,13 +1216,18 @@
       <p>Ataque: <strong>${esc(built.attack.name)} ${signed(built.attack.bonus)}</strong>, dano 1d${built.attack.dice}${signed(built.attack.dmgBonus)}</p>
       <p>Atributos: ${ATTRS.map((k) => `${k} ${attrs[k]} (${signed(mod(attrs[k]))})`).join(' · ')}</p>
       <p>Perícias: ${esc(built.skillsProficient.join(', ') || '—')}</p>
+      ${appearanceLine(built.appearance) ? `<p>🧍 Características físicas: ${esc(appearanceLine(built.appearance))}</p>` : ''}
       ${built.spells.length ? `<p>Magias: ${esc(built.spells.join(', '))}</p>` : ''}
       <p>Equipamento: ${esc(built.equipment.join(', '))}</p>
+      <p>🎒 Inventário: ${esc(built.inventory.map((x) => `${x.name} ×${x.qty}${x.weight ? ` (${x.weight} lb)` : ''}${x.attuned ? ' ✨ sintonizado' : ''}`).join(' · '))}</p>
+      <p>🪙 Moedas: CP ${built.coins.cp} · SP ${built.coins.sp} · EP ${built.coins.ep} · GP ${built.coins.gp} · PP ${built.coins.pp}</p>
+      <p>🛡️ Resistências proficientes: ${esc(built.savingThrowsProficient.join(', '))}${built.senses.length ? ` · Sentidos: ${esc(built.senses.join(', '))}` : ''}${built.defenses.length ? ` · Defesas: ${esc(built.defenses.join(', '))}` : ''}</p>
+      <p>🎓 Proficiências: armaduras ${esc(built.proficiencies.armor.join(', ') || 'nenhuma')} · armas ${esc(built.proficiencies.weapons.join(', ') || 'nenhuma')} · ferramentas ${esc(built.proficiencies.tools.join(', ') || 'nenhuma')} · idiomas ${esc(built.proficiencies.languages.join(', '))}</p>
       ${explain ? `<div class="preview-guide"><p><strong>Seu papel no grupo:</strong> ${esc(cg.role)}</p><p><strong>Ponto forte:</strong> ${esc(cg.pros[0])}. <strong>Fique de olho:</strong> ${esc(cg.cons[0])}.</p><p>💡 ${esc(cg.tip)}</p></div>` : ''}
       <p class="muted small">Foto: use “Colocar minha foto” abaixo ou fique com o retrato padrão. Depois crie a senha e entre na mesa — a ficha fica salva com seu login.</p>
       <div class="grid2">
-        <label>Crie uma senha de 8 dígitos <input id="crPassword" value="${esc(keepPw)}" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
-        <label>Repita a senha <input id="crPassword2" value="${esc(keepPw2)}" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+        <label>Crie sua senha (letras, números e símbolos) <input id="crPassword" value="${esc(keepPw)}" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
+        <label>Repita a senha <input id="crPassword2" value="${esc(keepPw2)}" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
       </div>
     </div>`;
     const exToggle = $('#crExplain', root);
@@ -1032,6 +1279,14 @@
       renderCreator();
     });
     const al = $('#crAlignment', root); if (al) al.onchange = () => { creator.alignment = al.value; renderCreator(); };
+    Object.keys(APPEARANCE_LABELS).forEach((k) => {
+      const el = document.getElementById('crApp-' + k);
+      if (el) el.oninput = () => { creator.appearance[k] = el.value; };
+    });
+    Object.keys(creator.details).forEach((k) => {
+      const el = document.getElementById('crDetail-' + k);
+      if (el) el.oninput = () => { creator.details[k] = el.type === 'checkbox' ? el.checked : el.value; };
+    });
     ['crName', 'crStory', 'crObjective'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.oninput = () => { const p = $('.creator-preview strong', root); if (p && id === 'crName') p.textContent = el.value.trim() || 'Sem nome ainda'; };
@@ -1044,7 +1299,7 @@
     _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor, ATTR_INFO, SKILL_INFO, SPELL_INFO, CLASS_GUIDE, SPECIES_GUIDE, BG_GUIDE, recommendation, applyRecommendation,
       setEdition: (id) => { creator.edition = id; },
       setClass: (name) => { creator.cls = name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; },
-      setSpecies: (name) => { creator.species = name; } },
+      setSpecies: (name) => { creator.species = name; }, APPEARANCE_OPTIONS, APPEARANCE_LABELS, appearanceLine, CLASS_PROFICIENCIES, SPECIES_DETAILS, parseCreatorItem },
   };
   bindSoundSettings();
   renderCreator();

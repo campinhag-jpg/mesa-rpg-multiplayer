@@ -45,9 +45,8 @@
       <button id="entryImport" class="tab" type="button">📥 Importar ficha</button>
     </div>
     <div id="accountForm">
-      <label>🔐 Senha da ficha (8 dígitos)
-        <input id="sheetPassword" type="password" inputmode="numeric" autocomplete="current-password"
-          maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+      <label>🔐 Senha da ficha
+        <input id="sheetPassword" type="password" autocomplete="current-password" maxlength="64" placeholder="Sua senha"></label>
       <p class="muted small">Entre com seu <strong>nome de jogador + senha</strong> e sua ficha salva volta exatamente de onde parou — nível, XP, foto e edições. As fichas dos outros jogadores só aparecem dentro da sala.</p>
     </div>
     <div id="creatorForm" hidden>
@@ -99,21 +98,78 @@
           <textarea id="ncFeatures" rows="2" placeholder="Habilidades e talentos da ficha"></textarea></label>
         <label>Magias (uma por linha ou separadas por vírgula)
           <textarea id="ncSpells" rows="2" placeholder="Truques e magias da ficha"></textarea></label>
-        <label>Equipamento (um por linha ou separado por vírgula)
+        <label>Equipamento simples (um por linha — o inventário detalhado abaixo é o que vale)
           <textarea id="ncEquipment" rows="2" placeholder="Armas, armadura, itens..."></textarea></label>
         <label>Background
           <textarea id="ncBackground" rows="3" placeholder="História e personalidade do personagem"></textarea></label>
         <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar até o nível 10?"></label>
+        <h3>📋 Detalhes completos da ficha <span class="muted small">(como na ficha do D&amp;D Beyond — confira e complete)</span></h3>
+        <div class="grid2">
+          <label>Antecedente <input id="ncBackgroundName" placeholder="Acólito, Soldado, Sábio..."></label>
+          <label>Alinhamento <input id="ncAlignment" placeholder="Neutro e Bom"></label>
+          <label>Fé / divindade <input id="ncFaith" placeholder="Helm, Myrkul..."></label>
+          <label>Gênero <input id="ncGender" placeholder="Masculino, feminino..."></label>
+          <label>Tamanho <input id="ncSize" placeholder="Médio, Pequeno..."></label>
+          <label>PV temporários <input id="ncTempHp" type="number" min="0" value="0"></label>
+          <label class="check"><input id="ncHeroicInspiration" type="checkbox"> Inspiração Heroica disponível</label>
+          <label>Resistências proficientes <input id="ncSavingThrows" placeholder="FOR, DES"></label>
+        </div>
+        <div class="grid2">
+          <label>Defesas <textarea id="ncDefenses" rows="2" placeholder="Resistência a veneno, imunidade... (uma por linha)"></textarea></label>
+          <label>Sentidos <textarea id="ncSenses" rows="2" placeholder="Visão no escuro 18 m... (um por linha)"></textarea></label>
+          <label>Proficiências — armaduras <textarea id="ncProfArmor" rows="2" placeholder="Armadura leve, escudo..."></textarea></label>
+          <label>Proficiências — armas <textarea id="ncProfWeapons" rows="2" placeholder="Armas simples, espada longa..."></textarea></label>
+          <label>Proficiências — ferramentas <textarea id="ncProfTools" rows="2" placeholder="Suprimentos de caligrafia, flauta..."></textarea></label>
+          <label>Idiomas <textarea id="ncProfLanguages" rows="2" placeholder="Comum, Élfico..."></textarea></label>
+        </div>
+        <label>🎒 Inventário detalhado <span class="muted small">(um item por linha: Nome | qtd 2 | 5 lb | notas | sintonizado)</span>
+          <textarea id="ncInventory" rows="5" placeholder="Mochila | qtd 1 | 5 lb&#10;Adaga | qtd 2 | 1 lb&#10;Anel mágico | qtd 1 | 0 lb | sintonizado"></textarea></label>
+        <div class="grid3">
+          <label>CP (cobre) <input id="ncCoinCp" type="number" min="0" value="0"></label>
+          <label>SP (prata) <input id="ncCoinSp" type="number" min="0" value="0"></label>
+          <label>EP (electro) <input id="ncCoinEp" type="number" min="0" value="0"></label>
+          <label>GP (ouro) <input id="ncCoinGp" type="number" min="0" value="15"></label>
+          <label>PP (platina) <input id="ncCoinPp" type="number" min="0" value="0"></label>
+        </div>
+        <label>⚔️ Ataques <span class="muted small">(um por linha: Nome | acerto | dano/tipo | notas)</span>
+          <textarea id="ncAttacks" rows="3" placeholder="Golpe desarmado | +4 | 1d6+2 Contundente | ação bônus"></textarea></label>
+        <label>✨ Magias detalhadas <span class="muted small">(uma por linha: Nome | fonte | CD/ataque | tempo | alcance | componentes | duração | página | notas)</span>
+          <textarea id="ncSpellDetails" rows="4" placeholder="Orientação | Iniciado em Magia | -- | 1A | Toque | V,S | Concentração, até 1 minuto | PHB-2024 282 |"></textarea></label>
+        <div class="grid2">
+          <label>Classe de conjuração <input id="ncSpellClass" placeholder="Clérigo, Mago..."></label>
+          <label>Atributo de conjuração <input id="ncSpellAbility" placeholder="SAB, INT, CAR"></label>
+          <label>CD de magia <input id="ncSpellDc" type="number" placeholder="13"></label>
+          <label>Bônus de ataque de magia <input id="ncSpellAtk" type="number" placeholder="5"></label>
+        </div>
+        <div class="grid2">
+          <label>Traços de personalidade <textarea id="ncTraits" rows="3"></textarea></label>
+          <label>Ideais <textarea id="ncIdeals" rows="3"></textarea></label>
+          <label>Vínculos <textarea id="ncBonds" rows="3"></textarea></label>
+          <label>Fraquezas <textarea id="ncFlaws" rows="3"></textarea></label>
+          <label>Aliados e organizações <textarea id="ncAllies" rows="3"></textarea></label>
+          <label>Notas adicionais <textarea id="ncNotes" rows="3"></textarea></label>
+        </div>
+        <h3>🧍 Características físicas <span class="muted small">(opcional — escolha uma opção ou escreva a sua; o Mestre usa para narrar)</span></h3>
+        <div class="grid2">
+          <label>Idade <input id="ncApp-age" list="ncAppList-age" placeholder="Ex.: 25 anos"><datalist id="ncAppList-age"><option value="18 anos"><option value="25 anos"><option value="40 anos"><option value="100 anos"><option value="200 anos"></datalist></label>
+          <label>Altura <input id="ncApp-height" list="ncAppList-height" placeholder="Ex.: 1,85 m"><datalist id="ncAppList-height"><option value="1,50 m"><option value="1,65 m"><option value="1,75 m"><option value="1,85 m"><option value="1,95 m"><option value="2,10 m"></datalist></label>
+          <label>Peso <input id="ncApp-weight" list="ncAppList-weight" placeholder="Ex.: 80 kg"><datalist id="ncAppList-weight"><option value="55 kg"><option value="70 kg"><option value="80 kg"><option value="95 kg"><option value="110 kg"></datalist></label>
+          <label>Porte / constituição <input id="ncApp-build" list="ncAppList-build" placeholder="Ex.: atlético"><datalist id="ncAppList-build"><option value="esguio"><option value="magro"><option value="atlético"><option value="robusto"><option value="musculoso"><option value="corpulento"><option value="alto e imponente"></datalist></label>
+          <label>Cor dos olhos <input id="ncApp-eyes" list="ncAppList-eyes" placeholder="Ex.: verdes"><datalist id="ncAppList-eyes"><option value="castanhos"><option value="pretos"><option value="verdes"><option value="azuis"><option value="cinzentos"><option value="âmbar"><option value="vermelhos"></datalist></label>
+          <label>Cabelo (cor e estilo) <input id="ncApp-hair" list="ncAppList-hair" placeholder="Ex.: preto e longo"><datalist id="ncAppList-hair"><option value="preto e longo"><option value="castanho curto"><option value="loiro ondulado"><option value="ruivo cacheado"><option value="grisalho"><option value="branco"><option value="raspado"><option value="careca"><option value="trançado"></datalist></label>
+          <label>Pele <input id="ncApp-skin" list="ncAppList-skin" placeholder="Ex.: morena"><datalist id="ncAppList-skin"><option value="clara"><option value="morena"><option value="negra"><option value="bronzeada"><option value="pálida"><option value="acinzentada"><option value="escamas verdes"></datalist></label>
+          <label>Marcas, cicatrizes e tatuagens <input id="ncApp-marks" list="ncAppList-marks" placeholder="Ex.: cicatriz no rosto"><datalist id="ncAppList-marks"><option value="cicatriz no rosto"><option value="tatuagem no braço"><option value="marca de nascença"><option value="barba longa"><option value="sem marcas"></datalist></label>
+        </div>
         <p class="muted small">Foto do personagem: use o botão “Colocar minha foto” abaixo.</p>
         <div class="import-box">
           <h3>🔐 Sua conta</h3>
           <p class="muted small">Sua conta é o <strong>nome de jogador</strong> (acima) + esta senha. A conta e a ficha ficam salvas juntas:
           da próxima vez, entre com o mesmo nome e senha para retomar o personagem.</p>
           <div class="grid2">
-            <label>Crie uma senha de 8 dígitos
-              <input id="ncPassword" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+            <label>Crie sua senha (letras, números e símbolos)
+              <input id="ncPassword" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
             <label>Repita a senha
-              <input id="ncPassword2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8" pattern="[0-9]{8}" placeholder="••••••••"></label>
+              <input id="ncPassword2" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
           </div>
         </div>
       </div>
@@ -171,10 +227,12 @@
     <div class="game-layout">
     <div class="card scene-board">
       <h3>🖼️ Quadro de cena <span class="muted small">imagem gerada pela IA do jogo conforme a história avança</span></h3>
-      <figure class="scene-figure">
+      <figure class="scene-figure" id="sceneFigure">
         <img id="sceneImage" src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
+        <div id="scenePortraits" class="scene-portraits" hidden></div>
         <figcaption><strong id="scenePlace">A Taverna do Javali Dourado</strong><span id="sceneDesc"></span></figcaption>
       </figure>
+      <div id="sceneNpcs" class="scene-npcs" hidden></div>
       <p class="muted small" id="sceneSuggestionsLabel">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
       <div id="sceneSuggestions" class="row wrap"></div>
     </div>
@@ -215,6 +273,17 @@
     </div>
     </div>
     <div class="card game-log"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
+    <div class="card">
+      <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
+      <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
+      <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
+      <div class="row wrap">
+        <button id="micAskBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
+        <button id="askBtn" class="btn gold">Perguntar ao Mestre</button>
+      </div>
+      <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
+      <div id="dmAnswerBox" class="dm-answer"></div>
+    </div>
   </section>
 
   <section data-panel="mapa" hidden>
@@ -314,24 +383,13 @@
       <p class="muted small">Sai do jogo e volta para a tela inicial. Sua ficha fica salva exatamente como está — nível, XP, PV, foto e edições — e o personagem <strong>não é apagado</strong>. Para voltar, entre com seu nome de jogador, sua senha e o código da sala.</p>
       <button id="leaveRoomBtn" class="btn dark danger leave-room-btn" type="button">🚪 Sair da sala e voltar à tela inicial</button>
     </div>
-    <div class="card">
-      <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
-      <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
-      <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
-      <div class="row wrap">
-        <button id="micAskBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
-        <button id="askBtn" class="btn gold">Perguntar ao Mestre</button>
-      </div>
-      <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
-      <div id="dmAnswerBox" class="dm-answer"></div>
-    </div>
   </section>
 </main>
 
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
-<script src="/creator-sound.js?v=3"></script>
-<script src="/app.js?v=3"></script>
+<script src="/creator-sound.js?v=4"></script>
+<script src="/app.js?v=4"></script>
 </body>
 </html>
