@@ -1440,7 +1440,12 @@ function soloText(room, text) {
     .replace(/O grupo congela/g, 'Você congela').replace(/o grupo pode/g, 'você pode')
     .replace(/o grupo precisa/g, 'você precisa').replace(/o grupo/g, 'você')
     .replace(/ e entram /g, ' e entra ').replace(/ e deixam /g, ' e deixa ').replace(/ e podem /g, ' e pode ')
+    .replace(/Vocês seguem/g, 'Você segue').replace(/vocês seguem/g, 'você segue')
     .replace(/Vocês/g, 'Você').replace(/vocês/g, 'você').replace(/decidam/g, 'decida')
+    .replace(/Você (seguem|entram|deixam|podem|recuam|chegam|estão|recuperam|vão|ganham|olham|escutam|avançam|atravessam|descem|sobem|correm|lutam|vencem|perdem|encontram|descobrem|voltam|partem|param|continuam)\b/g,
+      (m, v) => 'Você ' + ({ seguem: 'segue', entram: 'entra', deixam: 'deixa', podem: 'pode', recuam: 'recua', chegam: 'chega', estão: 'está', recuperam: 'recupera', vão: 'vai', ganham: 'ganha', olham: 'olha', escutam: 'escuta', avançam: 'avança', atravessam: 'atravessa', descem: 'desce', sobem: 'sobe', correm: 'corre', lutam: 'luta', vencem: 'vence', perdem: 'perde', encontram: 'encontra', descobrem: 'descobre', voltam: 'volta', partem: 'parte', param: 'para', continuam: 'continua' }[v] || v))
+    .replace(/você (seguem|entram|deixam|podem|recuam|chegam|estão|recuperam|vão|ganham|olham|escutam|avançam|atravessam|descem|sobem|correm|lutam|vencem|perdem|encontram|descobrem|voltam|partem|param|continuam)\b/g,
+      (m, v) => 'você ' + ({ seguem: 'segue', entram: 'entra', deixam: 'deixa', podem: 'pode', recuam: 'recua', chegam: 'chega', estão: 'está', recuperam: 'recupera', vão: 'vai', ganham: 'ganha', olham: 'olha', escutam: 'escuta', avançam: 'avança', atravessam: 'atravessa', descem: 'desce', sobem: 'sobe', correm: 'corre', lutam: 'luta', vencem: 'vence', perdem: 'perde', encontram: 'encontra', descobrem: 'descobre', voltam: 'volta', partem: 'parte', param: 'para', continuam: 'continua' }[v] || v))
     .replace(/§GRUPO_TAVERNA§/g, 'grupo da taverna')
     .replace(/§GRUPO_PERTO§/g, 'grupo mais perto')
     .replace(/§GRUPO_TROCA§/g, 'grupo troca')
@@ -1534,7 +1539,32 @@ function rollQuestion(room, char) {
   const who = player && player.toLowerCase() !== char.name.toLowerCase() ? `${char.name} (${player})` : char.name;
   return `${who}, você rola o d20 agora?`;
 }
+// Alvo x tema: "pergunto ao mercador sobre a Marta" / "falo com o cliente
+// sobre o prefeito" — quem ouve é o primeiro; o segundo é só o assunto.
+// E destinatário negado ("dou a moeda para o cliente, não para a Marta")
+// sai da frase para não virar alvo. Usado na escolha do NPC e do morto.
+function cleanAddresseeText(t) {
+  let x = String(t || '');
+  x = x.replace(/[,;]\s*(não|nao|nunca|jamais)\s+(para|pra|ao|à|a|o|com)\s+[^,;.!?]+/gi, '');
+  const sobre = x.match(/^(.{0,90}?\b(?:pergunt\w*|fal\w*|convers\w*|digo|conto|respondo)\b[^.!?]{0,70}?\b(?:ao|à|a|com|para|pra)\s+(?:o\s+|a\s+|um\s+|uma\s+|os\s+|as\s+)?[a-zà-ÿ]+[^.!?]*?)\s+sobre\s+/i);
+  if (sobre) return sobre[1];
+  const topico = x.match(/^(.{0,90}?\b(?:pergunt\w*|fal\w*|convers\w*|digo|conto|respondo)\b[^.!?]{0,50}?\b(?:ao|à|a|com|para|pra)\s+(?:o\s+|a\s+|um\s+|uma\s+|os\s+|as\s+)?[a-zà-ÿ]+)\s+(?:quem|o que|onde|por ?que|se\s+(?:ele|ela|você|voce))\b/i);
+  if (topico) return topico[1];
+  return x;
+}
+// Cláusula de luta negada ("não vou atacar a Marta", "nunca mato ela",
+// "ataco a mesa, não a Marta") não é ataque contra ninguém: some da
+// leitura de combate, sem apagar o resto da frase ("só conversar com ela").
+function stripNegatedFight(t) {
+  return String(t || '').split(/([,;.!?]+)/).filter((part, i) => {
+    if (i % 2 === 1) return true;
+    const clause = part || '';
+    if (/^\s*(não|nao|nunca|jamais)\s+(para|pra|ao|à|a|o|com)\b/.test(clause)) return false;
+    return !/\b(não|nao|nunca|jamais|sem)\b[^,;.!?]{0,25}\b(atac\w*|mat\w*|lut\w*|agred\w*|bat\w*|enfrent\w*|acabar com)\b/.test(clause);
+  }).join('');
+}
 function npcFor(room, t) {
+  t = cleanAddresseeText(t);
   const stage = stageOf(room);
   const camp = campaignOf(room);
   // NPCs da campanha atual mandam: Breno/Iara/Thrain/Sefira/Maré/Lirien
@@ -1580,6 +1610,22 @@ function npcFor(room, t) {
 // Perguntas e pedidos de explicação: resposta direta, NUNCA rolagem.
 function answerQuestion(room, char, t) {
   const story = ensureStory(room), s = stageOf(room);
+  // Pergunta sobre a própria ficha: resposta direta da ficha, sem rolagem.
+  // ("bônus de Furtividade" NÃO é pergunta de vida: "vida" dentro da
+  // palavra Furtividade não conta — fronteira de palavra abaixo.)
+  const skillAsked = Object.keys(ALL_SKILLS).find((name) => t.includes(name.toLowerCase()));
+  if (skillAsked && /(bônus|bonus|quanto.*(rolo|rola|som)|meu teste)/.test(t)) {
+    const bonus = skillBonus(char, skillAsked);
+    return `${char.name}, seu bônus de ${skillAsked} é ${bonus >= 0 ? '+' : ''}${bonus}: nos testes de ${skillAsked} você rola d20 ${bonus >= 0 ? '+' : '−'} ${Math.abs(bonus)} contra a CD que o Mestre anunciar.`;
+  }
+  if (/(quanto (de )?(ouro|dinheiro)|meu ouro|minhas moedas|quantas moedas (eu )?tenho)/.test(t)) {
+    ensureCharacter(char);
+    return `${char.name}, você tem ${char.gold} po (peças de ouro) na bolsa.`;
+  }
+  if (/(mochila|meu equipamento|o que (eu )?tenho (na|comigo)|o que carrego)/.test(t)) {
+    ensureCharacter(char);
+    return `${char.name}, na sua ficha/mochila tem: ${(char.equipment || []).join(', ') || 'nada'} — e ${char.gold} po.`;
+  }
   if (/(não entendi|nao entendi|explique|explica|quais.*opç|opcoes|opções|o que está acontecendo|o que esta acontecendo|me situe|resuma|descreva|descrição|o que (eu )?vejo)/.test(t))
     return soloRoom(room)
       ? `${char.name}, você está em ${s.place}. ${s.desc[0]} Sugestões, sem limitar você: ${s.suggestions.join('; ')}.`
@@ -1613,7 +1659,7 @@ function answerQuestion(room, char, t) {
       return `${region.name}: ${region.desc} Vocês estão em ${camp.place}, em ${camp.region} — dá para ver no mapa de Verkalis, na aba Mapa.`;
     return `Vocês estão em ${camp.place}, em ${camp.region}, no mundo de Verkalis, na campanha "${camp.title}". Ao redor ficam Mirendel (reino verde), Mondor (anões, sul), Barim (florestas, leste), Alandor (portos), Eudoria (ilha élfica), Daesir e Notória (deserto e cultos, oeste), Volkrannis (vulcão) e o norte gelado de Braham e Unjatran. O mapa completo está na aba Mapa.`;
   }
-  if (/(vida|pv|machuc|ferid)/.test(t)) {
+  if (/(\bvida\b|\bpv\b|machuc|ferid)/.test(t)) {
     const hp = presentCharacters(room).map((c) => `${c.name} está com ${c.hp} de ${c.maxHp} pontos de vida`).join('; ');
     return `${hp}.`;
   }
@@ -1663,9 +1709,11 @@ function coinOffer(text) {
   if (!/(dou|ofereço|ofereco|pago|pagar|gorjeta|suborn|moeda)/.test(t)) return 0;
   const num = Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]);
   if (num > 0) return num;
-  if (/\b(uma|um)\s+(moeda|peça|peca)\b/.test(t)) return 1;
-  if (/\bduas\s+moedas\b/.test(t)) return 2;
-  if (/\btrês\s+moedas\b|\btres\s+moedas\b/.test(t)) return 3;
+  const words = { uma: 1, um: 1, duas: 2, dois: 2, três: 3, tres: 3, quatro: 4, cinco: 5,
+    seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, quinze: 15, vinte: 20 };
+  const word = (t.match(/\b(uma|um|duas|dois|três|tres|quatro|cinco|seis|sete|oito|nove|dez|quinze|vinte)\s+(moedas|peças|pecas)\b/) || [])[1];
+  if (word) return words[word];
+  if (/\b(a|uma|um)\s+(moeda|peça|peca)\b/.test(t)) return 1;
   return 0;
 }
 // Combate contra QUALQUER NPC presente: liberdade total, sem recusar.
@@ -1704,7 +1752,7 @@ function npcCombatSpec(room, npc) {
 // dos goblins" é conversa/persuasão com quem está ouvindo — o objeto de
 // "acabar com" é uma abstração, não a pessoa com quem se fala.
 function isBenignSocialSpeech(t) {
-  return /(só quero ajudar|so quero ajudar|quero ajudar|vim (para|pra) ajudar|estou aqui para ajudar|quero (proteger|salvar) (a cidade|a vila|vocês|voces|todos)|acabar com (o|a|os|as|esse|essa|este|esta)? ?(sofrimento|problema|medo|ameaça|ameaca|terror|pesadelo|perigo|fome|doença|doenca|corrupção|corrupcao|injustiça|injustica|violência|violencia|caos|maldição|maldicao|mal\b))/.test(t);
+  return /(só quero ajudar|so quero ajudar|quero ajudar|vim (para|pra) ajudar|estou aqui para ajudar|quero (proteger|salvar) (a cidade|a vila|vocês|voces|todos|ela|ele|você|voce|a|o)|acabar com (o|a|os|as|esse|essa|este|esta)? ?(sofrimento|problema|medo|ameaça|ameaca|terror|pesadelo|perigo|fome|doença|doenca|corrupção|corrupcao|injustiça|injustica|violência|violencia|caos|maldição|maldicao|mal\b))/.test(t);
 }
 // Intenção CONDICIONAL não é ataque agora: "vou acalmá-los, caso eles me
 // ataquem, vou matar eles" = acalmar agora, lutar SÓ se atacarem. O verbo
@@ -1716,8 +1764,19 @@ const FIGHT_VERB_RE = /(matar|mato|atacar|ataco|lutar|enfrentar|combate|batalha|
 // de combate da frase inteira — o jogador declarou que NÃO vai lutar.
 const NO_FIGHT_RE = /(não ataco|nao ataco|não vou atacar|nao vou atacar|não quero lutar|nao quero lutar|sem atacar|sem lutar|sem violência|sem violencia|espada embainhada|arma embainhada|lâmina embainhada|lamina embainhada|mãos levantadas|maos levantadas|mãos para cima|maos para cima|intimido só com a voz|intimido so com a voz|só com a voz|so com a voz|não levanto a mão|nao levanto a mao)/;
 const declaresNoFight = (t) => NO_FIGHT_RE.test(String(t || '').toLowerCase());
+// Plano futuro / fala relatada não é combate agora: "falo para a Marta que
+// vou matar os goblins amanhã, depois de descansar" é conversa sobre o
+// plano — ninguém teleporta para a floresta. "Agora mesmo" volta a ser luta.
+function isFutureFightPlan(t) {
+  const x = String(t || '').toLowerCase();
+  if (/(agora mesmo|já agora|ja agora|imediatamente|neste instante|sem esperar)/.test(x)) return false;
+  if (/(amanhã|amanha|mais tarde|depois de descansar|depois do descanso|no futuro|quando amanhecer|ao amanhecer)[^.!?]{0,60}(matar|atacar|lutar|enfrentar|acabar com)/.test(x)) return true;
+  if (/(matar|atacar|lutar|enfrentar|acabar com)[^.!?]{0,40}(amanhã|amanha|mais tarde|depois de descansar|depois do descanso)/.test(x)) return true;
+  return /\b(falo|digo|conto|prometo|aviso|explico|garanto)\b[^.!?]{0,70}\bque\b[^.!?]{0,40}\b(vou|vamos|pretendo|quero)\b[^.!?]{0,25}\b(matar|atacar|lutar|enfrentar|acabar com)\b/.test(x);
+}
 function hasUnconditionalFight(t) {
   if (declaresNoFight(t)) return false;
+  if (isFutureFightPlan(t)) return false;
   const parts = String(t || '').split(/([,;.!?]+)/);
   let conditional = false;
   for (let i = 0; i < parts.length; i += 2) {
@@ -1737,7 +1796,10 @@ function hasUnconditionalFight(t) {
   }
   return false;
 }
-const isConditionalFightOnly = (t) => FIGHT_VERB_RE.test(t) && !hasUnconditionalFight(t);
+// Condicional de verdade exige "se/caso/quando": negação pura ("não vou
+// atacar a Marta, só conversar") NÃO é ameaça condicional/intimidação.
+const isConditionalFightOnly = (t) => FIGHT_VERB_RE.test(t) && !hasUnconditionalFight(t)
+  && /(^|[,;]\s*)(se|caso|quando|apenas se|só se|so se|somente se)\b|\bse\s+(me|ele|ela|eles|você|voce)\b[^.!?]{0,25}\b(atac|vier|avanç|avanc)/.test(String(t || '').toLowerCase());
 // Domar/acalmar animais com calma — intimidade com lobos, postura de alfa,
 // chefe da alcateia, deixar tranquilos — é Lidar com Animais, narrando
 // calma e linguagem corporal. Intimidação/grito só se o jogador disser
@@ -1761,6 +1823,7 @@ function explicitAttackOn(t, targetSource) {
     && /\b(ataco|mato|bato|soco|chuto|agredo|esfaqueio|apunhalo)\b[^.!?]{0,15}\b(nela|nele|ela|ele)\b/.test(t);
 }
 function attackNpcTarget(room, t) {
+  t = stripNegatedFight(t);
   const dead = deadNpcMentioned(room, t);
   if (dead && explicitAttackOn(t, String(dead.short || dead.name).toLowerCase().split(' ').at(-1)))
     return { ...dead, dead: true };
@@ -1794,6 +1857,7 @@ function hasExplicitCombatIntent(room, rawText) {
   // nunca são combate agora — nem contra os lobos, nem trocando o inimigo
   // da cena (lobos presentes não viram goblins).
   if (declaresNoFight(t)) return false;
+  if (isFutureFightPlan(t)) return false;
   if (isCalmAnimalIntent(t) && !wantsShoutScare(t)) return false;
   if (isConditionalFightOnly(t)) return false;
   if (attackNpcTarget(room, t)) return true;
@@ -1843,8 +1907,14 @@ function everydayActionKind(rawText) {
       && /(ir|vou|vamos|seguir|sigo|entrar|entro|chegar|chego|atravessar|partir|parto|sair|saio)/.test(t)) return null;
   if (/(agradeç|agradec|obrigad[oa]?|muito obrigado|valeu)/.test(t)) return 'thanks';
   if (/(me despeço|despeço|desped|até logo|ate logo|adeus|tchau|boa noite a todos|fui embora)/.test(t)) return 'farewell';
-  if (/(me retiro|retiro-me|vou embora|saio|saindo|sair da|sair do|\bsai\b|\bsaí\b|\bsaiu\b|deixo (a|o) (taverna|vila|praça|praca|sala|mesa|balcão|balcao)|parto da|parto do)/.test(t)) return 'leave';
-  if (/(peço|peco|pedir|quero).{0,30}(copo de água|copo de agua|água|agua|cerveja|comida|refeição|refeicao|caneca)/.test(t)) return 'order';
+  // Correção do jogador relatando a própria saída ("eu só agradeci e sai
+  // da taverna") continua sendo cotidiano de saída — mas só nesse relato
+  // em primeira pessoa, nunca em "quem entra e sai".
+  if (/\b(eu|me)\b.{0,40}\bsa(i|í)\b.{0,20}(taverna|vila|praça|praca|sala)/.test(t)) return 'leave';
+  // Comer/beber/pedir é cotidiano mesmo observando "quem entra e sai":
+  // "sai" de terceiros nunca é o jogador saindo.
+  if (/(peço|peco|pedir|quero|como|comer|bebo|beber|almoço|almoco|janto|jantar).{0,40}(ensopado|sopa|pão|pao|queijo|fruta|copo de água|copo de agua|água|agua|cerveja|comida|refeição|refeicao|caneca|vinho|suco|chá|cha\b)/.test(t)) return 'order';
+  if (/(me retiro|retiro-me|vou embora|\bsaio\b|saindo|vou sair|quero sair|preciso sair|deixo (a|o) (taverna|vila|praça|praca|sala|mesa|balcão|balcao)|parto da|parto do)/.test(t)) return 'leave';
   if (/^(eu )?(entro|chego|adentro)\b/.test(t) || /(entro|chego|adentro) (na|no|à|ao|em) (taverna|vila|praça|praca|sala|mesa|balcão|balcao)/.test(t)) return 'enter';
   if (/(cumprimento|cumprimentar|aceno|acenando|sorrio|sorrir|faço um sinal|faco um sinal|balanço a cabeça|balanco a cabeca|aperto a mão|aperto a mao)/.test(t)) return 'gesture';
   if (/(sento|sentar|me sento|levanto|me levanto|fico de pé|fico de pe|encosto|me encosto|apoio (os )?cotovelos)/.test(t)) return 'gesture';
@@ -1859,7 +1929,7 @@ function everydayResult(room, char, rawText, kind) {
   const who = npcNamed ? (npc.short || npc.name) : null;
   const ela = npc.pronoun === 'ela';
   const leaving = kind === 'leave' || ((kind === 'thanks' || kind === 'farewell')
-    && /(me retiro|retiro-me|vou embora|saio|sair|\bsai\b|\bsaí\b|\bsaiu\b|deixo)/.test(t));
+    && /(me retiro|retiro-me|vou embora|\bsaio\b|vou sair|quero sair|deixo|\bsa(i|í)\b.{0,20}(taverna|vila|praça|praca|sala))/.test(t));
   const thanks = kind === 'thanks'
     ? `${char.name} agradece ${who ? `a ${who}` : 'a quem ajudou'}${/informações|informacoes/.test(t) ? ' pelas informações' : ''}, com respeito de verdade. ${who ? `${who} ${ela ? 'responde com um aceno cansado, mas sincero' : 'responde com um aceno cansado, mas sincero'}: "Voltem vivos, ouviram?"` : 'Quem ouve acena de volta, aliviado por ver educação em tempos de medo.'}`
     : kind === 'farewell'
@@ -1890,7 +1960,7 @@ function everydayResult(room, char, rawText, kind) {
       text: `${char.name} entra em ${s.place} sem que ninguém barre a passagem. Olhares se voltam por um instante — curiosidade, medo, avaliação — e o ambiente reage à chegada antes de retomar o próprio ritmo.` };
   }
   if (kind === 'order') {
-    const drink = /água|agua/.test(t) ? 'um copo de água' : /cerveja|caneca/.test(t) ? 'uma caneca de cerveja' : 'algo para comer e beber';
+    const drink = /ensopado/.test(t) ? 'um ensopado quente' : /sopa/.test(t) ? 'uma sopa quente' : /água|agua/.test(t) ? 'um copo de água' : /cerveja|caneca/.test(t) ? 'uma caneca de cerveja' : 'algo para comer e beber';
     return { kind: 'narrate', advance: false,
       text: `${char.name} pede ${drink} com calma. ${who ? `${who} serve sem rodeios, ${ela ? 'observando' : 'observando'} o cliente por cima do balcão` : 'Quem atende serve sem rodeios, observando o cliente'} — gesto simples, mas numa vila com medo, até pedir água vira conversa. Ninguém se opõe, nada precisa ser rolado.` };
   }
@@ -1999,13 +2069,14 @@ function interpretActionInner(room, char, rawText) {
   const npc = npcFor(room, t);
   const spoken = (rawText.match(/["“](.+?)["”]/) || [])[1]
     || (rawText.match(/(?:digo|falo|grito|sussurro|pergunto|respondo)\b[^:]{0,40}:\s*(.+)$/i) || [])[1];
-  const talksToNpc = NPCS.some((n) => n.match.test(t))
-    || (campaignOf(room).npcDefs || []).some((n) => n.match.test(t))
-    || /(morador|guarda|goblin|rak|pipo|grupo|todos|kobold|elfo|elfa|cultista|pirata|lenhador|mineiro|mercador|pescador|marinheiro)/.test(t) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
+  const tAddr = cleanAddresseeText(t);
+  const talksToNpc = NPCS.some((n) => n.match.test(tAddr))
+    || (campaignOf(room).npcDefs || []).some((n) => n.match.test(tAddr))
+    || /(morador|guarda|goblin|rak|pipo|grupo|todos|kobold|elfo|elfa|cultista|pirata|lenhador|mineiro|mercador|cliente|pescador|marinheiro)/.test(tAddr) && /(digo|falo|grito|sussurro|pergunto|convers|respondo|calma)/.test(t);
 
   // 1b2) NPC morto não volta: mencionar/falar/atacar quem morreu narra
   // corpo, luto e consequências — nunca ele vivo reagindo.
-  const deadMentioned = deadNpcMentioned(room, t);
+  const deadMentioned = deadNpcMentioned(room, tAddr);
   if (deadMentioned && !isCrowdAnnouncement(t)) {
     const ela = deadMentioned.pronoun === 'ela';
     return { kind: 'narrate', advance: /(revist|saque|enterr|velório|velorio|luto|chor|corpo|desped)/.test(t),
@@ -2044,6 +2115,27 @@ function interpretActionInner(room, char, rawText) {
     return { kind: 'test', test: makeTest('persuade', 'Persuasão', 11,
       `${char.name} se aproxima do grupo mais perto dele na taverna, sem levantar a voz, e pergunta quem pode dar informações sobre os goblins${coins ? `, deslizando ${coins === 1 ? 'uma moeda' : coins + ' moedas'} sobre a mesa` : ''}. O grupo troca olhares por cima das canecas — um deles puxa uma cadeira com o pé, avaliando se vale o risco de falar.`,
       char, { npcId: 'grupo-perto', npcName: 'o grupo mais perto' }) };
+  }
+  // 1b5) Ouro dado/oferecido: nunca prometer mais do que tem (100 moedas
+  // com 15 na bolsa não vira "paga tudo sem avisar"), e presente/gorjeta
+  // deduz exatamente o valor dito, para o destinatário dito.
+  const coinsOffered = coinOffer(t);
+  const conditionalCoins = /^\s*(se|caso|quando)\b/.test(t)
+    || /\b(se|caso)\b[^.!?]{0,50}\b(pago|dou|ofereço|ofereco)\b/.test(t);
+  if (coinsOffered > 0 && /(dou|entrego|pago|ofereço|ofereco|suborn)/.test(t)) {
+    ensureCharacter(char);
+    if (coinsOffered > char.gold)
+      return { kind: 'answer', text: `Espera, ${char.name}: você tem ${char.gold} po na bolsa, não dá para dar/pagar ${coinsOffered} po. Quer oferecer ${char.gold} po ou menos, ou fazer outra coisa?` };
+    const gift = !conditionalCoins
+      && /(agradec|gorjeta|de presente|para o cliente|para a marta|para o mercador|para um morador|para o morador|para a taverneira)/.test(t)
+      && !/(informações|informacoes|pergunt|sobre os goblins|em troca)/.test(t);
+    if (gift) {
+      char.gold -= coinsOffered;
+      const recipient = npcFor(room, t);
+      remember(room, `${char.name} deu ${coinsOffered} po para ${recipient.name} em ${s.place}.`);
+      return { kind: 'narrate', advance: true,
+        text: `${char.name} entrega ${coinsOffered} po para ${recipient.name}, sem rodeio. ${recipient.short} aceita com um aceno surpreso e agradecido — o gesto fica registrado na memória do lugar. Na ficha de ${char.name} restam ${char.gold} po.` };
+    }
   }
   // 1c) Cotidiano sem oposição: agradecer, despedir, sair/entrar, andar,
   // sentar, cumprimentar ou pedir água NÃO é teste nem consome a ação.
@@ -2191,7 +2283,7 @@ function interpretActionInner(room, char, rawText) {
 
   // 3d) Espionar/escutar escondido e seguir sem ser visto: furtividade e
   // percepção, nunca conversa com o NPC nomeado da cena.
-  if (/(escut\w*|ouvir|espiar|espionar).{0,40}(conversa|escondido|atrás|atras|porta|cortina)|escondido.{0,30}(escut|ouv)/.test(t))
+  if (/(escut\w*|ouvir|espiar|espionar).{0,40}(conversa|escondido|atrás|atras|porta|cortina)|escondido.{0,30}(escut|ouv)|(ouvindo|escutando).{0,30}(conversas|conversa|taverna|salão|salao)/.test(t))
     return { kind: 'test', test: makeTest('perceive', 'Percepção', 13,
       `${char.name} prende a respiração e escuta escondido em ${s.place}, pescando cada palavra sem ser notado.`, char) };
   if (/(seguir|sigo|perseguir|acompanhar).{0,40}(sem ser visto|escondido|à distância|a distancia|de longe|furtiv)/.test(t))
@@ -2235,17 +2327,48 @@ function interpretActionInner(room, char, rawText) {
   if (farKingdom && /\b(ir|vou|vamos|parto|partir|viajar|viajo|navegar|chegar|chego|seguir|embarcar)\b/.test(t)
       && !/(carta|mapa|pergunt|história|historia|rumor)/.test(t))
     return { kind: 'narrate', advance: true, text: `${char.name} quer ir para ${farKingdom.name}: ${farKingdom.desc} É viagem de dias por estrada ou mar, não um passo — o grupo ainda está em ${s.place}, em ${campaignOf(room).region}. Dá para preparar a jornada (suprimentos, barco, guia) e o anfitrião pode trocar a campanha no catálogo quando quiserem mudar de reino de verdade. Por agora, a aventura atual continua aqui.` };
-  if (/(comprar|compro|adquirir)/.test(t)) {
+  if (/(comprar|compro|adquirir)/.test(t)
+      || /(não compro|nao compro|só pergunto|so pergunto).{0,60}(preço|preco|quanto custa)/.test(t)) {
     ensureCharacter(char);
     const catalog = [['corda', 'Corda (15 m)', 1], ['tocha', 'Tochas (5)', 1], ['ração', 'Rações de viagem', 5],
       ['racao', 'Rações de viagem', 5], ['poção', 'Poção de cura', 50], ['pocao', 'Poção de cura', 50],
       ['flecha', 'Flechas (20)', 1], ['lamparina', 'Lamparina', 1], ['óleo', 'Óleo (frasco)', 1],
       ['oleo', 'Óleo (frasco)', 1], ['saco de dormir', 'Saco de dormir', 1], ['tenda', 'Tenda', 2],
-      ['ferramenta', 'Ferramentas de ladrão', 25], ['cerveja', 'Caneca de cerveja', 1], ['comida', 'Refeição quente', 1]];
-    const seen = new Set(); const wanted = [];
-    for (const [k, name, price] of catalog) if (t.includes(k) && !seen.has(name)) { seen.add(name); wanted.push([name, price]); }
+      ['ferramenta', 'Ferramentas de ladrão', 25], ['cerveja', 'Caneca de cerveja', 1], ['comida', 'Refeição quente', 1],
+      ['espada longa', 'Espada longa', 15], ['espada curta', 'Espada curta', 10], ['espada', 'Espada longa', 15],
+      ['adaga', 'Adaga', 2], ['arco longo', 'Arco longo', 50], ['arco curto', 'Arco curto', 25], ['arco', 'Arco curto', 25],
+      ['besta', 'Besta leve', 25], ['machado de batalha', 'Machado de batalha', 10], ['machado', 'Machado de mão', 5],
+      ['escudo', 'Escudo', 10], ['armadura de couro', 'Armadura de couro', 10], ['lança', 'Lança', 1], ['lanca', 'Lança', 1],
+      ['bordão', 'Bordão', 1], ['bordao', 'Bordão', 1], ['cajado', 'Cajado', 5], ['mochila', 'Mochila', 2],
+      ['mapa', 'Mapa da região', 5], ['livro', 'Livro', 25], ['cavalo', 'Cavalo de montaria', 75]];
+    const seen = new Set(); const matchedKeys = []; const wanted = [];
+    for (const [k, name, price] of catalog) {
+      if (!t.includes(k) || seen.has(name)) continue;
+      if (matchedKeys.some((mk) => mk.includes(k) || k.includes(mk))) continue;
+      seen.add(name); matchedKeys.push(k); wanted.push([name, price]);
+    }
+    // "Não compro nada, só pergunto o preço": responde o preço, sem vender.
+    if (/(não compro|nao compro|só pergunto|so pergunto|quanto custa|qual (é|e) o preço|preço d)/.test(t)
+        && !/^\s*(compro|comprar|adquirir)\b/.test(t)) {
+      const [name, price] = wanted[0] || ['isso', 5];
+      return { kind: 'answer', text: `${char.name} só pergunta o preço, sem comprar nada por enquanto: ${name} custa ${price} po aqui. Você tem ${char.gold} po na bolsa. Quer comprar, negociar ou fazer outra coisa?` };
+    }
+    // Compra condicional ("caso baixe o preço, compro; por enquanto só
+    // negocio") é negociação agora — nada é comprado nem deduzido ainda.
+    if (/\b(caso|se)\b[^.!?]{0,60}(baix|desconto|preço|preco)|por enquanto só negocio|por enquanto so negocio|só negocio|so negocio|negociar antes/.test(t)) {
+      const [name, price] = wanted[0] || ['a mercadoria', 5];
+      return { kind: 'test', test: makeTest('persuade', 'Persuasão', 12,
+        `${char.name} não compra ainda: negocia o preço de ${name} (${price} po) com quem vende, deixando claro que só fecha se baixar. Quem vende cruza os braços e mede se vale o desconto.`,
+        char, { npcId: 'mercador', npcName: 'o mercador' }) };
+    }
     const qty = clamp(Number((t.match(/\b(\d+)\s+(cordas|tochas|poções|pocoes|flechas|rações|racoes)/) || [])[1]) || 1, 1, 20);
-    const items = (wanted.length ? wanted : [['Suprimentos de viagem', 5]]).map(([n, pr]) => [n, pr * qty, qty]);
+    // Item fora do catálogo entra com o nome dito pelo jogador (nunca vira
+    // "Suprimentos de viagem" silenciosamente), a preço padrão de 5 po.
+    const namedItem = wanted.length ? null
+      : (t.match(/(?:compro|comprar|adquirir)\s+(?:um|uma|uns|umas|o|a)?\s*([a-zà-ÿ][a-zà-ÿ -]{2,30}?)(?:\s+com\b|\s+do\b|\s+da\b|\s+por\b|\s+para\b|$)/) || [])[1]?.trim();
+    const fallbackItem = namedItem && !/^(suprimentos|coisas|algo)$/.test(namedItem)
+      ? [namedItem.charAt(0).toUpperCase() + namedItem.slice(1), 5] : ['Suprimentos de viagem', 5];
+    const items = (wanted.length ? wanted : [fallbackItem]).map(([n, pr]) => [n, pr * qty, qty]);
     const total = items.reduce((a, [, price]) => a + price, 0);
     if (char.gold < total)
       return { kind: 'narrate', advance: true, text: `${char.name} conta as moedas na frente de quem vende: ${char.gold} po — não basta para ${items.map(([n]) => n).join(' e ')} (${total} po). Quem vende cruza os braços: "Sem ouro, sem mercadoria. Mas aceito troca ou um favor em troca."` };
@@ -2269,6 +2392,25 @@ function interpretActionInner(room, char, rawText) {
     }
     if (ally && !item)
       return { kind: 'answer', text: `Espera, ${char.name}: esse item não está na sua ficha (você tem: ${char.equipment.join(', ') || 'nada'}). Quer entregar outra coisa?` };
+    // Entregar item da ficha para um NPC presente: sai da ficha de verdade.
+    if (!ally && item && /(marta|taverneira|mercador|cliente|morador|prefeito|bruna|ferreira|élio|elio|caçador|cacador)/.test(tAddr)) {
+      const recipient = npcFor(room, t);
+      char.equipment.splice(char.equipment.indexOf(item), 1);
+      remember(room, `${char.name} entregou ${item} para ${recipient.name}.`);
+      return { kind: 'narrate', advance: true, text: `${char.name} entrega ${item} para ${recipient.name}, que pega o item com as duas mãos, ${recipient.pronoun === 'ela' ? 'surpresa' : 'surpreso'} com o gesto. O item sai da ficha de ${char.name}.` };
+    }
+  }
+  // Largar/jogar item próprio no chão: sai da ficha, fica onde caiu.
+  if (/(jogo|jogar|solto|soltar|descarto|deixo cair)/.test(t) && /(chão|chao)/.test(t)) {
+    ensureCharacter(char);
+    const dropped = char.equipment.find((x) => x.toLowerCase().split(/[^a-zà-ÿ]+/)
+      .filter((w) => w.length > 3).some((w) => t.includes(w)));
+    if (dropped) {
+      char.equipment.splice(char.equipment.indexOf(dropped), 1);
+      remember(room, `${char.name} largou ${dropped} no chão em ${s.place}.`);
+      return { kind: 'narrate', advance: true, text: `${char.name} joga ${dropped} no chão de ${s.place}, onde fica à vista de todo mundo. O item sai da ficha — pegar de volta depois é outra ação.` };
+    }
+    return { kind: 'answer', text: `Espera, ${char.name}: esse item não está na sua ficha (você tem: ${char.equipment.join(', ') || 'nada'}). Quer largar outra coisa?` };
   }
   // Beber/usar poção consome o item e cura; sem poção, o Mestre avisa.
   if (/(bebo|beber|tomo|tomar|uso|usar|engulo).{0,30}poção|poção.{0,20}(bebo|beber|tomo|tomar)/.test(t)) {
@@ -2302,7 +2444,9 @@ function interpretActionInner(room, char, rawText) {
   // Apostar ouro: dado de verdade, ouro sobe ou desce na ficha.
   if (/(aposto|apostar|aposta).{0,40}(dado|moeda|ouro|po\b)|jogo de dados valendo/.test(t)) {
     ensureCharacter(char);
-    const stake = clamp(Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1]) || 5, 1, 100);
+    const stakeWords = { uma: 1, um: 1, duas: 2, dois: 2, três: 3, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, quinze: 15, vinte: 20 };
+    const stake = clamp(Number((t.match(/(\d+)\s*(moedas|peças|pecas|po|ouro)/) || [])[1])
+      || stakeWords[(t.match(/\b(uma|um|duas|dois|três|tres|quatro|cinco|seis|sete|oito|nove|dez|quinze|vinte)\s+(moedas|peças|pecas|po)\b/) || [])[1]] || 5, 1, 100);
     if (char.gold < stake)
       return { kind: 'answer', text: `Espera, ${char.name}: você tem ${char.gold} po e a aposta é de ${stake} po. Aposta menor, ou outra ideia?` };
     const mine = d(6) + d(6), theirs = d(6) + d(6);
@@ -2315,11 +2459,11 @@ function interpretActionInner(room, char, rawText) {
     return { kind: 'test', test: makeTest('arm-wrestle', 'Atletismo', 13,
       `${char.name} apoia o cotovelo na mesa, encara o oponente e trava a mão: queda de braço valendo orgulho (e talvez uma cerveja). A sala forma roda para assistir.`, char) };
   // Quebrar objeto com golpe/karatê é Atletismo — nunca golpe do mapa falso.
-  if (/(quebr|partir|rachar).{0,30}(mesa|cadeira|porta|tábua|tabua|pedra|tijolo|barril)|golpe de karatê|golpe de karate/.test(t))
+  if (/(quebr|partir|rachar|ataco|atacar|soc[ao]r?|chut[ao]r?|golpe[ao]r?).{0,30}(mesa|cadeira|porta|tábua|tabua|pedra|tijolo|barril|parede)|golpe de karatê|golpe de karate/.test(t))
     return { kind: 'test', test: makeTest('break-object', 'Atletismo', 13,
       `${char.name} respira, firma a base e concentra o golpe no alvo de madeira/pedra em ${s.place}, com a sala inteira olhando.`, char) };
   // Treinar golpes/flexões é treino de verdade, não enganação.
-  if (/(treino|treinar|treinando).{0,40}(golpe|monge|espada|arco|luta|corpo)|faço flexões|faco flexoes|flexões e|flexoes e/.test(t))
+  if (/(treino|treinar|treinando).{0,40}(golpe|soco|chute|monge|espada|arco|luta|corpo)|faço flexões|faco flexoes|flexões e|flexoes e/.test(t))
     return { kind: 'test', test: makeTest('train', 'Atletismo', 12,
       `${char.name} treina em ${s.place} com disciplina: sequência, respiração e repetição até o corpo aprender o caminho.`, char) };
   if (/(curar ferimentos|cure wounds|palavra curativa|healing word)/.test(t)) {
@@ -2345,9 +2489,41 @@ function interpretActionInner(room, char, rawText) {
   }
   if (/(bola de fogo|fireball|relâmpago|relampago|desintegrar|meteoro)/.test(t) && char.level < 5)
     return { kind: 'answer', text: `Espera, ${char.name}: essa é magia de círculo alto e você, nível ${char.level}, ainda não alcança esse poder (magias da ficha: ${(char.spells || []).join(', ') || 'nenhuma'}). Quer conjurar uma que conhece?` };
+  // Magia NOMEADA fora da ficha não conjura do nada ("Conjuro Luz" sendo
+  // monge sem Luz; "Eldritch Blast" no nível 1, antes da invocação do
+  // nível 2): o Mestre avisa e lista o que a ficha realmente conhece.
+  const namedSpells = [
+    [/(eldritch blast|explosão mística|explosao mistica)/, 'Explosão Mística (Eldritch Blast)', ['explosao mistica', 'eldritch']],
+    [/\b(conjuro|conjurar|lanço|lanco|uso|usar)\b[^.!?]{0,20}\bluz\b|\blight\b/, 'Luz', ['luz', 'light']],
+    [/(fire bolt|raio de fogo)/, 'Raio de Fogo', ['raio de fogo', 'fire bolt']],
+    [/(mãos mágicas|maos magicas|mage hand)/, 'Mãos Mágicas', ['maos magicas', 'mage hand']],
+    [/(guidance|\borientação\b|\borientacao\b)/, 'Orientação', ['orientacao', 'guidance']],
+    [/(thaumaturgy|taumaturgia)/, 'Taumaturgia', ['taumaturgia', 'thaumaturgy']],
+    [/(mold earth|moldar terra|mover terra)/, 'Moldar Terra', ['moldar terra', 'mold earth']],
+    [/(\bentangle\b|enredar|emaranhar)/, 'Enredar', ['enredar', 'entangle']],
+    [/(faerie fire|fogo das fadas)/, 'Fogo das Fadas', ['fogo das fadas', 'faerie fire']],
+    [/(fog cloud|névoa obscurecente|nevoa obscurecente)/, 'Névoa Obscurecente', ['nevoa obscurecente', 'fog cloud']],
+    [/(thunderwave|onda trovejante)/, 'Onda Trovejante', ['onda trovejante', 'thunderwave']],
+    [/(charm person|encantar pessoa)/, 'Encantar Pessoa', ['encantar pessoa', 'charm person']],
+    [/(vicious mockery|zombaria cruel)/, 'Zombaria Cruel', ['zombaria cruel', 'vicious mockery']],
+    [/(dancing lights|luzes dançantes|luzes dancantes)/, 'Luzes Dançantes', ['luzes dancantes', 'dancing lights']],
+    [/(minor illusion|ilusão menor|ilusao menor)/, 'Ilusão Menor', ['ilusao menor', 'minor illusion']],
+    [/(spare the dying|poupar os moribundos)/, 'Poupar os Moribundos', ['poupar os moribundos', 'spare the dying']],
+    [/(detect magic|detectar magia)/, 'Detectar Magia', ['detectar magia', 'detect magic']],
+    [/(find familiar|encontrar familiar|invocar familiar|invoco meu familiar|invoco o familiar)/, 'Encontrar Familiar', ['encontrar familiar', 'find familiar']],
+    [/(elementalism|elementalismo)/, 'Elementalismo', ['elementalismo', 'elementalism']],
+  ];
+  const namedSpell = namedSpells.find(([re]) => re.test(t));
+  if (namedSpell) {
+    ensureCharacter(char);
+    const sheetNorm = normalizeText([...(char.spells || []), char.attack?.name || ''].join(' | '));
+    const knownSpell = namedSpell[2].some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(sheetNorm));
+    if (!knownSpell)
+      return { kind: 'answer', text: `Espera, ${char.name}: você não conhece ${namedSpell[1]} — ela não está na sua ficha${namedSpell[1].startsWith('Explosão') && char.cls === 'Bruxo' ? ' (a invocação Explosão Mística libera no nível 2, na aba Level Up)' : ''}. Magias da ficha: ${(char.spells || []).join(', ') || 'nenhuma'}. Quer conjurar uma dessas, ou fazer outra coisa?` };
+  }
   // Magia nomeada/conjuração explícita: Arcanismo com o atributo da classe,
   // alvo certo — falar com os mortos não vira conversa com a taverneira.
-  if (/(conjuro|conjurar|invoco|invocar|lanço a magia|lanco a magia|uso (minha )?magia|falar com os mortos|familiar|mãos mágicas|maos magicas)/.test(t)) {
+  if (/(conjuro|conjurar|invoco|invocar|lanço a magia|lanco a magia|uso (minha )?magia|falar com os mortos|familiar|mãos mágicas|maos magicas|mold earth|mover terra|entangle|emaranhar|detect magic|detectar magia|thaumaturgy|taumaturgia|guidance|resistance|fire bolt|raio de fogo|dancing lights|luzes dançantes|minor illusion|ilusão menor|spare the dying|poupar os moribundos|vicious mockery|zombaria cruel|charm person|encantar pessoa|color spray|jato de cores|dissonant whispers|sussurros dissonantes|faerie fire|fogo das fadas|fog cloud|névoa|thunderwave|onda trovejante|elementalism|elementalismo|find familiar|invocar familiar)/.test(t)) {
     const castAttr = ['Bardo', 'Bruxo'].includes(char.cls) ? 'CAR' : ['Druida', 'Monge'].includes(char.cls) ? 'SAB' : 'INT';
     const bonus = attrMod(char.attrs[castAttr]) + profBonusFor(char.level);
     return { kind: 'test', test: makeTest('magic-cast', 'Arcanismo', 13,
@@ -2369,7 +2545,7 @@ function interpretActionInner(room, char, rawText) {
   if (/(rapel|desço pelo|desco pelo|descer pelo|desço o poço|desco o poco)/.test(t))
     return { kind: 'test', test: makeTest('athletics', 'Atletismo', 13,
       `${char.name} amarra a corda, testa o nó duas vezes e desce devagar em ${s.place}, pés na parede e coração na boca.`, char) };
-  if (/(minerar|minero|picareta).{0,40}(cristal|parede|pedra|minério|minerio|ouro)/.test(t))
+  if (/(minerar|minero|uso a picareta|cavo com a picareta|bato com a picareta|trabalho com a picareta).{0,40}(cristal|parede|pedra|minério|minerio|ouro|veio)/.test(t) || /(minerar|minero)\b/.test(t))
     return { kind: 'test', test: makeTest('mine', 'Sobrevivência', 13,
       `${char.name} escolhe o veio certo na parede de ${s.place} e trabalha com a picareta em ritmo paciente, ouvindo a pedra antes de bater.`, char) };
   if (/(construo|construir|monto|montar|improviso).{0,30}(ponte|jangada|escada|barricada)/.test(t))
@@ -2438,7 +2614,7 @@ function interpretActionInner(room, char, rawText) {
   }
 
   // 5) Conversar/perguntar/persuadir/enganar NPC.
-  if (/(mentir|engan|blef|disfarç|disfarc|fingir)/.test(t)) {
+  if (/(mentir|engan|blef|disfarç|disfarc|fingir|finjo|fingindo)/.test(t)) {
     if (namedNpcAbsent && !/(disfarç|disfarc)/.test(t)) return absentAnswer();
     if (/(disfarç|disfarc)/.test(t) && !NPCS.some((n) => n.match.test(t)) && !(campaignOf(room).npcDefs || []).some((n) => n.match.test(t)))
       return { kind: 'test', test: makeTest('deceive', 'Enganação', 13,
@@ -2475,6 +2651,8 @@ function interpretActionInner(room, char, rawText) {
     const helping = isBenignSocialSpeech(t);
     const seducing = /(seduz|charme|carisma|galante|flert)/.test(t);
     const bribe = /(suborn|pagar|\bouro\b|moedas?\b|gorjeta)/.test(t);
+    const conditionalOffer = bribe && (/^\s*(se|caso)\b/.test(t)
+      || /\b(se|caso)\b[^.!?]{0,50}\b(pago|dou|ofereço|ofereco)\b/.test(t));
     const hostileNote = att.score <= -2
       ? ` ${npc.short} já está ${attitudeLabel(att, npc.pronoun)} com o grupo depois das tentativas anteriores, então a conversa começa morro acima.`
       : '';
@@ -2487,6 +2665,8 @@ function interpretActionInner(room, char, rawText) {
         : `${char.name} chega em ${npc.name} com todo o charme, sorriso fácil e olhar demorado, tentando arrancar informações na sedução.${hostileNote}`,
       `${char.name} tenta de novo o charme com ${npc.name}, agora com elogio e proximidade calculada. ${npc.short} percebe a intenção de longe.${hostileNote}`,
       `O galanteio de ${char.name} muda de estratégia diante de ${npc.name}: menos sorriso, mais promessa sussurrada.${hostileNote}`,
+    ] : conditionalOffer ? [
+      `${char.name} faz a oferta sem tirar moeda do bolso ainda: se ${npc.short} souber de algo útil e contar, aí sim paga ${coinOffer(t) ? coinOffer(t) + ' po' : 'o combinado'}; sem informação, sem pagamento — e ele vai embora de bolso fechado.${hostileNote}`,
     ] : bribe ? [
       `${char.name} ${s.id === 'taverna' ? 'desliza moedas pelo balcão em direção a' : 'oferece moedas a'} ${npc.name}, sem dizer uma palavra a mais que o necessário.${hostileNote}`,
       `${char.name} aumenta a oferta diante de ${npc.name}, e o brilho do ouro compete com a desconfiança d${npc.pronoun === 'ela' ? 'ela' : 'ele'}.${hostileNote}`,
@@ -2569,15 +2749,21 @@ function interpretActionInner(room, char, rawText) {
       return { kind: 'test', test: makeTest('distract-guards', 'Enganação', 12, `${char.name} cria uma distração longe da porta — barulho, movimento, algo que goblin curioso não resiste a investigar.`, char) };
   }
 
+  // Contar a própria história/mostrar marcas do passado é conversa social
+  // (Persuasão) — "criado por lobos" não vira Lidar com Animais.
+  if (/(conto|contar|mostro|mostrar|revelo).{0,70}(história|historia|origem|marcas|cicatriz|criado|criada|passado|infância|infancia|quem eu sou)/.test(t))
+    return { kind: 'test', test: makeTest('persuade', 'Persuasão', socialDc(room, npc.id, 12),
+      `${char.name} mostra as marcas e conta a própria história para ${npc.name}, sem enfeitar: de onde veio, o que perdeu e por que está aqui. A sala escuta em silêncio.`, char, { npcId: npc.id, npcName: npc.name }) };
+
   // 8) Perícias variadas, combinando com a ação escrita.
   const skillRules = [
-    [/(rastro|pegada|seguir.*(trilha|pegadas|rastros)|farejar)/, 'track', 'Sobrevivência', 12, 'se abaixa e lê o chão: pegadas, marcas e o caminho que elas contam'],
+    [/(rastro|pegada|seguir.*(trilha|pegadas|rastros|cheiro)|farejar|cheiro de)/, 'track', 'Sobrevivência', 12, 'se abaixa e lê o chão: pegadas, marcas e o caminho que elas contam'],
     [/(procur|investig|examin|revist|vasculh|armadilha|pista|procurar)/, 'search', 'Investigação', 12, 'examina o lugar de perto, procurando o que os outros olhos deixaram passar'],
     [/(percep|escut|ouvir|prestar atenção|prestar atencao|observ\w*|vigiar|olho ao redor|olhar ao redor)/, 'perceive', 'Percepção', 12, 'para, escuta e observa cada detalhe ao redor'],
     [/(curar|medicina|ferimento|primeiros socorros|estabilizar|animal doente|animal ferido)/, 'medicine', 'Medicina', 12, 'examina ferimentos e aplica os cuidados certos'],
     [/(rez|medit|oraç|orac|morto|espírito|espirito|myrkul|religião|religiao|sagrado|cemitério|cemiterio|deus|deusa|alma)/, 'religion', 'Religião', 12, 'fecha os olhos, respira fundo e busca orientação no sagrado'],
     [/(se esconder|escondido|furtiv|\bsilêncio\b|\bsilencio\b|sombra|mansinho|fininho|sem ser visto)/, 'sneak', 'Furtividade', 13, 'se mistura às sombras, controlando até a respiração'],
-    [/(natureza|animal|planta|floresta|equilíbrio|equilibrio|terra)/, 'nature', 'Natureza', 12, 'lê os sinais vivos do lugar: cheiros, silêncios e o que a terra guarda'],
+    [/(natureza|animal|planta|floresta|equilíbrio|equilibrio|terra|árvore|arvore|tronco|raízes|raizes|seiva|folhas)/, 'nature', 'Natureza', 12, 'lê os sinais vivos do lugar: cheiros, silêncios e o que a terra guarda'],
     [/(magia|feitiço|feitico|conjura|ritual|arcano|detectar magia)/, 'magic', 'Arcanismo', 13, 'reúne concentração e poder; o ar ao redor ganha cheiro de chuva e ozônio'],
     [/(história|historia|lenda|antigo|ruína|ruina)/, 'history', 'História', 12, 'puxa da memória lendas e fatos sobre este lugar'],
     [/(intuição|intuicao|ler.*(pessoa|expressão)|desconfiar|sentir.*mentira)/, 'insight', 'Intuição', 12, 'observa expressões e hesitações, procurando o que não foi dito'],
@@ -2590,7 +2776,7 @@ function interpretActionInner(room, char, rawText) {
   ];
   for (const [match, intent, skill, dc, verb] of skillRules) {
     if (match.test(t)) {
-      if (intent === 'track' && story.stage < 2 && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
+      if (intent === 'track' && story.stage < 2 && campaignOf(room).id === DEFAULT_CAMPAIGN_ID && /(rastro|pegada|trilha)/.test(t)) {
         setStage(room, 2);
         const now = stageOf(room);
         return { kind: 'test', test: makeTest(intent, skill, dc,
@@ -4132,7 +4318,7 @@ function scriptedRulesAnswer(room, c, raw) {
     return `No seu turno você tem: movimento (até ${c.speed} m), 1 ação (atacar, conjurar, ajudar...), 1 ação bônus se alguma habilidade permitir${c.cls === 'Monge' ? ' (Artes Marciais te dá um golpe desarmado bônus)' : ''} e 1 reação por rodada, fora do seu turno.`;
   if (/(classe de armadura|\bca\b|armadura)/.test(t))
     return `Sua CA é ${c.ac}, ${c.name}: um ataque precisa rolar ${c.ac} ou mais (d20 + bônus) para te acertar.${c.cls === 'Monge' ? ` Como monge sem armadura, sua CA é 10 + DES (${attrMod(c.attrs.DES) >= 0 ? '+' : ''}${attrMod(c.attrs.DES)}) + SAB (${attrMod(c.attrs.SAB) >= 0 ? '+' : ''}${attrMod(c.attrs.SAB)}).` : ''}`;
-  if (/(pontos de vida|\bpv\b|vida|morrer|morte|cair a 0|zero)/.test(t))
+  if (/(pontos de vida|\bpv\b|\bvida\b|morrer|morte|cair a 0|zero)/.test(t))
     return `Você está com ${c.hp} de ${c.maxHp} PV, ${c.name}. Ao chegar a 0, você cai inconsciente e faz testes de morte (d20: 10+ sucesso, 3 sucessos estabiliza, 3 falhas morre). Cura de qualquer valor te levanta.`;
   if (/(iniciativa|ordem.*combate|quem age primeiro)/.test(t))
     return `Iniciativa é d20 ${c.init >= 0 ? '+' : ''}${c.init} para você, ${c.name}. Quem tira mais age primeiro, e a ordem se repete a cada rodada.`;
@@ -4140,13 +4326,17 @@ function scriptedRulesAnswer(room, c, raw) {
     return info.nextAt === null
       ? `Você está no nível 10, ${c.name}, o auge desta campanha, com ${info.xp} XP.`
       : `Você tem ${info.xp} XP, ${c.name}. Para o nível ${c.level + 1} precisa de ${info.nextAt} XP: ${info.canLevelUp ? 'você JÁ PODE subir na aba Level Up!' : `faltam ${info.missing} XP`}. O Mestre concede XP igual só para quem está presente após combates, descobertas e marcos.`;
-  if (/(perícia|pericia|teste|rolar|d20)/.test(t)) {
+  if (/(perícia|pericia|teste|rolar|d20|bônus|bonus)/.test(t)) {
     const skill = dch.skills.find((s) => t.includes(s.name.toLowerCase()));
     if (skill) return `${skill.name}: você rola d20 ${skill.bonus >= 0 ? '+' : ''}${skill.bonus}${skill.proficient ? ' (com proficiência)' : ' (sem proficiência)'}. O Mestre diz a dificuldade (CD) antes da rolagem.`;
     return `Teste é d20 + bônus da perícia/atributo contra uma CD que o Mestre anuncia. Suas melhores perícias: ${[...dch.skills].sort((a, b) => b.bonus - a.bonus).slice(0, 3).map((s) => `${s.name} +${s.bonus}`).join(', ')}.`;
   }
   if (/(atributo|força|forca|destreza|constituição|constituicao|inteligência|inteligencia|sabedoria|carisma)/.test(t))
     return `Seus atributos, ${c.name}: ${Object.entries(c.attrs).map(([k, v]) => `${k} ${v} (${attrMod(v) >= 0 ? '+' : ''}${attrMod(v)})`).join(', ')}. O número entre parênteses é o bônus somado nos testes.`;
+  if (/(quanto (de )?(ouro|dinheiro)|meu ouro|minhas moedas|quantas moedas)/.test(t))
+    return `Você tem ${c.gold ?? 0} po (peças de ouro) na bolsa, ${c.name}.`;
+  if (/(mochila|o que carrego)/.test(t))
+    return `Na sua mochila/ficha tem: ${(c.equipment || []).join(', ') || 'nada'} — e ${c.gold ?? 0} po, ${c.name}.`;
   if (/(ficha|habilidade|magia|equipamento|o que eu tenho)/.test(t))
     return `Sua ficha resumida, ${c.name}: ${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}, ataque ${c.attack.name} +${c.attack.bonus}. Habilidades: ${dch.features.map((f) => f.name).join(', ')}. A ficha completa está na aba Personagens, e você pode editá-la por lá.`;
   return `Boa pergunta, ${c.name}. Pela sua ficha (${c.cls} nível ${c.level}, ${c.hp}/${c.maxHp} PV, CA ${c.ac}), a resposta curta é: use suas habilidades listadas na aba Personagens e, na dúvida de regra, o Mestre decide na hora a favor da história. Pergunte de um jeito mais específico (ex.: "como funciona meu Foco?") que eu explico passo a passo.`;
