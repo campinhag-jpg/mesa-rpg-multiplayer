@@ -20,38 +20,69 @@ const AZURE_KEY = process.env.AZURE_SPEECH_KEY || '';
 const AZURE_REGION = /^[a-z0-9]+$/.test(process.env.AZURE_SPEECH_REGION || '') ? process.env.AZURE_SPEECH_REGION : 'eastus2';
 const AZURE_VOICE = /^[A-Za-z]{2}-[A-Za-z]{2}-[A-Za-z]+Neural$/.test(process.env.AZURE_SPEECH_VOICE || '')
   ? process.env.AZURE_SPEECH_VOICE : 'pt-BR-AntonioNeural'; // opção: pt-BR-FranciscaNeural
-// Mestre IA opcional: Groq (plano grátis, sem cartão). Chave só no servidor.
-// GROQ_BASE_URL existe para os testes apontarem para um servidor simulado local.
+// Mestre IA opcional, cadeia inteligente de provedores gratuitos:
+// 1) Google Gemini (Flash-Lite) — interpretação principal;
+// 2) Groq — reserva automática se o Gemini falhar/no limite;
+// 3) Mestre roteirizado — só se ambos falharem. Chaves só no servidor.
+// *_BASE_URL existe para os testes apontarem para um servidor simulado local.
+const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
+const GEMINI_BASE = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
 const GROQ_KEY = process.env.GROQ_API_KEY || '';
 const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct';
 const GROQ_BASE = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
-// Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o roteirizado
-// assume na hora com narração válida. (Testes encurtam via ambiente.)
+// Timeout curto: recusa/erro/demora da IA nunca trava a mesa — o próximo
+// provedor (ou o roteirizado) assume na hora. (Testes encurtam via ambiente.)
 const GROQ_TIMEOUT_MS = Math.max(200, Number(process.env.GROQ_TIMEOUT_MS || 8000));
-let groqCooldownUntil = 0; // só 429 gera pausa longa; outras falhas tentam de novo logo
-let groqLastError = null;
-// Status visível da autonomia: o anfitrião vê se a IA está ativa ou em fallback,
-// e por quê. Nada de cair no roteirizado em silêncio.
-const aiStatus = { source: GROQ_KEY ? 'groq' : 'scripted', reason: GROQ_KEY ? 'IA ligada, aguardando a primeira decisão' : 'GROQ_API_KEY não configurada', at: Date.now() };
+const GEMINI_TIMEOUT_MS = Math.max(200, Number(process.env.GEMINI_TIMEOUT_MS || GROQ_TIMEOUT_MS));
+const AI_PROVIDERS = [
+  { id: 'gemini', label: 'Gemini', key: GEMINI_KEY, model: GEMINI_MODEL, base: GEMINI_BASE,
+    timeoutMs: GEMINI_TIMEOUT_MS, reasoning: false, cooldownUntil: 0, lastError: null },
+  { id: 'groq', label: 'Groq', key: GROQ_KEY, model: GROQ_MODEL, base: GROQ_BASE,
+    timeoutMs: GROQ_TIMEOUT_MS, reasoning: true, cooldownUntil: 0, lastError: null },
+];
+const aiProviders = () => AI_PROVIDERS.filter((p) => p.key);
+const aiProviderById = (id) => AI_PROVIDERS.find((p) => p.id === id);
+// Status visível da autonomia: o anfitrião vê QUAL IA está ativa (Gemini,
+// Groq reserva ou roteirizado) e por quê. Nada de fallback em silêncio.
+const aiStatus = (() => {
+  const first = aiProviders()[0];
+  return { source: first ? first.id : 'scripted',
+    reason: first
+      ? (GEMINI_KEY && GROQ_KEY ? 'Gemini principal ligado, Groq de reserva — aguardando a primeira decisão'
+        : `${first.label} ligado, aguardando a primeira decisão`)
+      : 'GEMINI_API_KEY/GROQ_API_KEY não configuradas',
+    at: Date.now() };
+})();
 function setAiStatus(source, reason) {
   aiStatus.source = source; aiStatus.reason = reason; aiStatus.at = Date.now();
   console.log(`[Mestre IA] fonte=${source} motivo=${reason}`);
 }
 function aiPublicStatus() {
-  const cooling = Date.now() < groqCooldownUntil;
-  return { groq: !!GROQ_KEY, model: GROQ_MODEL,
-    provider: GROQ_KEY && !cooling ? 'groq' : 'scripted',
-    active: !!GROQ_KEY && !cooling && aiStatus.source === 'groq',
-    source: aiStatus.source, reason: aiStatus.reason, lastError: groqLastError,
-    coolingDown: cooling, cooldownSeconds: cooling ? Math.ceil((groqCooldownUntil - Date.now()) / 1000) : 0 };
+  const configured = aiProviders();
+  const available = configured.filter((p) => Date.now() >= p.cooldownUntil);
+  const activeProvider = ['gemini', 'groq'].includes(aiStatus.source)
+    && available.some((p) => p.id === aiStatus.source) ? aiProviderById(aiStatus.source) : null;
+  const cooling = configured.length > 0 && available.length === 0;
+  return { gemini: !!GEMINI_KEY, geminiModel: GEMINI_MODEL,
+    groq: !!GROQ_KEY, groqModel: GROQ_MODEL,
+    model: (activeProvider || available[0] || configured[0])?.model || GROQ_MODEL,
+    provider: activeProvider ? activeProvider.id : (available[0]?.id || 'scripted'),
+    active: !!activeProvider,
+    source: aiStatus.source, reason: aiStatus.reason,
+    lastError: configured.map((p) => p.lastError).filter(Boolean).join('; ') || null,
+    coolingDown: cooling,
+    cooldownSeconds: cooling ? Math.ceil(Math.min(...configured.map((p) => p.cooldownUntil - Date.now())) / 1000) : 0 };
 }
-function groqUnavailableReason() {
-  if (!GROQ_KEY) return 'GROQ_API_KEY não configurada no servidor';
-  if (Date.now() < groqCooldownUntil) return `limite da Groq (429): fallback por mais ${Math.ceil((groqCooldownUntil - Date.now()) / 1000)}s`;
+function aiUnavailableReason() {
+  const configured = aiProviders();
+  if (!configured.length) return 'GEMINI_API_KEY/GROQ_API_KEY não configuradas no servidor';
+  if (configured.every((p) => Date.now() < p.cooldownUntil))
+    return configured.map((p) => `limite do ${p.label} (429): fallback por mais ${Math.ceil((p.cooldownUntil - Date.now()) / 1000)}s`).join('; ');
   return null;
 }
-
+function groqUnavailableReason() { return aiUnavailableReason(); }
 const uid = (n = 8) => crypto.randomBytes(n).toString('hex');
 const roomCode = () => Array.from({ length: 6 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[crypto.randomInt(31)]).join('');
 const d = (sides) => (sides === 20 && process.env.FORCE_D20) ? clamp(Number(process.env.FORCE_D20)||10,1,20) : 1 + crypto.randomInt(sides);
@@ -1556,10 +1587,172 @@ function npcCombatResult(room, char, npc) {
   return { kind: 'combat', combatKind: 'npc',
     lead: `${char.name} parte para cima de ${npc.name}! ${npc.short} arregala os olhos e se defende como pode — combate de verdade, sem volta.${guardNote}` };
 }
+
+// Cena encenada pelo jogador + ações cotidianas sem oposição (prints do
+// Gabriel): se ele descreve a entrada, o olhar, o silêncio da sala e o copo
+// de água, o Mestre narra ESSA cena e a reação dos NPCs antes de qualquer
+// teste. E agradecer, se despedir, sair/entrar, andar, sentar ou pedir água
+// não é teste nem consome ação: narra a transição e pergunta o próximo passo
+// ao mesmo jogador.
+function everydayActionKind(rawText) {
+  const t = String(rawText || '').toLowerCase().trim();
+  // Oposição, risco ou busca de informação de verdade continua sendo teste/
+  // combate/viagem — cotidiano é só o que ninguém tem motivo para impedir.
+  const opposition = /(intimid|ameaç|ameac|seduz|flert|galante|mentir|mentira|engan|blef|roub|furt|surrup|escond|furtiv|atac|matar|lutar|agarr|encurral|persuad|convenc|negoci|suborn|exig|grit|berr|anunci|discurso|apresentaç|apresentac|cantar|tocar (o |um |meu )?(alaúde|alaude|instrumento)|conjuro|conjurar|magia|seguir (os )?rastros|investig|procur\w* (pista|armadilha)|pergunt|convers|reunir informações|reunir informacoes|pedir informações|pedir informacoes|saber onde|informações sobre|informacoes sobre|comprar|compro|vender|pagar|apostar|dormir|descans|armadilha|destrancar|escalar|nadar)/.test(t);
+  if (opposition) return null;
+  // Ir para lugar de perigo/missão é viagem da história, não passeio.
+  if (/(floresta|trilha|mata|dungeon|encosta|esconderijo|interior da dungeon|sala do chefe|chefe goblin)/.test(t)
+      && /(ir|vou|vamos|seguir|sigo|entrar|entro|chegar|chego|atravessar|partir|parto|sair|saio)/.test(t)) return null;
+  if (/(agradeç|agradec|obrigad[oa]?|muito obrigado|valeu)/.test(t)) return 'thanks';
+  if (/(me despeço|despeço|desped|até logo|ate logo|adeus|tchau|boa noite a todos|fui embora)/.test(t)) return 'farewell';
+  if (/(me retiro|retiro-me|vou embora|saio|saindo|sair da|sair do|\bsai\b|\bsaí\b|\bsaiu\b|deixo (a|o) (taverna|vila|praça|praca|sala|mesa|balcão|balcao)|parto da|parto do)/.test(t)) return 'leave';
+  if (/(peço|peco|pedir|quero).{0,30}(copo de água|copo de agua|água|agua|cerveja|comida|refeição|refeicao|caneca)/.test(t)) return 'order';
+  if (/^(eu )?(entro|chego|adentro)\b/.test(t) || /(entro|chego|adentro) (na|no|à|ao|em) (taverna|vila|praça|praca|sala|mesa|balcão|balcao)/.test(t)) return 'enter';
+  if (/(cumprimento|cumprimentar|aceno|acenando|sorrio|sorrir|faço um sinal|faco um sinal|balanço a cabeça|balanco a cabeca|aperto a mão|aperto a mao)/.test(t)) return 'gesture';
+  if (/(sento|sentar|me sento|levanto|me levanto|fico de pé|fico de pe|encosto|me encosto|apoio (os )?cotovelos)/.test(t)) return 'gesture';
+  if (/(\bando\b|\bcaminho\b|\bpasseio\b|me aproximo|aproximo-me|chego perto|chego até|chego ate|vou até|vou ate|atravesso (a|o) (sala|praça|praca|taverna|vila)|cruzo (a|o) (sala|praça|praca))/.test(t)) return 'walk';
+  return null;
+}
+function everydayResult(room, char, rawText, kind) {
+  const story = ensureStory(room), s = stageOf(room), t = String(rawText).toLowerCase();
+  const npc = npcFor(room, t);
+  const npcNamed = (NPCS.some((n) => n.match.test(t))
+    || (campaignOf(room).npcDefs || []).some((n) => n.match.test(t)));
+  const who = npcNamed ? (npc.short || npc.name) : null;
+  const ela = npc.pronoun === 'ela';
+  const leaving = kind === 'leave' || ((kind === 'thanks' || kind === 'farewell')
+    && /(me retiro|retiro-me|vou embora|saio|sair|\bsai\b|\bsaí\b|\bsaiu\b|deixo)/.test(t));
+  const thanks = kind === 'thanks'
+    ? `${char.name} agradece ${who ? `a ${who}` : 'a quem ajudou'}${/informações|informacoes/.test(t) ? ' pelas informações' : ''}, com respeito de verdade. ${who ? `${who} ${ela ? 'responde com um aceno cansado, mas sincero' : 'responde com um aceno cansado, mas sincero'}: "Voltem vivos, ouviram?"` : 'Quem ouve acena de volta, aliviado por ver educação em tempos de medo.'}`
+    : kind === 'farewell'
+      ? `${char.name} se despede ${who ? `de ${who}` : 'de quem está por perto'} sem pressa nem cena. ${who ? `${who} acena de volta e volta ao trabalho, de olho na porta.` : 'Alguns olhares acompanham a despedida e voltam às próprias conversas.'}`
+      : '';
+  if (leaving) {
+    // Sair da taverna é transição para a praça — sem teste, sem gastar a vez.
+    if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && s.id === 'taverna') {
+      setStage(room, 1);
+      const now = stageOf(room);
+      return { kind: 'narrate', advance: false,
+        text: `${thanks ? `${thanks} ` : ''}${char.name} se retira da Taverna do Javali Dourado e a porta se fecha atrás dele, cortando o burburinho. Lá fora, ${now.desc[0].split('. ')[0].toLowerCase()}. O ar frio da praça limpa a cabeça — a missão continua, agora do lado de fora.` };
+    }
+    return { kind: 'narrate', advance: false,
+      text: `${thanks ? `${thanks} ` : ''}${char.name} sai de ${s.place} sem que ninguém tente impedir: passos calmos, olhares acompanhando até a saída e o barulho do lugar ficando para trás. Do lado de fora, o caminho continua aberto.` };
+  }
+  if (kind === 'thanks' || kind === 'farewell')
+    return { kind: 'narrate', advance: false, text: thanks };
+  if (kind === 'enter') {
+    if (campaignOf(room).id === DEFAULT_CAMPAIGN_ID && s.id === 'vila' && /taverna/.test(t)) {
+      setStage(room, 0);
+      return { kind: 'narrate', advance: false,
+        text: `${char.name} entra na Taverna do Javali Dourado e o calor da lareira bate no rosto. As conversas baixam por um instante, Marta levanta os olhos do balcão e os clientes medem o recém-chegado antes de voltar às canecas.` };
+    }
+    return { kind: 'narrate', advance: false,
+      text: `${char.name} entra em ${s.place} sem que ninguém barre a passagem. Olhares se voltam por um instante — curiosidade, medo, avaliação — e o ambiente reage à chegada antes de retomar o próprio ritmo.` };
+  }
+  if (kind === 'order') {
+    const drink = /água|agua/.test(t) ? 'um copo de água' : /cerveja|caneca/.test(t) ? 'uma caneca de cerveja' : 'algo para comer e beber';
+    return { kind: 'narrate', advance: false,
+      text: `${char.name} pede ${drink} com calma. ${who ? `${who} serve sem rodeios, ${ela ? 'observando' : 'observando'} o cliente por cima do balcão` : 'Quem atende serve sem rodeios, observando o cliente'} — gesto simples, mas numa vila com medo, até pedir água vira conversa. Ninguém se opõe, nada precisa ser rolado.` };
+  }
+  if (kind === 'walk')
+    return { kind: 'narrate', advance: false,
+      text: `${char.name} anda por ${s.place} sem pressa e sem oposição: passos no chão, gente abrindo caminho, olhares acompanhando e os sons do lugar mudando conforme ele se move. É só o corpo atravessando a cena — a decisão continua sendo dele.` };
+  return { kind: 'narrate', advance: false,
+    text: `${char.name} faz o gesto com naturalidade em ${s.place}. Quem está perto percebe, reage com um aceno ou um olhar rápido, e a cena segue sem tensão — nada aqui pede dado.` };
+}
+// Detalhes que o jogador encenou na própria fala. A narração precisa
+// incorporá-los (e a reação dos NPCs) antes de pedir qualquer teste.
+function stagedSceneDetails(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  const groups = [];
+  if (/(entro|chego|adentro|abro a porta|empurro a porta)/.test(t)) groups.push(/(entr|cheg|porta)/);
+  if (/(olhar calmo|olhar concentrado|olhar sério|olhar serio|cara séria|cara seria|expressão|expressao|postura|capuz|sorriso|respiro fundo|passos calmos|sem pressa)/.test(t))
+    groups.push(/(olhar|postura|capuz|sorriso|respira|passos|calm|concentrad|séri|seri)/);
+  if (/(silêncio|silencio|todos em volta|olhares|conversas (morrem|param|baixam)|burburinho (morre|para)|canecas param)/.test(t))
+    groups.push(/(silêncio|silencio|olhares|conversas|burburinho|canecas param|ninguém fala|ninguem fala)/);
+  if (/(balcão|balcao|mesa|lareira|porta|janela)/.test(t)) groups.push(/(balcão|balcao|mesa|lareira|porta|janela)/);
+  if (/(copo de água|copo de agua|água|agua|cerveja|caneca|comida|refeição|refeicao)/.test(t)
+      && /(peço|peco|pedir|quero|bebo|beber|tomo|tomar)/.test(t))
+    groups.push(/(água|agua|cerveja|caneca|comida|refeição|refeicao|serve|servindo)/);
+  if (/(me aproximo|aproximo-me|chego perto|atravesso|cruzo|sento|me sento|encosto)/.test(t))
+    groups.push(/(aproxima|aproximando|atravessa|cruza|senta|sentando|encosta|balcão|balcao|mesa)/);
+  return groups;
+}
+function stagedSceneLead(room, char, rawText, npc) {
+  const t = String(rawText || '').toLowerCase(), s = stageOf(room);
+  if (stagedSceneDetails(rawText).length < 2) return '';
+  const parts = [];
+  const posture = /olhar calmo/.test(t) ? 'com o olhar calmo e concentrado'
+    : /olhar concentrado/.test(t) ? 'com o olhar concentrado'
+    : /(cara séria|cara seria|olhar sério|olhar serio)/.test(t) ? 'com a cara séria e poucas palavras'
+    : /sorriso/.test(t) ? 'com um sorriso fácil'
+    : /capuz/.test(t) ? 'de capuz levantado'
+    : /sem pressa|passos calmos/.test(t) ? 'sem pressa, passos calmos' : '';
+  if (/(entro|chego|adentro|abro a porta|empurro a porta)/.test(t))
+    parts.push(`${char.name} entra${posture ? ` ${posture}` : ''}.`);
+  else if (posture)
+    parts.push(`${char.name} se move ${posture} em ${s.place}.`);
+  if (/(silêncio|silencio|todos em volta|conversas (morrem|param|baixam)|burburinho (morre|para))/.test(t))
+    parts.push('As conversas morrem: todos em volta ficam em silêncio, olhares grudados nele, canecas suspensas.');
+  else if (/(olhares|todo mundo olha|todos olham)/.test(t))
+    parts.push('Os olhares se voltam para ele ao mesmo tempo, medindo cada passo.');
+  if (/(me aproximo|aproximo-me|chego perto|atravesso|cruzo)/.test(t))
+    parts.push(`Ele se aproxima ${/balcão|balcao/.test(t) ? 'do balcão' : npc ? `de ${npc.short || npc.name}` : 'de quem quer falar'}, com a sala inteira acompanhando.`);
+  if (/(peço|peco|pedir|quero).{0,30}(copo de água|copo de agua|água|agua)/.test(t))
+    parts.push(`Pede um copo de água e ${npc && npc.id === 'marta' ? 'Marta serve sem tirar os olhos dele' : 'quem atende serve sem tirar os olhos dele'}.`);
+  else if (/(peço|peco|pedir|quero).{0,30}(cerveja|caneca|comida|refeição|refeicao)/.test(t))
+    parts.push(`Pede ${/cerveja|caneca/.test(t) ? 'uma caneca' : 'comida'} e é servido sob os olhares curiosos de quem está perto.`);
+  if (/(sento|me sento)/.test(t) && !parts.some((x) => /senta/.test(x)))
+    parts.push('Ele se senta onde todos possam vê-lo, e o silêncio ao redor diz mais que qualquer apresentação.');
+  return parts.join(' ');
+}
+
+
+// Correção que anula o teste: "não requer habilidade", "é ação simples",
+// "pq eu rolaria o d20?" — o teste pendente relacionado é cancelado e o
+// Mestre nunca pede a rolagem anulada.
+function correctionAnnulsTest(correction, pending) {
+  const t = String(correction || '').toLowerCase();
+  if (/(não|nao|sem|pq|por que|porque|pra que|para que).{0,60}(rolar|rolagem|d20|teste|habilidade|perícia|pericia)/.test(t)) return true;
+  if (/(ação simples|acao simples|não requer|nao requer|não precisa|nao precisa|não é algo|nao e algo|só agradeci|so agradeci|apenas uma ação|apenas uma acao)/.test(t)) return true;
+  if (everydayActionKind(correction)) return true;
+  if (pending?.action && everydayActionKind(pending.action)) return true;
+  return false;
+}
+// Cena corrigida de verdade, sem ecoar o texto da correção palavra por
+// palavra: narra a ação correta acontecendo, com reação dos NPCs.
+function correctedSceneText(room, char, correction, pending, annuls) {
+  const ack = `Você tem razão, ${char.name} — eu errei, obrigado por me corrigir.`;
+  const t = String(correction || '').toLowerCase();
+  const everydaySource = everydayActionKind(correction) ? correction
+    : (pending?.action && everydayActionKind(pending.action)) ? pending.action : null;
+  if (everydaySource) {
+    const scene = everydayResult(room, char, everydaySource, everydayActionKind(everydaySource));
+    return `${ack} Refaço a cena do jeito certo: ${scene.text}${annuls ? ' Nada disso pede habilidade nem rolagem — o teste que eu tinha pedido está cancelado.' : ''}`;
+  }
+  if (annuls && /(rolar|rolagem|d20|habilidade|teste)/.test(t)) {
+    const s = stageOf(room);
+    return `${ack} Você não rolaria d20 nenhum: o que você fez é ação simples, sem habilidade nem teste. O teste pendente está cancelado e ${char.name} segue em ${s.place}, livre para decidir o próximo passo.`;
+  }
+  if (/(intimid|ameaç|ameac)/.test(t) && /(grupo|multidão|multidao|frequentadores|todos)/.test(t))
+    return `${ack} Refaço a cena do jeito certo: ${char.name} encara o grupo reunido com a cara séria e poucas palavras, sem encostar em ninguém. O burburinho morre, canecas param no ar e os olhares se cruzam — é o grupo inteiro que reage, ninguém é agarrado.`;
+  return `${ack} Refaço a cena do jeito certo: ${char.name} faz exatamente o que você descreveu, os NPCs ao redor reagem a isso de verdade e a história segue daí, sem repetir o meu erro. Guardei a correção como aprendizado da campanha.`;
+}
+function narrationEchoesCorrection(narration, correction) {
+  const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const n = norm(narration), c = norm(correction);
+  if (c.length < 25) return false;
+  if (n.includes(c.slice(0, Math.min(70, c.length)))) return true;
+  const words = new Set(c.split(' ').filter((w) => w.length > 3));
+  if (!words.size) return false;
+  const hits = [...words].filter((w) => n.includes(w)).length;
+  return hits / words.size >= 0.85 && n.length < c.length * 1.6;
+}
+
 // Interpreta a ação livre com liberdade total. Retorna
 // {kind:'answer'|'narrate'|'test'|'combat', ...}. Nada é recusado: ação
 // criativa vira teste apropriado, combate ou consequência narrada.
-function interpretAction(room, char, rawText) {
+function interpretActionInner(room, char, rawText) {
   const story = ensureStory(room), s = stageOf(room);
   const t = rawText.toLowerCase().trim();
   story.actions += 1;
@@ -1581,6 +1774,11 @@ function interpretAction(room, char, rawText) {
   if (/^(faço isso|fazer isso|ataco ele|falo com ele|falo com ela|vou lá|pego aquilo|uso aquilo|nele|nela)[.!]?$/.test(t)
       || (/\b(ele|ela|isso|aquilo|lá)\b/.test(t) && t.split(/\s+/).length <= 3 && !/(lobo|goblin|marta|tomás|bruna|élio|rak|pipo|floresta|vila|taverna|dungeon)/.test(t)))
     return { kind: 'answer', text: `Espera, ${char.name} — quero interpretar certo: quem ou o quê é o alvo, onde exatamente, e com que intenção? Me diga em uma frase e eu narro exatamente isso, sem inventar.` };
+  // 1c) Cotidiano sem oposição: agradecer, despedir, sair/entrar, andar,
+  // sentar, cumprimentar ou pedir água NÃO é teste nem consome a ação.
+  const everyday = everydayActionKind(rawText);
+  if (everyday) return everydayResult(room, char, rawText, everyday);
+
   // 2) Ataque criativo específico (chutar o saco, socar, esfaquear...).
   const creativeAttack = /(chut|soc|murro|joelhada|cabeçada|cabecada|esfaque|apunhal|mord|arranc|quebr.*(nariz|dente|braço|braco|perna))/.test(t)
     && /(goblin|rak|lobo|guarda|inimigo|ele|nele|saco|bolas|nariz|rosto|barriga)/.test(t);
@@ -2099,6 +2297,21 @@ function interpretAction(room, char, rawText) {
     `Sem hesitar, ${char.name} põe a ideia em prática: "${rawText}". O resultado não é o esperado, mas é real — e agora todos precisam lidar com a consequência.`,
   ];
   return { kind: 'narrate', advance: true, text: reactions[story.actions % reactions.length] };
+}
+
+
+function interpretAction(room, char, rawText) {
+  const result = interpretActionInner(room, char, rawText);
+  // Cena encenada pelo jogador entra na narração ANTES do teste: entrada,
+  // postura, silêncio/olhares da sala e reação dos NPCs — nunca pular direto
+  // para "puxa conversa... Teste de Persuasão".
+  if (result?.kind === 'test' && result.test?.lead) {
+    const npc = result.test.npcId ? npcById(result.test.npcId, room) : npcFor(room, String(rawText).toLowerCase());
+    const staged = stagedSceneLead(room, char, rawText, npc);
+    if (staged && !result.test.lead.includes(staged.slice(0, 40)))
+      result.test.lead = `${staged} Só então, com a sala ainda reagindo, a tentativa começa: ${result.test.lead.charAt(0).toLowerCase() + result.test.lead.slice(1)}`;
+  }
+  return result;
 }
 
 function discoveryForStage(room, char, intent) {
@@ -2856,7 +3069,7 @@ function log(room, text) { room.log.push({ at: Date.now(), text }); if (room.log
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1200, scene: 650, answer: 550, outcome: 800, test: 600, combat: 750, levelup: 700, xp: 550, dmanswer: 1400 };
+const NARRATION_CAPS = { opening: 1200, scene: 650, answer: 550, outcome: 800, test: 760, combat: 750, levelup: 700, xp: 550, dmanswer: 1400 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -3077,61 +3290,97 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     engine ? `Fatos já decididos pelo motor de regras (não contradiga números/PV/XP): ${trunc(engine, 800)}` : '',
   ].filter(Boolean).join('\n');
 }
-// Chamada única à Groq com status honesto: sucesso marca IA ativa; falha
-// registra o motivo (visível no cartão do anfitrião) e só 429 pausa por 60s.
-async function groqChat(messages, { temperature = 0.9, maxTokens = 900 } = {}) {
-  const unavailable = groqUnavailableReason();
-  if (unavailable) { setAiStatus('scripted', unavailable); return { ok: false, reason: unavailable }; }
+// Chamada à cadeia de IA: Gemini primeiro (melhor interpretação), Groq como
+// reserva automática, roteirizado só se ambos falharem/no limite. Sucesso
+// marca qual IA está ativa; falha registra o motivo de cada provedor.
+async function providerChat(provider, messages, { temperature = 0.9, maxTokens = 900 } = {}) {
+  if (Date.now() < provider.cooldownUntil)
+    return { ok: false, provider: provider.id,
+      reason: `limite do ${provider.label} (429): fallback por mais ${Math.ceil((provider.cooldownUntil - Date.now()) / 1000)}s` };
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(`${GROQ_BASE}/chat/completions`, {
+      const body = { model: provider.model, temperature, max_tokens: maxTokens, messages };
+      if (provider.reasoning) body.reasoning_effort = 'high'; // só a Groq aceita
+      const res = await fetch(`${provider.base}/chat/completions`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: GROQ_MODEL, temperature, reasoning_effort: 'high', max_tokens: maxTokens, messages }),
-        signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
+        headers: { authorization: `Bearer ${provider.key}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(provider.timeoutMs),
       });
       if (!res.ok) {
-        groqLastError = `Groq respondeu ${res.status}`;
-        if (res.status === 429) {
-          groqCooldownUntil = Date.now() + 60000;
-          setAiStatus('scripted', 'limite da Groq (429): roteirizado assume por 60s');
-          return { ok: false, reason: groqLastError, status: 429 };
-        }
-        if (res.status >= 500 && attempt === 0) continue; // erro passageiro: tenta de novo, sem fallback silencioso
-        groqCooldownUntil = Date.now() + 5000;
-        setAiStatus('scripted', `Groq respondeu ${res.status}: roteirizado nesta resposta`);
-        return { ok: false, reason: groqLastError, status: res.status };
+        provider.lastError = `${provider.label} respondeu ${res.status}`;
+        if (res.status === 429) provider.cooldownUntil = Date.now() + 60000;
+        else if (res.status >= 500 && attempt === 0) continue;
+        else provider.cooldownUntil = Date.now() + 5000;
+        return { ok: false, provider: provider.id, reason: provider.lastError, status: res.status };
       }
       const j = await res.json();
-      const text = String(j.choices?.[0]?.message?.content || '').replace(/[*_#>`]/g, '').trim();
-      if (!text) { if (attempt === 0) continue; setAiStatus('scripted', 'Groq devolveu resposta vazia'); return { ok: false, reason: 'resposta vazia' }; }
-      if (isAiRefusal(text)) {
-        groqLastError = 'a IA recusou responder';
-        groqCooldownUntil = Date.now() + 5000;
-        setAiStatus('scripted', 'recusa da IA: roteirizado assume nesta resposta, sem travar');
-        return { ok: false, reason: 'recusa da IA' };
+      const rawContent = j.choices?.[0]?.message?.content;
+      const text = String(Array.isArray(rawContent)
+        ? rawContent.map((x) => x.text || '').join('') : rawContent || '')
+        .replace(/[*_#>`]/g, '').trim();
+      if (!text) {
+        if (attempt === 0) continue;
+        provider.lastError = `${provider.label} devolveu resposta vazia`;
+        provider.cooldownUntil = Date.now() + 5000;
+        return { ok: false, provider: provider.id, reason: provider.lastError };
       }
-      groqLastError = null;
-      setAiStatus('groq', 'IA decidindo e narrando livremente');
-      return { ok: true, text };
+      if (isAiRefusal(text)) {
+        provider.lastError = `${provider.label} recusou responder`;
+        provider.cooldownUntil = Date.now() + 5000;
+        return { ok: false, provider: provider.id, reason: provider.lastError };
+      }
+      provider.lastError = null;
+      return { ok: true, provider: provider.id, text };
     } catch (e) {
       const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError';
-      groqLastError = timedOut ? 'Groq demorou demais' : 'falha de rede com a Groq';
-      if (attempt === 0 && !timedOut) continue; // timeout NÃO tenta de novo: fallback imediato
-      groqCooldownUntil = Date.now() + 5000;
-      setAiStatus('scripted', `${groqLastError}: roteirizado nesta resposta`);
-      return { ok: false, reason: groqLastError };
+      provider.lastError = timedOut ? `${provider.label} demorou demais` : `falha de rede com o ${provider.label}`;
+      if (attempt === 0 && !timedOut) continue; // timeout NÃO tenta de novo: próximo provedor
+      provider.cooldownUntil = Date.now() + 5000;
+      return { ok: false, provider: provider.id, reason: provider.lastError };
     }
   }
-  return { ok: false, reason: 'Groq indisponível' };
+  return { ok: false, provider: provider.id, reason: `${provider.label} indisponível` };
 }
+async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude = [] } = {}) {
+  const configured = aiProviders();
+  if (!configured.length) {
+    const reason = aiUnavailableReason();
+    setAiStatus('scripted', reason);
+    return { ok: false, reason };
+  }
+  const failures = [];
+  for (const provider of configured) {
+    if (exclude.includes(provider.id)) continue;
+    const result = await providerChat(provider, messages, { temperature, maxTokens });
+    if (result.ok) {
+      const reserve = configured.find((p) => p.id !== provider.id);
+      setAiStatus(provider.id, failures.length
+        ? `${provider.label} assumiu como reserva (${failures.join('; ')}): IA decidindo e narrando livremente`
+        : `${provider.label} ativo e autônomo, decidindo e narrando livremente${reserve ? ` (${reserve.label} de reserva)` : ''}`);
+      return result;
+    }
+    failures.push(result.reason);
+  }
+  const reason = failures.join('; ') || 'IA indisponível';
+  setAiStatus('scripted', configured.length > 1
+    ? `Gemini e Groq indisponíveis (${reason}): roteirizado nesta resposta`
+    : `${reason}: roteirizado nesta resposta`);
+  return { ok: false, reason };
+}
+// Briefing completo do papel do Mestre IA — vai no prompt de sistema de
+// TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito.';
 const ANTI_REPETITION = 'ANTI-REPETIÇÃO ABSOLUTA: nunca reutilize estrutura, abertura, frases, reações de NPC ou consequências das narrações recentes. Cada resposta começa de um jeito novo, reage ao que o jogador acabou de escrever e muda a situação: atitude de NPC, tempo passando, alguém novo entrando, rumor novo ou custo novo. Falha nunca devolve o grupo ao mesmo ponto.';
 async function groqNarrate(room, { event, fallback, actor, action, dice, engine, maxTokens = 160, maxChars = 620, brevity = '2 a 3 frases curtas, no máximo 70 palavras', ending = null }) {
   const finish = (text) => ending ? withEnding(text, ending, maxChars) : shortenNarration(text, maxChars);
   const system = [
+    DM_BRIEFING,
     'Você é o Mestre de uma campanha de D&D 2024 em português brasileiro, como uma pessoa de verdade narrando para amigos: conversa natural, humor, improviso e reação ao tom exato de cada jogador. Nada engessado, nada de frase-modelo. Você escreve LIVREMENTE a narração e as falas dos NPCs.',
     `SEJA BREVE na fala: ${brevity}. Pense fundo, mas narre curto para a voz não travar; detalhe só o que muda agora.`,
     'AUTONOMIA TOTAL: o esqueleto da campanha só dá objetivos e segredos possíveis — invente cenas, NPCs, subtramas, reações, reviravoltas e consequências inesperadas; mude a ordem dos acontecimentos e os planos dos vilões conforme as ações. Se houver texto de reserva nos fatos, ele é só rede de segurança mecânica: ignore a redação dele e narre do seu jeito. Registre na memória o que inventar, para virar cânone. Nunca recuse uma ação livre: se o jogador intimida um NPC, vire o NPC e reaja; se grita para a taverna inteira, a SALA INTEIRA reage (não é conversa privada com a Marta); se quer lutar, a luta acontece; se faz algo criativo ou engraçado, deixe acontecer com consequência realista e divertida.',
+    'CENA ENCENADA PELO JOGADOR: se ele descreve a própria entrada/cena (olhar, postura, silêncio da sala, olhares, aproximar-se do balcão, pedir um copo de água), narre ESSA cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste ou conversa — nunca pule direto para o teste.',
+    'AÇÃO COTIDIANA SEM OPOSIÇÃO não é teste nem consome ação: agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar ou pedir água/comida só se narra (reação dos NPCs e transição de cena), sem rolagem. Teste só quando há oposição, risco ou incerteza real.',
     ANTI_REPETITION,
     TIER_INSTRUCTION,
     'Concordância de gênero: Marta e Bruna são ELA; Tomás, Élio, Rak e Pipo são ELE.',
@@ -3152,7 +3401,8 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
       { role: 'user', content: user },
       { role: 'assistant', content: result.text },
       { role: 'user', content: 'Isso ficou parecido demais com as narrações recentes. Reescreva do zero: outra abertura, outra reação do NPC/multidão e uma consequência nova que mude a situação. Não repita frases nem estrutura.' },
-    ], { temperature: 1.0, maxTokens: Math.max(maxTokens, 700) });
+    ], { temperature: 1.0, maxTokens: Math.max(maxTokens, 700),
+      exclude: aiProviders().length > 1 && result.provider ? [result.provider] : [] });
     if (retry.ok && !tooSimilarToRecent(room, retry.text)) result = retry;
     else if (retry.ok) result = narrationSimilarity(retry.text, recentNarrations(room).at(-1) || '')
       < narrationSimilarity(result.text, recentNarrations(room).at(-1) || '') ? retry : result;
@@ -3167,6 +3417,7 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
 // cartão do anfitrião mostra o motivo, sem silêncio.
 async function groqDecideAction(room, char, text) {
   const system = [
+    DM_BRIEFING,
     'IA ADAPTATIVA: adapte-se ao estilo observado da mesa no contexto (humor, ousadia, cautela, ritmo, escolhas anteriores e o que já funcionou na sessão), ajustando tom, dificuldade percebida, NPCs e rumos da história — sem quebrar regras nem o script-base.',
     'VERIFICAÇÃO OBRIGATÓRIA antes de decidir — identifique explicitamente, para você mesmo: (1) QUEM age, (2) O QUE faz, (3) EM QUEM/ONDE (alvo e local exatos), (4) INTENÇÃO, (5) TOM. Narre EXATAMENTE isso, sem trocar alvo, local ou ação. Se a fala for ambígua (alvo/local/intenção incertos), use mode "answer" perguntando para esclarecer — nunca invente alvo ou local.',
     'ALVO E LOCAL ATUAIS mandam: gritar para assustar os lobos na floresta é teste contra os lobos (Intimidação/Lidar com Animais) com reação dos lobos — nunca invente morador, NPC da vila ou colarinho onde eles não estão. Só NPCs presentes na cena atual entram.',
@@ -3174,6 +3425,8 @@ async function groqDecideAction(room, char, text) {
     'IMPROVISO REGISTRADO: quando inventar um NPC, preencha newNpc; quando criar uma reviravolta ou fato novo, preencha twist e/ou memory; sugira 2-4 próximos caminhos possíveis em suggestions (sugestões, nunca trilhos). Isso fica salvo e volta nas próximas cenas.',
     'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
     'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira, perguntar "quem sabe...?" em voz alta ou intimidar/confrontar um GRUPO de frequentadores é cena com a MULTIDÃO/GRUPO — o grupo reage (silêncio, olhares cruzados, alguém responde ou não), NUNCA vira conversa privada com a Marta nem agarrar um NPC nomeado. Só agarra/encurrala alguém se o jogador disser explicitamente que agarra; intimidar com cara séria e poucas palavras é presença e ameaça velada, sem mão em ninguém. Conversa com NPC específico só quando o jogador mira nele.',
+    'CENA ENCENADA PELO JOGADOR: se a fala encena a cena (ex.: entra na taverna com olhar calmo e concentrado, todos em volta ficam em silêncio, aproxima-se do balcão, pede um copo de água e tenta conversar com a Marta para reunir informações), a narration DEVE narrar essa entrada, o silêncio/olhares da sala, a aproximação e a Marta servindo a água reagindo a ele, incorporando os detalhes do jogador, ANTES de anunciar qualquer teste. Nunca resuma para "puxa conversa" nem pule direto para o teste.',
+    'AÇÃO COTIDIANA SEM OPOSIÇÃO = mode "narrate" com advance:false, NUNCA teste: agradecer (ex.: "Agradeço Marta pelas informações e me retiro da taverna"), se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida. Narre a reação dos NPCs e a transição de cena (sair da taverna leva à praça; moveTo só se realmente muda de local) e devolva a vez ao mesmo jogador. Teste só com oposição, risco ou incerteza real — agradecer e sair não é abordagem social.',
     'ATITUDE DOS NPCs: respeite a memória social do contexto. NPC desconfiado/hostil exige CD maior, fala mais seca e pode recusar; sugira outros caminhos sem travar a história.',
     ANTI_REPETITION,
     TIER_INSTRUCTION,
@@ -3182,14 +3435,19 @@ async function groqDecideAction(room, char, text) {
     'CDs D&D 2024: 10 fácil, 15 médio, 20 difícil; ajuste pelo contexto e pela atitude do NPC.',
     'Regras resumidas:\n' + DND_2024_KNOWLEDGE,
     'Responda SOMENTE com JSON válido, sem markdown, neste formato: {"mode":"answer|narrate|test|combat","skill":"Intimidação","dc":13,"combatKind":"wolves|goblins|boss|guards","moveTo":"taverna|vila|floresta|entrada|interior|chefe|retorno|null","advance":true,"narration":"texto curto e natural em pt-BR, 1 a 3 frases, reagindo ao tom exato do jogador, sem pergunta final","memory":"fato curto para lembrar depois ou null","newNpc":{"name":"nome","role":"quem é","trait":"traço marcante"} ou null,"twist":"reviravolta inventada ou null","suggestions":["caminho possível 1","caminho possível 2"]}',
-    'mode test: narration é só a tentativa e a reação inicial do NPC/multidão, sem dizer o resultado. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
+    'mode test: narration é a cena encenada pelo jogador (se houver) com a reação dos NPCs/ambiente e só então a tentativa, sem dizer o resultado; cena encenada pode usar 3 a 4 frases curtas. mode combat: narration é o início da luta. mode answer/narrate: narration é a resposta/consequência completa. moveTo só se o grupo realmente muda de local.',
   ].join('\n');
   const user = `${groqContext(room, { actor: char, action: text })}\nDecida agora o que acontece com a ação de ${char.name}.`;
   const crowd = isCrowdAnnouncement(text.toLowerCase());
+  const everyday = everydayActionKind(text);
+  const stagedGroups = stagedSceneDetails(text);
+  let lastProvider = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
-    if (attempt === 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu.' });
-    const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 900 });
+    if (attempt === 1) messages.push({ role: 'user', content: 'Sua decisão anterior foi inválida, repetida ou interpretou errado o alvo da ação. Decida de novo: JSON válido, narração nova e fiel ao alvo/modo exato do que o jogador escreveu. Se a ação era cotidiana sem oposição (agradecer, despedir, sair/entrar, andar, pedir água), use mode "narrate" com advance:false, sem teste. Se o jogador encenou a cena, narre a entrada, o silêncio/olhares, a aproximação e a reação dos NPCs antes do teste.' });
+    const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 900,
+      exclude: attempt && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
+    if (result.provider) lastProvider = result.provider;
     if (!result.ok) return null;
     let parsed;
     try {
@@ -3205,6 +3463,16 @@ async function groqDecideAction(room, char, text) {
         && /(agarra|agarrando|encurrala|encurralando|fecha no colarinho|pelo colarinho)/i.test(narration)) continue;
     // Guarda de interpretação fiel: alvo trocado/inventado = regenera; 2x = roteirizado.
     if (!narrationFitsAction(text, narration)) continue;
+    // Guarda do cotidiano: agradecer/sair/andar nunca vira teste nem gasta
+    // a vez — decisão errada regenera; persistindo, o roteirizado assume.
+    if (everyday && (parsed.mode === 'test' || parsed.mode === 'combat' || parsed.advance !== false)) continue;
+    // Guarda da cena encenada: a narração precisa incorporar os detalhes
+    // que o jogador encenou (entrada/postura, silêncio/olhares, balcão,
+    // água servida, aproximação) e a reação dos NPCs antes do teste.
+    if (stagedGroups.length >= 2) {
+      const covered = stagedGroups.filter((re) => re.test(narration.toLowerCase())).length;
+      if (covered < Math.min(2, stagedGroups.length)) continue;
+    }
     if (tooSimilarToRecent(room, narration) && attempt === 0) continue;
     applyAiImprovisation(room, parsed);
     const moveStage = stagesOf(room).findIndex((st) => st.id === parsed.moveTo);
@@ -3227,13 +3495,14 @@ async function groqDecideAction(room, char, text) {
     }
     return { kind: parsed.mode, ai: true, text: narration, advance: parsed.mode === 'narrate' && parsed.advance !== false, moveStage };
   }
-  setAiStatus('scripted', 'Groq devolveu decisão inválida/repetida duas vezes: roteirizado nesta ação');
+  setAiStatus('scripted', 'IA devolveu decisão inválida/repetida duas vezes: roteirizado nesta ação');
   return null;
 }
 // Consequência do dado decidida pela IA: ela escreve livremente o desfecho e
 // propõe efeitos; o motor valida e registra (descoberta, atitude, cena, XP).
 async function groqResolveOutcome(room, char, pt, roll, total, ok) {
   const system = [
+    DM_BRIEFING,
     'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL decidindo a CONSEQUÊNCIA de um teste já rolado. Escreva livremente o desfecho e as falas dos NPCs, seguindo o script-base e a conversa.',
     'Sucesso avança a história de verdade. Falha muda a situação (atitude do NPC piora, tempo passa, alguém novo entra, rumor ou custo novo) — nunca devolve o grupo ao mesmo ponto nem repete a narração anterior.',
     TIER_INSTRUCTION,
@@ -3245,10 +3514,13 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
   ].join('\n');
   const user = `${groqContext(room, { actor: char, action: pt.action,
     dice: `Teste de ${pt.skill}: d20=${roll}, bônus ${pt.bonus >= 0 ? '+' : ''}${pt.bonus}, total ${total}, CD ${pt.dc}, ${ok ? 'SUCESSO' : 'FALHA'}, faixa do sistema escalonado: ${outcomeTier(roll, total, pt.dc).label} (margem ${total - pt.dc >= 0 ? '+' : ''}${total - pt.dc}). NPC envolvido: ${pt.npcName || 'nenhum'}${pt.crowd ? ' (anúncio para a multidão)' : ''}.` })}\nDecida a consequência agora.`;
+  let lastProvider = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const messages = [{ role: 'system', content: system }, { role: 'user', content: user }];
     if (attempt === 1) messages.push({ role: 'user', content: 'A consequência anterior ficou repetida ou inválida. Escreva outra, nova, mudando a situação. JSON válido.' });
-    const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 800 });
+    const result = await groqChat(messages, { temperature: attempt ? 1.0 : 0.9, maxTokens: 800,
+      exclude: attempt && lastProvider && aiProviders().length > 1 ? [lastProvider] : [] });
+    if (result.provider) lastProvider = result.provider;
     if (!result.ok) return null;
     let parsed;
     try {
@@ -3266,7 +3538,7 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
       xp: clamp(Math.round(Number(parsed.xp) || 0), 0, 50),
       memory: trunc(parsed.memory || '', 180) };
   }
-  setAiStatus('scripted', 'Groq devolveu consequência inválida/repetida duas vezes: roteirizado neste teste');
+  setAiStatus('scripted', 'IA devolveu consequência inválida/repetida duas vezes: roteirizado neste teste');
   return null;
 }
 
@@ -3369,6 +3641,7 @@ function scriptedRulesAnswer(room, c, raw) {
 async function groqAsk(room, c, question, fallback) {
   const result = await groqChat([
     { role: 'system', content: [
+      DM_BRIEFING,
       'Você é o Mestre de D&D 2024 respondendo uma dúvida de regra/ficha em português brasileiro simples, para ser ouvido em voz alta.',
       'Explique em 3 a 6 frases completas, usando os números reais da ficha de quem perguntou e citando a regra de forma simples (ex.: Livro do Jogador, descanso curto). Diga como usar na prática na mesa e quem implementa na ficha quando for level up (a própria mesa, na aba Level Up). Termine sempre a última frase.',
       toneInstruction(room),
@@ -3909,7 +4182,7 @@ async function handle(client, raw) {
       // essenciais. O roteirizado só entra se a IA estiver desligada, no
       // limite ou falhar de verdade (fallback visível no cartão do anfitrião).
       const npcAttack = attackNpcTarget(room, text.toLowerCase());
-      const aiDecision = npcAttack ? null : (groqUnavailableReason() ? null : await groqDecideAction(room, ch, text));
+      const aiDecision = npcAttack ? null : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
       let result;
       if (npcAttack) {
         result = npcCombatResult(room, ch, npcAttack);
@@ -3935,7 +4208,9 @@ async function handle(client, raw) {
         monsterTurns(room);
       } else if (result.kind === 'narrate') {
         const ending = result.advance ? nextTurnQuestion(room) : turnQuestion(room, ch.id);
-        const narrationText = result.ai ? result.text : await groqNarrate(room, {
+        // Cotidiano roteirizado (agradecer/despedir/sair/andar) vai direto:
+        // re-narrar pela IA poderia trocar a despedida por texto genérico.
+        const narrationText = result.ai || everydayActionKind(text) ? result.text : await groqNarrate(room, {
           event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada e reação dos NPCs',
           fallback: result.text, actor: ch, action: text, engine: result.text,
           maxTokens: 220, maxChars: 700, ending });
@@ -3952,7 +4227,7 @@ async function handle(client, raw) {
         }
         room.pendingTest = { charId: me.charId, action: text, ...test };
         const instruction = `Teste de ${test.skill}: d20 ${test.bonus >= 0 ? '+' : ''}${test.bonus}, precisa de ${test.dc} ou mais.`;
-        const lead = result.ai ? test.lead : await groqNarrate(room, {
+        const lead = result.ai || stagedSceneDetails(text).length >= 2 ? test.lead : await groqNarrate(room, {
           event: `ação do jogador que exige teste de ${test.skill}: narre a tentativa e a reação do NPC/mundo, sem dizer o resultado`,
           fallback: test.lead, actor: ch, action: text, engine: test.lead, maxTokens: 180, maxChars: 420,
           brevity: '1 a 2 frases curtas, no máximo 45 palavras' });
@@ -4240,18 +4515,32 @@ async function handle(client, raw) {
       skipNarration(room);
       broadcast(room, { type: 'control', action: 'interrupt_narration' });
       const wrong = room.narration?.text || recentNarrations(room).at(-1) || '';
+      // Correção que anula o teste cancela o teste pendente relacionado:
+      // nada de terminar a cena corrigida pedindo a rolagem anulada.
+      const pending = room.pendingTest;
+      const annuls = correctionAnnulsTest(correction, pending);
+      const pendingCharId = pending?.charId;
+      if (annuls && pending) {
+        room.pendingTest = null;
+        log(room, `✋ Teste pendente de ${pending.skill} cancelado pela correção do Mestre.`);
+      }
       recordCorrection(room, { playerName: me.name, charName: ch.name, wrong, correction });
       log(room, `✋ ${me.name} (${ch.name}) corrigiu o Mestre: ${correction}`);
       const ending = room.pendingTest
         ? rollQuestion(room, room.characters[room.pendingTest.charId])
         : room.combat
           ? combatQuestion(room, room.combat.order[room.combat.idx])
-          : room.phase === 'lobby' ? '' : turnQuestion(room, currentCharId(room));
-      const fallback = `Você tem razão, ${ch.name} — eu errei, obrigado por me corrigir. Corrigindo a cena: ${correction.replace(/[.!?]+$/, '')}. Guardei a correção e não repito esse erro.`;
-      const redone = await groqNarrate(room, {
-        event: `o jogador INTERROMPEU e corrigiu o Mestre. Correção (é a verdade, incorpore): "${correction}". Narração errada anterior: "${trunc(wrong, 300)}". Reconheça o erro em meia frase, sem se defender, e REFAÇA a narração da cena já corrigida, seguindo a história daí.`,
+          : room.phase === 'lobby' ? '' : turnQuestion(room, pendingCharId || currentCharId(room));
+      const fallback = correctedSceneText(room, ch, correction, pending, annuls);
+      let redone = await groqNarrate(room, {
+        event: `o jogador INTERROMPEU e corrigiu o Mestre. Correção (é a verdade, incorpore): "${correction}". Narração errada anterior: "${trunc(wrong, 300)}". Reconheça o erro em meia frase, sem se defender, e REESCREVA a cena de verdade, narrando a ação correta acontecendo em terceira pessoa, com a reação dos NPCs (ex.: ele agradece, ela se despede, ele sai para a rua). NUNCA repita nem ecoe o texto da correção palavra por palavra, nem cite a correção como se fosse a cena.${annuls ? ' A correção ANULOU o teste: ele está cancelado — não peça rolagem, d20 nem habilidade nenhuma; termine devolvendo a decisão ao jogador.' : ''} A cena corrigida de referência é: "${fallback}" — narre nesse sentido, com suas palavras.`,
         fallback, actor: ch, action: correction, engine: fallback,
         maxTokens: 260, maxChars: 750, brevity: '2 a 4 frases curtas, no máximo 90 palavras', ending });
+      // Guarda: eco da correção ou pedido da rolagem anulada = cena refeita
+      // pelo motor, sem loop.
+      if (narrationEchoesCorrection(redone, correction)
+          || (annuls && /(você rola o d20|rola o d20 agora|teste de [a-zà-ÿ]+:)/i.test(redone)))
+        redone = ending && !redone.endsWith(ending) ? `${fallback} ${ending}` : fallback;
       broadcastState(room);
       await narrate(room, redone, 'scene', ending);
       broadcastState(room);
@@ -4826,9 +5115,11 @@ function extractPdfText(buffer) {
     .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, 60000);
 }
 const IMPORT_SCHEMA = '{"name":"","species":"","cls":"","subclass":"","level":1,"maxHp":10,"hp":10,"ac":12,"init":0,"speed":9,"attrs":{"FOR":10,"DES":10,"CON":10,"INT":10,"SAB":10,"CAR":10},"skillsProficient":["Percepção"],"attack":{"name":"Espada longa","bonus":5,"dice":8,"dmgBonus":3},"spells":[],"equipment":[],"extraFeatures":[{"level":1,"name":"Habilidade","desc":"o que faz"}],"background":"","objective":""}';
-// Leitura completa pela IA do jogo. Imagem vai para o modelo de visão da Groq.
+// Leitura completa pela IA do jogo, na mesma cadeia: Gemini primeiro
+// (lê texto e imagem), Groq de reserva (visão em GROQ_VISION_MODEL).
 async function groqImportSheet({ text, imageDataUrl }) {
-  if (!GROQ_KEY) return { ok: false, reason: 'GROQ_API_KEY não configurada' };
+  const configured = aiProviders();
+  if (!configured.length) return { ok: false, reason: 'GEMINI_API_KEY/GROQ_API_KEY não configuradas' };
   const system = [
     'IMPORTAR_FICHA_JSON: você lê uma ficha de personagem de D&D 2024 (ex.: D&D Beyond) e extrai TODAS as informações presentes, sem inventar o que não estiver na ficha.',
     'Responda SOMENTE com JSON válido neste formato: ' + IMPORT_SCHEMA,
@@ -4839,32 +5130,46 @@ async function groqImportSheet({ text, imageDataUrl }) {
     ? [{ type: 'text', text: 'Leia esta imagem de ficha de personagem e extraia tudo no JSON pedido.' },
        { type: 'image_url', image_url: { url: imageDataUrl } }]
     : `Leia esta ficha de personagem e extraia tudo no JSON pedido:\n\n${String(text || '').slice(0, 30000)}`;
-  try {
-    let res;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      res = await fetch(`${GROQ_BASE}/chat/completions`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${GROQ_KEY}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: imageDataUrl ? GROQ_VISION_MODEL : GROQ_MODEL,
-          temperature: 0.2, max_tokens: 3000, reasoning_effort: 'low',
+  const failures = [];
+  for (const provider of configured) {
+    if (Date.now() < provider.cooldownUntil) { failures.push(`${provider.label} no limite (429)`); continue; }
+    try {
+      let res;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const body = { model: imageDataUrl && provider.id === 'groq' ? GROQ_VISION_MODEL : provider.model,
+          temperature: 0.2, max_tokens: 3000,
           response_format: { type: 'json_object' },
-          messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }] }),
-        signal: AbortSignal.timeout(Math.max(GROQ_TIMEOUT_MS, 25000)),
-      });
-      if (res.ok || res.status === 429) break;
-      await sleep(600);
+          messages: [{ role: 'system', content: system }, { role: 'user', content: userContent }] };
+        if (provider.reasoning) body.reasoning_effort = 'low';
+        res = await fetch(`${provider.base}/chat/completions`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${provider.key}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(Math.max(provider.timeoutMs, 25000)),
+        });
+        if (res.ok || res.status === 429) break;
+        await sleep(600);
+      }
+      if (!res.ok) {
+        if (res.status === 429) provider.cooldownUntil = Date.now() + 60000;
+        failures.push(`${provider.label} respondeu ${res.status}`);
+        continue;
+      }
+      const j = await res.json();
+      const rawContent = j.choices?.[0]?.message?.content;
+      const content = String(Array.isArray(rawContent)
+        ? rawContent.map((x) => x.text || '').join('') : rawContent || '');
+      const parsed = JSON.parse(content.slice(content.indexOf('{'), content.lastIndexOf('}') + 1));
+      const character = sanitizeCharacter({ ...parsed, id: 'c' + uid(4) });
+      if (!character) { failures.push(`${provider.label} não conseguiu montar a ficha`); continue; }
+      setAiStatus(provider.id, `${provider.label} leu e implementou uma ficha importada`);
+      return { ok: true, character, source: provider.id };
+    } catch (e) {
+      failures.push(e.name === 'TimeoutError' || e.name === 'AbortError'
+        ? `${provider.label} demorou demais para ler a ficha` : `falha ao ler a ficha com o ${provider.label}`);
     }
-    if (!res.ok) return { ok: false, reason: `Groq respondeu ${res.status}` };
-    const j = await res.json();
-    const content = String(j.choices?.[0]?.message?.content || '');
-    const parsed = JSON.parse(content.slice(content.indexOf('{'), content.lastIndexOf('}') + 1));
-    const character = sanitizeCharacter({ ...parsed, id: 'c' + uid(4) });
-    if (!character) return { ok: false, reason: 'a IA não conseguiu montar a ficha' };
-    setAiStatus('groq', 'IA leu e implementou uma ficha importada');
-    return { ok: true, character };
-  } catch (e) {
-    return { ok: false, reason: e.name === 'TimeoutError' || e.name === 'AbortError' ? 'a IA demorou demais para ler a ficha' : 'falha ao ler a ficha com a IA' };
   }
+  return { ok: false, reason: failures.join('; ') || 'IA indisponível' };
 }
 async function readJsonBody(req, limitBytes) {
   const chunks = []; let size = 0;
@@ -4912,10 +5217,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (!text.trim() && !imageDataUrl)
       return json(400, { ok: false, error: 'Envie o PDF/imagem da ficha ou cole o texto dela para a IA ler.' });
-    if (imageDataUrl && !GROQ_KEY)
-      return json(400, { ok: false, error: 'Leitura de imagem precisa da IA ligada (Groq). Cole o texto da ficha ou preencha manualmente na prévia.' });
+    if (imageDataUrl && !GEMINI_KEY && !GROQ_KEY)
+      return json(400, { ok: false, error: 'Leitura de imagem precisa da IA ligada (Gemini ou Groq). Cole o texto da ficha ou preencha manualmente na prévia.' });
     const ai = await groqImportSheet({ text, imageDataUrl });
-    if (ai.ok) return json(200, { ok: true, source: 'groq', character: ai.character,
+    if (ai.ok) return json(200, { ok: true, source: ai.source || 'groq', character: ai.character,
       note: 'A IA leu a ficha inteira. Confira a prévia, corrija o que quiser e crie sua conta com senha de 8 dígitos.' });
     if (imageDataUrl)
       return json(502, { ok: false, error: `Não consegui ler a imagem agora (${ai.reason}). Tente de novo, envie o PDF ou cole o texto da ficha.` });
@@ -4934,6 +5239,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
     characters: Object.keys(characterLibrary).length,
     azure: !!AZURE_KEY, azureVoice: AZURE_VOICE, azureRegion: AZURE_REGION,
+    gemini: !!GEMINI_KEY, geminiModel: GEMINI_MODEL,
     groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus() });
   // Teste da voz do servidor: só o anfitrião da sala (token), para ninguém gastar a cota de fora.
   if (url.pathname === '/api/voice/test' && req.method === 'POST') {
@@ -4997,4 +5303,4 @@ server.on('upgrade', (req, socket) => {
   socket.on('data', (chunk) => client.feed(chunk, (msg) => handle(client, msg).catch((e) => { console.error(e); client.sendObj({ type: 'error', text: 'Erro interno do servidor.' }); }), onClose));
   socket.on('error', onClose); socket.on('close', onClose);
 });
-server.listen(PORT, () => console.log(`Mesa de RPG multiplayer em http://localhost:${server.address().port} (Azure: ${AZURE_KEY ? `${AZURE_VOICE} em ${AZURE_REGION}` : 'desligado'}, Mestre IA: ${GROQ_KEY ? `Groq ${GROQ_MODEL}` : 'roteirizado (sem GROQ_API_KEY)'})`));
+server.listen(PORT, () => console.log(`Mesa de RPG multiplayer em http://localhost:${server.address().port} (Azure: ${AZURE_KEY ? `${AZURE_VOICE} em ${AZURE_REGION}` : 'desligado'}, Mestre IA: ${aiProviders().length ? aiProviders().map((p) => `${p.label} ${p.model}`).join(' → ') + ' → roteirizado' : 'roteirizado (sem GEMINI_API_KEY/GROQ_API_KEY)'})`));
