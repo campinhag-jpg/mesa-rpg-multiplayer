@@ -20,8 +20,8 @@
       return { enabled: raw.enabled !== false,
         narration: level(raw.narration ?? 1, 1),
         ambience: level(raw.ambience ?? 0.35, 0.35),
-        effects: level(raw.effects ?? 0.6, 0.6) };
-    } catch { return { enabled: true, narration: 1, ambience: 0.35, effects: 0.6 }; }
+        effects: level(raw.effects ?? 0.85, 0.85) };
+    } catch { return { enabled: true, narration: 1, ambience: 0.35, effects: 0.85 }; }
   })();
   let actx = null, ambGain = null, fxGain = null, noiseBuffer = null;
   let ambienceKind = 'taverna', ambienceTimer = null, ducked = false, soundStarted = false;
@@ -369,11 +369,11 @@
     // pets não gritam exatamente juntos (o segundo espera o próximo evento).
     if (!opts.force && (now - (petSoundLastAt.get(key) || 0) < 2600 || now - lastAnyPetSoundAt < 650)) return false;
     petSoundLastAt.set(key, now); lastAnyPetSoundAt = now;
-    const duckFactor = ducked ? 0.42 : 1; // abaixo da narração do Mestre
+    const duckFactor = ducked ? 0.8 : 1; // audível mesmo sob a narração (era 0.42: sumia)
     const eventVol = { enter: 0.9, attack: 1, special: 1.18, help: 0.68, hurt: 0.82, down: 0.72, wake: 0.62 }[event];
     const eventDur = { enter: 1, attack: 0.78, special: 1.22, help: 0.72, hurt: 0.8, down: 1.25, wake: 0.9 }[event];
     const pitch = event === 'hurt' ? 0.82 : event === 'down' ? 0.68 : event === 'wake' ? 1.12 : event === 'special' ? 1.06 : 1;
-    const vol = profile.vol * eventVol * duckFactor;
+    const vol = Math.min(0.55, profile.vol * 2.6 * eventVol * duckFactor); // volume de verdade no quadro
     const dur = profile.dur * eventDur;
     const pulses = event === 'help' || event === 'wake' ? Math.min(2, profile.pulses)
       : event === 'special' ? profile.pulses + 1 : profile.pulses;
@@ -431,8 +431,8 @@
         specialUsed: !!c.pet.specialUsed };
     }
     const test = state?.pendingTest;
-    const mentionedPets = (state?.scene?.portraits || [])
-      .filter((x) => x.pet && x.petMentioned && x.charId).map((x) => x.charId);
+    const mentionedPets = [...(state?.scene?.portraits || []), ...(state?.scene?.npcs || [])]
+      .filter((x) => (x.pet || x.kind === 'pet') && x.charId).map((x) => x.charId);
     return { pets, mentionedPets, clashAt: state?.combat?.lastClash?.at || 0,
       pendingKey: test?.petNote ? `${test.charId}|${test.skill}|${test.action || ''}|${test.petName || ''}` : '' };
   }
@@ -555,6 +555,15 @@
     if (av) av.oninput = () => { soundSettings.ambience = clamp(av.value / 100, 0, 1); saveSoundSettings(); };
     if (ev) ev.oninput = () => { soundSettings.effects = clamp(ev.value / 100, 0, 1); saveSoundSettings(); };
     const ta = $('#testAmbienceBtn'), te = $('#testEffectsBtn');
+    const petSel = $('#petSoundTestSelect'), petBtn = $('#testPetSoundBtn');
+    if (petSel && !petSel.options.length)
+      petSel.innerHTML = Object.entries(PET_SOUND_PROFILES)
+        .map(([id, pr]) => `<option value="${id}">${id} — ${pr.label}</option>`).join('');
+    if (petBtn) petBtn.onclick = () => {
+      startAmbience();
+      playPetSound(petSel?.value || 'urso', 'enter', { force: true });
+      setTimeout(() => playPetSound(petSel?.value || 'urso', 'attack', { force: true }), 900);
+    };
     if (ta) ta.onclick = () => { startAmbience(); ambienceStep(); };
     if (te) te.onclick = () => { playEffect('dice'); setTimeout(() => playPetSound('urso', 'enter', { force: true }), 650); setTimeout(() => playEffect('levelup'), 1450); };
     saveSoundSettings();
@@ -1511,15 +1520,16 @@
       if (!file) return;
       const img = new Image();
       img.onload = async () => {
-        const scale = Math.min(1, 512 / Math.max(img.width, img.height));
+        const scale = Math.min(1, 1280 / Math.max(img.width, img.height)); // qualidade boa para o quadro, sem pixelar
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(img.width * scale));
         canvas.height = Math.max(1, Math.round(img.height * scale));
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        creator.pet.photo = canvas.toDataURL('image/jpeg', 0.82);
+        const pctx = canvas.getContext('2d'); pctx.imageSmoothingEnabled = true; pctx.imageSmoothingQuality = 'high';
+        pctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        creator.pet.photo = canvas.toDataURL('image/jpeg', 0.9);
         // Enquadramento no rosto do animal, igual à foto do jogador:
         // FaceDetector no navegador quando houver; senão topo/centro.
-        creator.pet.photoFocus = { x: 50, y: 35 };
+        creator.pet.photoFocus = { x: 50, y: 50 }; // cabeça do animal centralizada
         try {
           if ('FaceDetector' in window) {
             const bitmap = await createImageBitmap(file);
@@ -1542,7 +1552,7 @@
       img.src = URL.createObjectURL(file);
     };
     const petPhotoRemove = $('#crPetPhotoRemove', root);
-    if (petPhotoRemove) petPhotoRemove.onclick = () => { creator.pet.photo = ''; creator.pet.photoFocus = { x: 50, y: 35 }; renderCreator(); };
+    if (petPhotoRemove) petPhotoRemove.onclick = () => { creator.pet.photo = ''; creator.pet.photoFocus = { x: 50, y: 50 }; renderCreator(); };
     Object.keys(APPEARANCE_LABELS).forEach((k) => {
       const el = document.getElementById('crApp-' + k);
       if (el) el.oninput = () => { creator.appearance[k] = el.value; };

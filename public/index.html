@@ -31,8 +31,8 @@
     </svg>
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
-      <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 ao 10.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.1</span></p>
+      <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.2</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -114,7 +114,7 @@
           <textarea id="ncEquipment" rows="2" placeholder="Armas, armadura, itens..."></textarea></label>
         <label>Background
           <textarea id="ncBackground" rows="3" placeholder="História e personalidade do personagem"></textarea></label>
-        <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar até o nível 10?"></label>
+        <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar na saga infinita?"></label>
         <h3>📋 Detalhes completos da ficha <span class="muted small">(como na ficha do D&amp;D Beyond — confira e complete)</span></h3>
         <div class="grid2">
           <label>Antecedente <input id="ncBackgroundName" placeholder="Acólito, Soldado, Sábio..."></label>
@@ -203,7 +203,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.1</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.2</span></p>
     </footer>
   </div>
 </section>
@@ -243,6 +243,7 @@
         <button id="readyBtn" class="btn gold">✅ Estou pronto</button>
         <button id="startBtn" class="btn gold" hidden>▶ Começar narração para todos</button>
       </div>
+      <div id="missionBox" class="mission-box" hidden></div>
     </header>
 
     <div class="game-layout">
@@ -314,14 +315,16 @@
       <h3>🗺️ Mundo de Verkalis</h3>
       <p class="muted" id="mapIntro">A aventura começa em <strong>Pedra Alta</strong>, nas colinas verdes do sul de <strong>Mirendel</strong>. Toque no mapa para ampliar.</p>
       <figure class="world-map-figure" id="worldMapFigure">
-        <img id="worldMap" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
+        <img id="worldMapGray" class="world-map-gray" src="/mapa-verkalis.jpg" alt="" aria-hidden="true">
+        <img id="worldMap" class="world-map-color" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
+        <span id="worldPins" class="world-pins"></span>
         <span id="worldMarker" class="world-marker" title="Vocês estão aqui">📍<em>Vocês estão aqui</em></span>
         <figcaption id="worldMapCaption">Pedra Alta · reino de Mirendel · mundo de Verkalis</figcaption>
       </figure>
       <div id="worldRegions" class="world-regions"></div>
       <h4>📍 Locais da aventura</h4>
       <div id="sceneMap" class="scene-map"></div>
-      <div id="tavernMapBox"></div>
+      <div id="dungeonMapBox" hidden></div>
     </div>
   </section>
 
@@ -338,6 +341,7 @@
       <h3>✍️ Sua ação no combate <span class="muted small">(sem trocar de aba — escreva ou fale aqui)</span></h3>
       <p id="combatNarrationText" class="narration"></p>
       <div id="combatPendingTestBox"></div>
+      <div id="combatActorTabs" class="combat-actor-tabs" hidden></div>
       <textarea id="combatActionText" rows="3" placeholder="Ex.: golpe duplo no Goblin 1 / uso Curar Ferimentos no aliado / tento intimidar o chefe / bebo uma poção..."></textarea>
       <div class="row wrap">
         <button id="micCombatBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
@@ -365,7 +369,7 @@
     <button id="copyInvite" class="btn dark small">Copiar convite</button>
     <button class="btn dark small danger leave-room-btn" type="button">🚪 Sair da sala</button></p>
     <header class="hero" id="heroBox">
-      <p class="seal">CAMPANHA DE D&amp;D · DO NÍVEL 1 AO 10</p>
+      <p class="seal">SAGA CONTÍNUA E INFINITA · SEM TETO DE NÍVEL</p>
       <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
       <p id="sceneIntro">Aventura clássica de D&D no mundo de Verkalis: começa na Taverna do Javali Dourado, em Pedra Alta, reino de Mirendel, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
       <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
@@ -373,6 +377,16 @@
         <button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button>
       </div>
     </header>
+    <div class="card ai-team-card">
+      <h3>🤖 A equipe por trás da mesa</h3>
+      <div class="ai-team">
+        <div><strong>🎙️ Gemini — o Mestre que narra</strong><p>Interpreta as falas e narra em tempo real, com autonomia e memória da saga.</p></div>
+        <div><strong>🧩 Groq — gera as missões</strong><p>Em segundo plano, tempera a próxima missão (validada pelo motor) e é reserva da narração. É Groq, não Grok/xAI.</p></div>
+        <div><strong>🖼️ Cloudflare — imagens</strong><p>Gera retratos e cenários no estilo da mesa e apoia o texto das missões com a mesma chave.</p></div>
+        <div><strong>🔊 Azure — as vozes</strong><p>Júlio narra, Francisca e Antônio fazem os NPCs, monstros ganham tom por criatura.</p></div>
+        <div><strong>🎲 Motor de regras — quem decide</strong><p>Dados, PV, CA, XP, dano, moedas e dificuldade são do motor: nenhuma IA inventa número.</p></div>
+      </div>
+    </div>
     <div id="configCampaignSlot"></div>
     <div id="libraryBox" class="card"></div>
     <div id="lobbyBox" class="card"></div>
@@ -399,6 +413,10 @@
       <div class="row wrap">
         <button id="testAmbienceBtn" class="btn dark" type="button">▶ Ouvir ambiente da cena</button>
         <button id="testEffectsBtn" class="btn dark" type="button">💥 Testar efeitos</button>
+          <label class="muted small">🐾 Ouvir som do pet:
+            <select id="petSoundTestSelect"></select>
+            <button class="btn dark small" id="testPetSoundBtn" type="button">▶️ Tocar som do animal</button>
+          </label>
       </div>
       <p class="muted small" id="soundStatus">Ambiente atual: taverna.</p>
     </div>
@@ -420,5 +438,11 @@
 <div id="toast" hidden></div>
 <script src="/creator-sound.js?v=5"></script>
 <script src="/app.js?v=7"></script>
+  <footer class="creators-strip" aria-label="Criadores">
+    <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
+    <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
+    <span>💻 <strong>Slash</strong> · programador</span>
+    <span class="game-version" data-game-version>Beta 1.2</span>
+  </footer>
 </body>
 </html>

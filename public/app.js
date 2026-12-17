@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
-// Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.2).
-const GAME_VERSION = 'Beta 1.1';
+// Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
+const GAME_VERSION = 'Beta 1.2';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -29,7 +29,39 @@ const FALLBACK_ART = {
   destruidor: '/destruidor.svg',
   vayl: '/vayl.svg',
 };
-const GENERIC_ART = '/aventureiro.svg';
+const GENERIC_ART = '/cena-vila.jpg'; // nunca bonequinho placeholder no quadro/seletor
+// Foto manual de NPC: anfitrião clica no NPC do quadro (ou no painel),
+// escolhe a imagem e o sistema enquadra sozinho no rosto (quadrado,
+// 900px, qualidade alta) antes de enviar — vira oficial, nunca regenerada.
+function pickNpcPhoto(npcId, npcName) {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = 'image/*';
+  input.onchange = async () => {
+    const file = input.files?.[0]; if (!file) return;
+    try {
+      const bmp = await createImageBitmap(file);
+      let cx = bmp.width / 2, cy = bmp.height * 0.36;
+      try {
+        if (window.FaceDetector) {
+          const faces = await new FaceDetector({ fastMode: true }).detect(bmp);
+          if (faces?.[0]) { const b = faces[0].boundingBox;
+            cx = b.x + b.width / 2; cy = b.y + b.height / 2; }
+        }
+      } catch {}
+      const side = Math.min(bmp.width, bmp.height);
+      const sx = Math.max(0, Math.min(bmp.width - side, cx - side / 2));
+      const sy = Math.max(0, Math.min(bmp.height - side, cy - side * 0.38));
+      const canvas = document.createElement('canvas');
+      canvas.width = 900; canvas.height = 900;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, sx, sy, side, side, 0, 0, 900, 900);
+      send({ type: 'set_npc_photo', npcId, photo: canvas.toDataURL('image/jpeg', 0.88) });
+      toast(`📷 Foto de ${npcName} enviada e enquadrada — agora é a oficial.`);
+    } catch { toast('⚠️ Não consegui ler essa imagem. Tente outra foto.'); }
+  };
+  input.click();
+}
 const MONSTER_ART = '/lobo-sombrio.svg';
 // Tela inicial aberta: nenhuma ficha é listada publicamente. Quem já tem
 // conta entra com nome de jogador + senha e o servidor devolve só a ficha
@@ -477,11 +509,17 @@ function onMessage(m) {
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('💾 Save da campanha baixado! Guarde esse arquivo para continuar depois.');
   }
+  if (m.type === 'image_regenerating') toast('🔄 Gerando outra imagem… aguarde, a atual continua no quadro.');
+  if (m.type === 'image_regenerated') {
+    [...generatedImageCache.keys()].filter((u) => u.includes(m.imageKey)).forEach((u) => generatedImageCache.delete(u));
+    toast(m.ok ? '✅ Nova imagem gerada e guardada no quadro!' : `⚠️ ${m.error}`);
+    if (state) render();
+  }
   if (m.type === 'host_saves') { hostSaves = m; if (state) render(); }
   if (m.type === 'host_password_reset')
     alert(`🔐 Senha temporária da ficha de ${m.name}:\n\n${m.tempPassword}\n\nPasse para o dono da ficha. Ela aparece só agora, uma única vez.`);
-  if (m.type === 'narration') playNarration(m.narration);
-  if (m.type === 'dice') animateDice(m.dice);
+  if (m.type === 'narration') { const wait = Math.max(0, 1150 - (Date.now() - (window.__lastDiceAt || 0))); setTimeout(() => playNarration(m.narration), wait); }
+  if (m.type === 'dice') { if (narrationPlaying) window.__heldDice = m.dice; else animateDice(m.dice); }
   if (m.type === 'control') applyControl(m);
 }
 
@@ -611,6 +649,8 @@ function playNarration(n, force = false) {
 function finishNarration() {
   clearTimeout(narrationTimer); narrationTimer = null;
   narrationPlaying = false;
+  if (window.__heldDice) { const d = window.__heldDice; window.__heldDice = null; animateDice(d); }
+  if (state) render(); // dado habilita só depois que o Mestre termina de falar
   window.MesaSound?.duck(false); // ambiente volta ao volume normal
   playNextNarration();
 }
@@ -861,7 +901,13 @@ const voiceCombat = setupVoiceInput('micCombatBtn', 'combatActionText', 'micComb
 $('#askBtn').onclick = () => { voiceAsk?.stop(); const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
 $('#sendActionBtn').onclick = () => { voiceAction?.stop(); const t = $('#actionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação primeiro.'); return; } send({ type:'action', text: t }); $('#actionText').value = ''; };
 const sendCombatBtn = document.getElementById('sendCombatActionBtn');
-if (sendCombatBtn) sendCombatBtn.onclick = () => { voiceCombat?.stop(); const t = $('#combatActionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação de combate primeiro.'); return; } send({ type:'action', text: t }); $('#combatActionText').value = ''; };
+let combatActorTab = 'personagem', combatActorTurnKey = '';
+if (sendCombatBtn) sendCombatBtn.onclick = () => { voiceCombat?.stop(); let t = $('#combatActionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação de combate primeiro.'); return; }
+  const entry = state?.combat?.order[state.combat.idx];
+  const myPet = state?.characters[me?.charId]?.pet;
+  if (combatActorTab === 'pet' && myPet && entry?.kind !== 'pet' && !t.toLowerCase().includes(myPet.name.toLowerCase()))
+    t = `${myPet.name}, ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
+  send({ type:'action', text: t }); $('#combatActionText').value = ''; };
 $('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? Vocês também podem tentar conversar, intimidar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
 $('#copyInvite').onclick = async () => {
   const link = `${location.origin}${location.pathname}?sala=${me.code}`;
@@ -936,7 +982,7 @@ function hideDice() {
 }
 hideDice();
 
-function animateDice(dice) {
+function animateDice(dice) { window.__lastDiceAt = Date.now();
   const ov = $('#diceOverlay'), shape = $('#diceShape');
   if (!ov || !shape || !dice) return;
   hideDice();
@@ -1090,11 +1136,14 @@ function render() {
     sceneImg.hidden = showingPortraits;
     $('#sceneFigure')?.classList.toggle('has-npc-portrait', showingPortraits);
     portraitBox.innerHTML = showingPortraits ? scenePortraits.map((p) => `
-      <figure class="scene-portrait">
-        <img ${artImgAttrs(p.art, p.artFallback || '/aventureiro.svg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
+      <figure class="scene-portrait kind-${esc(p.kind || 'npc')}">
+        <img ${artImgAttrs(p.art, p.artFallback || '/cena-vila.jpg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
           style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
-          onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
-        <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}</figcaption>
+          onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}'">
+        <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}
+        ${isHost() && (p.kind === 'npc' || p.kind === 'creature') && p.id && !String(p.id).startsWith('player-')
+          ? `<button class="btn dark small" type="button" data-npc-photo="${esc(p.id)}" data-npc-name="${esc(p.name)}" title="Enviar foto manual deste NPC (enquadrada automaticamente)">📷 Foto manual</button>` : ''}
+        </figcaption>
       </figure>`).join('') : '';
   }
   const imgActions = $('#sceneImageActions');
@@ -1102,21 +1151,23 @@ function render() {
     const generated = isHost() ? [
       ...(scenePortraits.filter((x) => x.generated && x.imageKey)
         .map((x) => ({ key: x.imageKey, name: x.name }))),
-      ...(!scenePortraits.length && state.scene?.imageGeneratedKey
-        ? [{ key: state.scene.imageGeneratedKey, name: state.scene.title || 'cenário' }] : []),
+      ...(state.scene?.imageGeneratedKey
+        ? [{ key: state.scene.imageGeneratedKey, name: `cenário (${state.scene.title || 'cena'})` }] : []),
     ] : [];
     imgActions.hidden = !generated.length;
     imgActions.innerHTML = generated.map((x) => `
       <span class="muted small">🖼️ ${esc(x.name)}:</span>
       <button class="btn dark small" type="button" data-approve-image="${x.key}">✅ Imagem boa (guardar)</button>
       <button class="btn dark small" type="button" data-regenerate-image="${x.key}">🔄 Gerar outra</button>`).join('');
+    portraitBox.querySelectorAll('[data-npc-photo]').forEach((b) => b.onclick = () =>
+      pickNpcPhoto(b.dataset.npcPhoto, b.dataset.npcName));
     imgActions.querySelectorAll('[data-approve-image]').forEach((b) => b.onclick = () => {
       send({ type: 'approve_image', imageKey: b.dataset.approveImage });
       toast('✅ Imagem guardada: será reaproveitada sem gastar cota.');
     });
     imgActions.querySelectorAll('[data-regenerate-image]').forEach((b) => b.onclick = () => {
-      if (!confirm('Gerar outra imagem no lugar desta? Isso usa a cota de imagens de novo.')) return;
-      generatedImageCache.clear();
+      if (!confirm('Gerar outra imagem no lugar desta? Isso usa a cota de imagens de novo. Se falhar, a atual continua guardada.')) return;
+      b.disabled = true; b.textContent = '⏳ Gerando…';
       send({ type: 'regenerate_image', imageKey: b.dataset.regenerateImage });
       toast('🔄 Gerando outra imagem…');
     });
@@ -1128,9 +1179,9 @@ function render() {
     sceneNpcBox.innerHTML = sceneNpcs.length
       ? `<span class="scene-npcs-label">Na cena:</span>` + sceneNpcs.map((p) => `
         <span class="scene-npc-chip" title="${esc(p.name)}${p.role ? ` — ${esc(p.role)}` : ''}">
-          <img ${artImgAttrs(p.art, p.artFallback || '/aventureiro.svg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
+          <img ${artImgAttrs(p.art, p.artFallback || '/cena-vila.jpg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
             style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
-            onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
+            onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}'">
           <strong>${esc(p.short || p.name)}</strong>
         </span>`).join('')
       : '';
@@ -1158,6 +1209,18 @@ function render() {
     const map = state.scene.map, locs = map.locations || [];
     const worldImg = $('#worldMap');
     if (worldImg && map.image && !worldImg.src.endsWith(map.image)) worldImg.src = map.image;
+    // Névoa de guerra: camada colorida só nas regiões descobertas
+    const discovered = (map.regions || []).filter((r) => r.discovered);
+    if (worldImg) {
+      const mask = discovered.length
+        ? discovered.map((r) => `radial-gradient(circle at ${r.x}% ${r.y}%, black 0 13%, transparent 21%)`).join(',')
+        : 'radial-gradient(circle at 47% 73%, black 0 13%, transparent 21%)';
+      worldImg.style.webkitMaskImage = mask; worldImg.style.maskImage = mask;
+      worldImg.style.webkitMaskComposite = 'source-over'; worldImg.style.maskComposite = 'add';
+    }
+    if ($('#worldPins')) $('#worldPins').innerHTML = (map.regions || []).map((r) =>
+      `<span class="world-pin ${r.discovered ? '' : 'undiscovered'}" style="left:${r.x}%;top:${r.y}%">${r.current ? '📍' : r.discovered ? '⭐' : '?'} ${esc(r.discovered ? r.name : '???')}</span>`).join('')
+      + (map.missionMarker ? `<span class="world-pin" style="left:${map.missionMarker.x}%;top:${Math.max(4, map.missionMarker.y - 6)}%" title="${esc(map.missionMarker.label)}">🎯 missão</span>` : '');
     const marker = $('#worldMarker');
     if (marker && map.marker) {
       marker.style.left = map.marker.x + '%'; marker.style.top = map.marker.y + '%';
@@ -1166,17 +1229,27 @@ function render() {
     if ($('#worldMapCaption')) $('#worldMapCaption').textContent =
       `${map.marker?.label || 'Pedra Alta'} · mundo de ${map.world || 'Verkalis'}`;
     if ($('#worldRegions')) $('#worldRegions').innerHTML = (map.regions || []).map((r) =>
-      `<details class="region-card ${r.current ? 'current' : ''}" ${r.current ? 'open' : ''}>
-        <summary>${r.current ? '📍' : '🗺️'} <strong>${esc(r.name)}</strong>${r.current ? ' — vocês estão aqui' : ''}</summary>
+      `<details class="region-card ${r.current ? 'current' : ''} ${r.discovered ? '' : 'undiscovered'}" ${r.current ? 'open' : ''}>
+        <summary>${r.current ? '📍' : r.discovered ? '⭐' : '🌫️'} <strong>${esc(r.discovered ? r.name : 'Região não descoberta')}</strong>${r.current ? ' — vocês estão aqui' : r.discovered ? ' — descoberta' : ' — cinza no mapa'}</summary>
         <p>${esc(r.desc)}</p></details>`).join('');
     if ($('#sceneMap')) $('#sceneMap').innerHTML =
       `<div class="map-legend">${locs.map((l) => `<span class="map-pin ${l.current ? 'current' : ''} ${l.discovered ? '' : 'undiscovered'}">${l.current ? '📍' : l.discovered ? '✓' : '?'} ${esc(l.discovered || l.current ? l.name : 'Local não descoberto')}</span>`).join('')}</div>`;
-    const localHtml = map.localMap
-      ? `<h4>🍺 ${esc(map.localMap.title)}</h4>
-         <figure class="local-map-figure"><img src="${esc(map.localMap.image)}" alt="${esc(map.localMap.title)}: vista de cima com grade" class="local-map-img">
-         <figcaption>${esc(map.localMap.caption)}</figcaption></figure>`
-      : '';
-    if ($('#tavernMapBox')) $('#tavernMapBox').innerHTML = localHtml;
+    // Mapa interno da dungeon: descoberto colorido, resto escuro (???).
+    const dg = map.dungeon;
+    if ($('#dungeonMapBox')) {
+      $('#dungeonMapBox').hidden = !dg;
+      if (dg) {
+        const icons = { entrada: '🚪', corredor: '🕯️', armadilha: '⚠️', tesouro: '💰', puzzle: '🧩', monstros: '👹', chefe: '👑', desconhecido: '🌑' };
+        $('#dungeonMapBox').innerHTML = `<h4>🗺️ Mapa da dungeon — cômodos escuros ainda não foram descobertos</h4>
+          <div class="dungeon-map">${dg.rooms.map((r) => `
+            <button type="button" class="dungeon-room ${r.discovered ? 'known' : 'dark'} ${r.current ? 'current' : ''}"
+              style="left:${r.x}%;top:${r.y}%" ${r.reachable && !r.current ? `data-dungeon-move="${r.id}"` : 'disabled'}
+              title="${esc(r.desc)}">${icons[r.kind] || '🌑'}<span>${esc(r.name)}${r.current ? ' 📍' : ''}</span></button>`).join('')}</div>
+          <p class="muted small">${esc(dg.rooms.find((r) => r.current)?.desc || '')} Clique numa porta/corredor ligado ao cômodo atual para avançar — ou descreva a ação livremente na caixa de ação.</p>`;
+        document.querySelectorAll('[data-dungeon-move]').forEach((b) => b.onclick = () =>
+          send({ type: 'dungeon_move', roomId: b.dataset.dungeonMove }));
+      }
+    }
   }
   const camp = state.scene?.campaign;
   $('#sceneTitle').textContent = camp?.title || state.scene?.title || 'Mesa de RPG';
@@ -1291,12 +1364,12 @@ function render() {
   $('#pendingTestBox').innerHTML = state.pendingTest ? `
     <p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (${state.pendingTest.advantage ? 'VANTAGEM 2d20, fica o maior · ' : ''}d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc}${state.pendingTest.petNote ? ` · ${esc(state.pendingTest.petNote)}` : ''})</p>
     ${state.pendingTest.charId === myPlayer.charId
-      ? '<button class="btn gold" id="rollTestBtn">🎲 Rolar d20</button>'
+      ? `<button class="btn gold" id="rollTestBtn" ${narrationPlaying ? 'disabled' : ''}>${narrationPlaying ? '🎙️ Aguarde o Mestre terminar…' : '🎲 Rolar d20'}</button>`
       : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar o dado…</p>`}` : '';
   const rb = $('#rollTestBtn'); if (rb) rb.onclick = () => send({ type:'roll_test' });
   const cpt = document.getElementById('combatPendingTestBox');
   if (cpt) {
-    cpt.innerHTML = state.pendingTest ? `<p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (${state.pendingTest.advantage ? 'VANTAGEM 2d20, fica o maior · ' : ''}d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc}${state.pendingTest.petNote ? ` · ${esc(state.pendingTest.petNote)}` : ''})</p>${state.pendingTest.charId === myPlayer.charId ? '<button class="btn gold" id="rollTestBtnCombat" type="button">🎲 Rolar d20</button>' : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar…</p>`}` : '';
+    cpt.innerHTML = state.pendingTest ? `<p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (${state.pendingTest.advantage ? 'VANTAGEM 2d20, fica o maior · ' : ''}d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc}${state.pendingTest.petNote ? ` · ${esc(state.pendingTest.petNote)}` : ''})</p>${state.pendingTest.charId === myPlayer.charId ? `<button class="btn gold" id="rollTestBtnCombat" type="button" ${narrationPlaying ? 'disabled' : ''}>${narrationPlaying ? '🎙️ Aguarde o Mestre…' : '🎲 Rolar d20'}</button>` : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar…</p>`}` : '';
     const rbc = document.getElementById('rollTestBtnCombat'); if (rbc) rbc.onclick = () => send({ type:'roll_test' });
   }
 
@@ -1307,6 +1380,7 @@ function render() {
   $('#log').innerHTML = logHtml; $('#combatLog').innerHTML = logHtml;
   $('#log').scrollTop = 1e9; const clog = $('#combatLog'); if (clog) clog.scrollTop = 1e9;
 
+  renderMissionBox();
   renderLibraryBox();
   // Personagens: anfitrião vê a lista compacta de todas as fichas (setinha ▼
   // expande); jogador comum vê APENAS a própria ficha, completa e editável.
@@ -1317,6 +1391,80 @@ function render() {
   renderLevelCards(myPlayer);
   hydrateGeneratedImages(); // gerada só entra validada; placeholder fica na reserva
 }
+// ---------- Finalizar missão / próxima campanha ----------
+function renderMissionBox() {
+  const box = $('#missionBox'); if (!box || !state) return;
+  const mission = state.mission || {};
+  const host = isHost();
+  const completed = mission.completedMissions || [];
+  const seals = completed.length
+    ? `<p class="muted small">🏆 Histórico da saga: ${completed.map((x) => `✅ ${esc(x.title)} — finalizada`).join(' · ')}</p>` : '';
+  const social = mission.reputation
+    ? `<p class="muted small">🏙️ Reputação em Pedra Alta: <strong>${esc(mission.reputation.label)}</strong> (placar ${mission.reputation.score})${(mission.relationships || []).length ? ` · 💞 ${mission.relationships.map((r) => `${esc(r.npcName)}: ${esc(r.stage)}`).join(' · ')}` : ''}</p>` : '';
+  const sideHtml = (mission.activeSideMission
+    ? `<p><strong>📌 Missão paralela ativa:</strong> ${esc(mission.activeSideMission.title)} — ${esc(mission.activeSideMission.objective)}</p>
+       ${host ? '<div class="row wrap"><button class="btn gold" id="finishSideBtn" type="button">📌 Concluir missão paralela</button></div>' : ''}`
+    : (mission.sideMissions || []).length
+      ? `<p class="muted small">📌 Missões paralelas dos conhecidos de Pedra Alta:</p><div class="row wrap">${mission.sideMissions.map((m) =>
+          `<button class="btn dark small" type="button" data-side-mission="${esc(m.id)}" title="${esc(m.objective)}">📌 ${esc(m.title)} (${esc(m.npc)})</button>`).join('')}</div>` : '');
+  const genHtml = mission.generatedMission ? `<p class="muted small">🎯 <strong>${esc(mission.generatedMission.title)}</strong> em ${esc(mission.generatedMission.place)} (${esc(mission.generatedMission.region)}): ${esc(mission.generatedMission.objective)}<br>
+    👃 ${esc(mission.generatedMission.senses?.smell || '')} · 🔊 ${esc(mission.generatedMission.senses?.sound || '')} · 🌦️ ${esc(mission.generatedMission.senses?.weather || '')}<br>
+    🧩 Puzzle: ${esc(mission.generatedMission.puzzle?.name || '')} (${esc(mission.generatedMission.puzzle?.skill || '')} CD ${mission.generatedMission.puzzle?.dc || ''}) · 🏆 ${esc(mission.generatedMission.reward?.item || '')}</p>` : '';
+  const npcHtml = (mission.discoveredNpcs || []).length ? `<p class="muted small">🧑 Personagens descobertos na saga (imagem ajustável pelo anfitrião):</p>
+    <div class="discovered-npcs">${mission.discoveredNpcs.map((n) => `<div class="discovered-npc">
+      <img src="${esc(n.portrait?.artFallback || '/cena-vila.jpg')}" data-generated-src="${esc(n.portrait?.generated ? n.portrait.art : '')}" alt="Retrato de ${esc(n.name)}" onerror="this.onerror=null;this.src='${esc(n.portrait?.artFallback || '/cena-vila.jpg')}'">
+      <div class="small"><strong>${esc(n.name)}</strong></div>
+      ${host && n.portrait?.generated && n.portrait?.imageKey ? `<button class="btn dark small" type="button" data-regen-npc="${esc(n.portrait.imageKey)}">🔄 Gerar outra</button>` : ''}
+    </div>`).join('')}</div>` : '';
+  const wireSide = () => {
+    box.querySelectorAll('[data-regen-npc]').forEach((b) => b.onclick = () => {
+      if (confirm('Gerar outra imagem deste personagem? A atual só troca se a nova gerar de verdade; a boa guardada não se perde.'))
+        send({ type: 'regenerate_image', imageKey: b.dataset.regenNpc });
+    });
+    box.querySelectorAll('img[data-generated-src]').forEach((img) => {
+      const src = img.dataset.generatedSrc; if (!src) return;
+      const pre = new Image();
+      pre.onload = () => { if (pre.naturalWidth >= 500) img.src = src; };
+      pre.src = src;
+    });
+    box.querySelectorAll('[data-side-mission]').forEach((b) => b.onclick = () => send({ type: 'accept_side_mission', sideMissionId: b.dataset.sideMission }));
+    const finSide = $('#finishSideBtn');
+    if (finSide) finSide.onclick = () => { if (confirm('Concluir a missão paralela? Recompensa, XP e reputação entram de verdade.')) send({ type: 'finish_side_mission' }); };
+  };
+  if (mission.finished) {
+    box.hidden = false;
+    box.innerHTML = `<p><strong>✅ ${esc(mission.campaignTitle || state.scene.campaign.title)} — finalizada!</strong></p>
+      <p class="muted small">A saga de Pedra Alta é contínua e infinita, sem teto de nível: a próxima missão nasce das consequências desta, com os mesmos personagens, pets, reputação, relacionamentos e memória.</p>
+      ${social}${seals}${genHtml}${npcHtml}${sideHtml}
+      ${host ? `<div class="row wrap">
+        <button class="btn gold" id="nextMissionBtn" type="button">➡️ Próxima missão${mission.nextMission ? `: ${esc(mission.nextMission.title)}` : ''}</button>
+        <button class="btn dark" id="replayCampaignBtn" type="button">🔁 Jogar novamente este capítulo</button>
+        <button class="btn dark" id="finishSaveBtn" type="button">💾 Encerrar e salvar</button>
+      </div>` : '<p class="muted small">O anfitrião clica em ➡️ Próxima missão quando o grupo decidir.</p>'}`;
+    wireSide();
+    const next = $('#nextMissionBtn');
+    if (next) next.onclick = () => { if (confirm('Ir para a próxima missão da saga? Personagens, pets, reputação e memória continuam.')) { lastCampaignSig = ''; send({ type: 'next_mission' }); } };
+    const replay = $('#replayCampaignBtn');
+    if (replay) replay.onclick = () => { if (confirm('Jogar este capítulo de novo com os mesmos personagens? A história reinicia; fichas, nível, XP, pets e moedas ficam.')) { lastCampaignSig=''; send({ type:'choose_campaign', campaignId: mission.campaignId || state.scene.campaign.id, confirm:true }); } };
+    const save = $('#finishSaveBtn');
+    if (save) save.onclick = () => { hostSave('snapshot_create', { name: `Finalizada: ${mission.campaignTitle || ''}` }); toast('💾 Salvando o encerramento…'); };
+    return;
+  }
+  if (mission.objectiveDone) {
+    box.hidden = false;
+    box.innerHTML = `<p><strong>🎯 Objetivo principal cumprido!</strong> <span class="muted small">Nada avança sozinho — quando o grupo decidir, finalize a missão para narrar o encerramento e creditar XP/recompensa.</span></p>
+      ${social}${seals}${genHtml}${npcHtml}${sideHtml}
+      ${host ? '<div class="row wrap"><button class="btn gold" id="finishMissionBtn" type="button">🏁 Finalizar missão</button></div>'
+             : '<p class="muted small">O anfitrião pode clicar em “🏁 Finalizar missão”.</p>'}`;
+    wireSide();
+    const fin = $('#finishMissionBtn');
+    if (fin) fin.onclick = () => { if (confirm('Finalizar a missão agora? O Mestre narra o encerramento e XP/recompensa entram nas fichas.')) send({ type:'finish_mission' }); };
+    return;
+  }
+  box.hidden = !(seals || social || sideHtml);
+  box.innerHTML = `${social}${seals}${genHtml}${npcHtml}${sideHtml}`;
+  wireSide();
+}
 // ---------- Escolher campanha + salvar/continuar ----------
 // Depois do login/personagem: catálogo de histórias. O anfitrião escolhe,
 // salva e continua; os jogadores veem a campanha escolhida e as salvas.
@@ -1325,14 +1473,15 @@ function renderCampaignBox() {
   const box = $('#campaignBox'); if (!box || !state?.scene?.campaigns) return;
   const selected = state.scene.campaign, host = isHost(), started = state.phase !== 'lobby';
   const snaps = host ? (hostSaves?.snapshots || []) : [];
-  const sig = [selected.id, state.phase, host, enteredTable, snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
+  const completedIds = (state.mission?.completedCampaigns || state.story?.completedCampaigns || []).map((x) => x.id).join(',');
+  const sig = [selected.id, state.phase, host, enteredTable, completedIds, state.mission?.finished, snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
   if (sig === lastCampaignSig) return; // não apaga o que o anfitrião está digitando
   lastCampaignSig = sig;
-  const cards = state.scene.campaigns.map((c) => `
+  const cards = state.scene.campaigns.map((c, chapterIdx) => `
     <article class="campaign-card ${c.id === selected.id ? 'selected' : ''}">
       <img src="${esc(c.cover)}" alt="Capa da campanha ${esc(c.title)}" loading="lazy">
       <div class="campaign-card-body">
-        <h4>${esc(c.title)} ${c.id === selected.id ? '<span class="badge-up">📖 campanha da mesa</span>' : ''}</h4>
+        <h4>Capítulo ${chapterIdx + 1}: ${esc(c.title)} ${c.id === selected.id ? '<span class="badge-up">📖 capítulo atual da saga</span>' : ''} ${(state.mission?.completedCampaigns || []).some((x) => x.id === c.id) ? '<span class="badge-up">✅ finalizada</span>' : ''}</h4>
         <p>${esc(c.description)}</p>
         <p class="campaign-meta">🎭 ${esc(c.tone.join(' · '))}<br>📈 ${esc(c.levels)} · ⏳ ${esc(c.duration)}<br>
         🗺️ ${esc(c.place)}, ${esc(c.region)}<br>🎯 <strong>Objetivo:</strong> ${esc(c.objective)}<br>🏆 ${esc(c.reward)}</p>
@@ -1370,17 +1519,17 @@ function renderCampaignBox() {
         </div></div>`).join('')
       : '<p class="muted small">Nenhuma campanha salva ainda. Use “Salvar campanha” antes de sair.</p>'}`
     : `<p class="muted small">💾 O anfitrião pode salvar a campanha e continuar depois de onde parou, mesmo em sala nova.</p>`;
-  box.innerHTML = `<h3>📚 Escolher a campanha</h3>
+  box.innerHTML = `<h3>📚 Saga contínua de Pedra Alta — capítulos</h3>
     <p class="muted">${host
       ? (started ? 'A campanha já começou: trocar reinicia a história, mas mantém fichas e XP (pede confirmação).'
-                 : 'Escolha a história da mesa antes de começar. Novas campanhas entram neste catálogo.')
+                 : 'Uma saga só, contínua e infinita, sem teto de nível: cada capítulo nasce das consequências do anterior. O fluxo normal é 🏁 Finalizar missão → ➡️ Próxima missão; aqui o anfitrião só revisita capítulos.')
       : `Campanha da mesa: <strong>${esc(selected.title)}</strong> (${esc(selected.region)}). O anfitrião escolhe e salva.`}</p>
     <div class="campaign-grid">${cards}</div>${savedHtml}`;
   box.querySelectorAll('[data-choose-campaign]').forEach((b) => b.onclick = () => {
     if (started && !confirm(`Trocar para "${b.dataset.title}"? A história atual reinicia, mas fichas e XP são mantidos.`)) return;
     lastCampaignSig = '';
     send({ type: 'choose_campaign', campaignId: b.dataset.chooseCampaign, confirm: started });
-    toast(`📖 Campanha "${b.dataset.title}" escolhida!`);
+    toast(`📖 Capítulo "${b.dataset.title}" escolhido!`);
   });
   const saveBtn = $('#saveCampaignBtn');
   if (saveBtn) saveBtn.onclick = () => {
@@ -1470,6 +1619,7 @@ function renderLibraryBox() {
         <button class="btn gold" id="hostNextTurnBtn" type="button">⏭️ Avançar turno</button>
         <button class="btn dark" id="hostClearTestBtn" type="button">🧹 Cancelar teste pendente</button>
         <button class="btn dark danger" id="hostEndCombatBtn" type="button">🏳️ Encerrar combate</button>
+        <button class="btn gold" id="hostFinishMissionBtn" type="button">🏁 Finalizar missão</button>
       </div>
       <p class="muted small">👇 Em cada ficha abaixo: <strong>✨ Reviver</strong> (1 PV ou PV cheio), estabilizar, curar, ajustar PV, limpar condições e passar a vez para o personagem.</p>
       <div class="row wrap">
@@ -1479,6 +1629,14 @@ function renderLibraryBox() {
       </div>
       <p class="muted small">👇 As ações de cada ficha (zerar/ajustar XP, nível, resetar, renomear, duplicar, apagar, senha)
       ficam logo abaixo, em <strong>Todas as fichas</strong>, aqui em Configurações — a aba Personagens mostra só quem está na sessão.</p>
+      <h4>📷 Fotos manuais de NPCs</h4>
+      <p class="muted small">Se a imagem gerada de um NPC ficar ruim, clique nele no quadro da cena (📷 Foto manual) ou envie aqui: o sistema enquadra no rosto sozinho e a foto vira oficial — nunca é regenerada por cima. Vale também para NPCs descobertos nas missões geradas.</p>
+      <div class="row wrap">${[...(state.scene?.npcs || []), ...(state.mission?.discoveredNpcs || []).map((n) => ({ id: n.id, name: n.name }))]
+        .filter((n, i, a) => n.id && a.findIndex((x) => x.id === n.id) === i)
+        .map((n) => `<span class="muted small">${esc(n.name)}${(state.mission?.npcPhotos || []).includes(n.id) ? ' (foto manual ✅)' : ''}:
+          <button class="btn dark small" type="button" data-host-npc-photo="${esc(n.id)}" data-npc-name="${esc(n.name)}">📷 Enviar/trocar</button>
+          ${(state.mission?.npcPhotos || []).includes(n.id) ? `<button class="btn dark small danger" type="button" data-host-npc-photo-remove="${esc(n.id)}">🗑️ Remover</button>` : ''}</span>`).join('')
+        || '<span class="muted small">Nenhum NPC na cena agora.</span>'}</div>
       <h4>💾 Saves nomeados da mesa</h4>
       <div class="row wrap">
         <input id="snapshotName" placeholder="Nome do save (ex.: antes da dungeon)" maxlength="60">
@@ -1571,10 +1729,18 @@ function bindHostSaves() {
       else if (confirm(`Apagar a ficha salva de ${name}?`)) hostSave(action, { characterId: id, confirm: true });
     }
   });
+  document.querySelectorAll('[data-host-npc-photo]').forEach((b) => b.onclick = () =>
+    pickNpcPhoto(b.dataset.hostNpcPhoto, b.dataset.npcName));
+  document.querySelectorAll('[data-host-npc-photo-remove]').forEach((b) => b.onclick = () => {
+    if (confirm('Remover a foto manual? Volta a imagem oficial/gerada.'))
+      send({ type: 'set_npc_photo', npcId: b.dataset.hostNpcPhotoRemove, photo: null });
+  });
   const nextTurn = $('#hostNextTurnBtn');
   if (nextTurn) nextTurn.onclick = () => hostSave('next_turn');
   const clearTest = $('#hostClearTestBtn');
   if (clearTest) clearTest.onclick = () => hostSave('clear_pending_test');
+  const finishMission = $('#hostFinishMissionBtn');
+  if (finishMission) finishMission.onclick = () => { if (confirm('Finalizar a missão agora? O Mestre narra o encerramento, XP/recompensa entram nas fichas e a campanha ganha o selo ✅ finalizada.')) send({ type:'finish_mission', confirm:true }); };
   const endCombat = $('#hostEndCombatBtn');
   if (endCombat) endCombat.onclick = () => { if (confirm('Encerrar o combate agora? Quem caiu continua caído até ser estabilizado/curado; quem morreu pode ser revivido no painel.')) hostSave('end_combat', { confirm: true }); };
   const snapCreate = $('#snapshotCreateBtn');
@@ -1601,7 +1767,7 @@ const modOf = (v) => Math.floor(((v ?? 10) - 10) / 2);
 function xpBarHtml(c) {
   const info = c.xpInfo || { xp: c.xp || 0, currentAt: 0, nextAt: null, missing: 0, canLevelUp: false };
   const pct = info.nextAt ? Math.min(100, Math.max(0, (info.xp - info.currentAt) / (info.nextAt - info.currentAt) * 100)) : 100;
-  return `<p><strong>XP:</strong> ${info.xp}${info.nextAt ? ` / ${info.nextAt} para o nível ${c.level + 1}` : ' (nível máximo)'}
+  return `<p><strong>XP:</strong> ${info.xp}${info.nextAt ? ` / ${info.nextAt} para o nível ${c.level + 1}` : ''}
     ${info.canLevelUp ? '<span class="badge-up">📈 JÁ PODE SUBIR DE NÍVEL</span>' : info.nextAt ? `<span class="muted">· faltam ${info.missing} XP</span>` : ''}</p>
     <div class="xpbar"><i style="width:${pct}%"></i></div>`;
 }
@@ -2062,8 +2228,8 @@ function renderLevelCards(myPlayer) {
     : [state.characters[myPlayer?.charId]].filter(Boolean);
   $('#levelCards').innerHTML = levelChars.map((c) => {
     const p = c.nextLevelPreview, mine = c.ownerId === me.playerId;
-    if (!p) return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível 10</h3>
-      ${xpBarHtml(c)}<p>🏆 Nível máximo da campanha!</p>${featuresHtml(c.features, 'Habilidades')}</div>`;
+    if (!p) return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível ${c.level}</h3>
+      ${xpBarHtml(c)}<p>♾️ A saga não tem teto de nível: continue ganhando XP.</p>${featuresHtml(c.features, 'Habilidades')}</div>`;
     const choices = p.choices?.length ? `<h4>Escolha do nível ${p.level}</h4>` + p.choices.map((ch) =>
       `<label class="choice-card"><input type="radio" name="choice-${c.id}" value="${esc(ch.id)}" ${ch.recommended ? 'checked' : ''}>
         <span><strong>${esc(ch.name)}</strong>${ch.recommended ? ' <span class="badge-up">⭐ recomendado</span>' : ''}<br>
@@ -2116,10 +2282,10 @@ function hostConfigHtml() {
   const activeProvider = ai.active && ['gemini', 'groq'].includes(ai.provider || ai.source)
     ? (ai.provider || ai.source) : null;
   const providerTitle = ai.gemini && ai.groq
-    ? 'Gemini principal + Groq reserva'
-    : ai.gemini ? 'Gemini principal (Groq reserva opcional)'
-      : ai.groq ? 'Groq principal (Gemini opcional)'
-        : 'Gemini principal + Groq reserva';
+    ? 'Gemini narra · Groq gera missões e reserva'
+    : ai.gemini ? 'Gemini narra (Groq opcional para missões/reserva)'
+      : ai.groq ? 'Groq narra e gera missões (Gemini opcional)'
+        : 'Gemini narra · Groq gera missões e reserva';
   return `<div class="card" style="margin:.8rem 0 0">
     <h3>🔑 Configuração do anfitrião — voz e IA do Mestre</h3>
     <p><strong>Azure Speech (grátis):</strong> ${state.voice?.azure
@@ -2130,14 +2296,14 @@ function hostConfigHtml() {
     <p><button id="testServerVoiceBtn" class="btn gold" type="button">Testar a voz do servidor</button></p>
     <p><strong>Mestre IA — ${providerTitle} (grátis, sem cartão):</strong> ${(ai.gemini || ai.groq)
       ? (activeProvider
-        ? `✅ <strong>IA ATIVA e autônoma</strong> — <strong>${activeProvider === 'gemini' ? 'Gemini' : 'Groq'}</strong> no comando, modelo <code>${esc(ai.model || '')}</code>${ai.gemini && ai.groq ? ` · cadeia: Gemini → Groq (reserva) → roteirizado` : ''}${ai.reason ? ` · ${esc(ai.reason)}` : ''}`
+        ? `✅ <strong>IA ATIVA e autônoma</strong> — <strong>${activeProvider === 'gemini' ? 'Gemini' : 'Groq'}</strong> no comando, modelo <code>${esc(ai.model || '')}</code>${ai.gemini && ai.groq ? ` · narração: Gemini → Groq (reserva) → roteirizado · missões: Groq em segundo plano, validado pelo motor` : ''}${ai.reason ? ` · ${esc(ai.reason)}` : ''}`
         : `⚠️ <strong>EM FALLBACK (roteirizado)</strong>${ai.coolingDown ? ` · limite da cota, volta em ~${esc(ai.cooldownSeconds || 60)}s` : ''}${ai.reason ? ` · motivo: ${esc(ai.reason)}` : ''}${ai.lastError ? ` · último erro: ${esc(ai.lastError)}` : ''}`)
       : '⚪ desligado (Mestre roteirizado narrando — configure GEMINI_API_KEY e/ou GROQ_API_KEY para a IA autônoma)'}</p>
-    <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-3.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. O Gemini decide primeiro (melhor interpretação); se ele falhar ou bater o limite grátis, a Groq assume sozinha; o roteirizado só entra se os dois falharem.</p>
+    <p class="muted">Configurado agora: Gemini ${ai.gemini ? `✅ <code>${esc(ai.geminiModel || 'gemini-3.5-flash-lite')}</code>` : '⚪ sem chave'} · Groq ${ai.groq ? `✅ <code>${esc(ai.groqModel || 'openai/gpt-oss-120b')}</code>` : '⚪ sem chave'}. Divisão de trabalhos: o Gemini narra e interpreta em tempo real; a Groq (não é Grok/xAI) gera o sabor da próxima missão em segundo plano, validado pelo motor de templates, e reserva a narração se o Gemini falhar; a Cloudflare faz as imagens e apoia o texto das missões com a mesma chave; o roteirizado só entra se tudo falhar — o jogo nunca trava.</p>
     <p><strong>Imagens da cena — Cloudflare Workers AI (FLUX):</strong> ${state.image?.cloudflare
       ? `✅ ligada no servidor — modelo <code>${esc(state.image.imageModel || '@cf/black-forest-labs/flux-1-schnell')}</code>, ${esc(state.image.imageUsedToday || 0)} de ${esc(state.image.imageDailyLimit || 120)} imagens hoje, cache com ${esc(state.image.imageCacheSize || 0)} imagem(ns)${state.image.imageLastError ? ` · último aviso: ${esc(state.image.imageLastError)}` : ''}`
       : '⚪ desligada (usando Pollinations de reserva e arte local por último — sem placeholder visível)'}</p>
-    <p class="muted">A interpretação vira imagem: jogador aparece com a foto que ele usa e NPC com retrato oficial (Marta, Élio, goblin) continua exatamente como está, sem regenerar. Imagem nova só é gerada para cenário novo ou NPC/criatura sem retrato presente, no mesmo estilo fotorealista cinematográfico da mesa. Para ligar a Cloudflare: conta gratuita em <strong>dash.cloudflare.com</strong> → <strong>AI → Workers AI → Use REST API → Create a Workers AI API Token</strong>; copie o token e o <strong>Account ID</strong> e cole só no <strong>Render → Environment</strong>: <code>CLOUDFLARE_ACCOUNT_ID</code> e <code>CLOUDFLARE_API_TOKEN</code>. Nunca cole o token nesta página, no código ou no chat.</p>
+    <p class="muted">A interpretação vira imagem: jogador aparece com a foto que ele usa e NPC com retrato oficial (Marta, Élio, Bruna, Pipo, Tomás, Rak, goblin) continua exatamente como está, sem regenerar. Imagem nova só é gerada para cenário novo ou NPC/criatura sem retrato presente, no mesmo estilo fotorealista cinematográfico da mesa. Para ligar a Cloudflare: conta gratuita em <strong>dash.cloudflare.com</strong> → <strong>AI → Workers AI → Use REST API → Create a Workers AI API Token</strong>; copie o token e o <strong>Account ID</strong> e cole só no <strong>Render → Environment</strong>: <code>CLOUDFLARE_ACCOUNT_ID</code> e <code>CLOUDFLARE_API_TOKEN</code>. Nunca cole o token nesta página, no código ou no chat.</p>
     <p><a id="cloudflareLink" href="https://dash.cloudflare.com" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Abrir a Cloudflare ↗</a></p>
     <p><a id="geminiStudioLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis do Gemini no Google AI Studio ↗</a>
     · <a id="groqConsoleLink" href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Criar chave grátis na Groq ↗</a></p>
@@ -2260,9 +2426,9 @@ function renderTargetSelector(myPlayer) {
     <div class="target-chips">${targets.map((t) => `
       <button class="target-chip ${t.key === selectedTargetKey ? 'selected' : ''} ${t.down ? 'down' : ''}"
         type="button" data-target-key="${esc(t.key)}" title="${esc(t.name)} — ${esc(t.role || '')}">
-        <img ${artImgAttrs(t.art, t.artFallback || '/aventureiro.svg')} alt="Retrato de ${esc(t.name)}"
+        <img ${artImgAttrs(t.art, t.artFallback || '/cena-vila.jpg')} alt="Retrato de ${esc(t.name)}"
           style="object-position:${t.artFocus?.x ?? 50}% ${t.artFocus?.y ?? 20}%"
-          onerror="this.onerror=null;this.src='${esc(t.artFallback || '/aventureiro.svg')}'">
+          onerror="this.onerror=null;this.src='${esc(t.artFallback || '/cena-vila.jpg')}'">
         <span><strong>${kindIcon[t.kind] || ''} ${esc(t.short || t.name)}</strong>
         <small>${kindLabel[t.kind] || t.kind} · ${t.hp}/${t.maxHp} PV · CA ${t.ac}${t.down ? ' · caído' : ''}</small></span>
       </button>`).join('')}</div>
@@ -2294,6 +2460,46 @@ function renderTargetSelector(myPlayer) {
       send({ type: 'pvp_challenge_response', accept: b.dataset.pvpAccept === '1' }));
   });
 }
+function renderCombatActorTabs(myPlayer) {
+  const box = document.getElementById('combatActorTabs'); if (!box || !state) return;
+  const myChar = state.characters[myPlayer?.charId];
+  if (!state.combat || !myChar) { box.hidden = true; box.innerHTML = ''; return; }
+  const entry = state.combat.order[state.combat.idx];
+  const turnKey = `${state.combat.idx}:${entry?.kind}:${entry?.charId || ''}`;
+  if (turnKey !== combatActorTurnKey) {
+    combatActorTurnKey = turnKey;
+    if (entry?.kind === 'pet' && entry.charId === myPlayer.charId) combatActorTab = 'pet';
+    else if (entry?.kind === 'player' && entry.charId === myPlayer.charId) combatActorTab = 'personagem';
+  }
+  const pet = myChar.pet;
+  if (!pet && combatActorTab === 'pet') combatActorTab = 'personagem';
+  const charPanel = `<div class="actor-tab-panel"><img src="${esc(charArt(myChar))}" alt="Foto de ${esc(myChar.name)}" onerror="this.onerror=null;this.src='/cena-vila.jpg'">
+    <div><strong>🧑 ${esc(myChar.name)}</strong> · ${esc(myChar.cls)} nível ${myChar.level}<br>
+    ❤️ ${myChar.hp}/${myChar.maxHp} PV · 🛡️ CA ${myChar.effectiveAc ?? myChar.ac}<br>
+    <span class="muted small">Ataques: ${esc((myChar.attacks || []).map((a) => `${a.name} ${a.hit || ''} ${a.damage || ''}`).join(' · ') || myChar.attack?.name || '—')}<br>
+    Habilidades: ${esc((myChar.features || []).slice(-4).map((f) => f.name).join(' · ') || '—')}</span></div></div>`;
+  const petPanel = pet ? `<div class="actor-tab-panel"><img src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" onerror="this.onerror=null;this.src='/pet.svg'">
+    <div><strong>🐾 ${esc(pet.name)}</strong> · ${esc(pet.species)} nível ${pet.level}<br>
+    ❤️ ${pet.hp}/${pet.maxHp} PV · 🛡️ CA ${pet.ac}<br>
+    <span class="muted small">Ataque: ${esc(pet.attack?.name || '')} +${pet.attack?.bonus ?? ''} (d${pet.attack?.dice ?? ''}) · Especial: ${esc(pet.special?.name || '')}${pet.special?.available ? ' (pronto)' : ' (usado)'}<br>
+    Habilidades: ${esc((pet.abilities || []).map((a) => a.name).join(' · ') || '—')}</span>
+    <div class="row wrap"><button class="btn dark small" type="button" data-pet-action="${esc(pet.name)}, ataca o inimigo mais ferido!">⚔️ Atacar</button>
+    <button class="btn dark small" type="button" data-pet-action="${esc(pet.name)}, usa ${esc(pet.special?.name || 'o especial')}!">✨ Especial</button>
+    <button class="btn dark small" type="button" data-pet-action="${esc(pet.name)}, defende e fica perto de mim!">🛡️ Defender</button></div></div></div>` : '';
+  box.hidden = false;
+  box.innerHTML = `<div class="actor-tab-row" role="tablist">
+      <button class="actor-tab ${combatActorTab === 'personagem' ? 'active' : ''}" type="button" data-actor-tab="personagem">🧑 Personagem${entry?.kind === 'player' && entry.charId === myPlayer.charId ? ' ▶ vez' : ''}</button>
+      ${pet ? `<button class="actor-tab ${combatActorTab === 'pet' ? 'active' : ''}" type="button" data-actor-tab="pet">🐾 Pet — ${esc(pet.name)}${entry?.kind === 'pet' && entry.charId === myPlayer.charId ? ' ▶ vez' : ''}</button>` : ''}
+    </div>${combatActorTab === 'pet' && pet ? petPanel : charPanel}
+    <p class="muted small">${combatActorTab === 'pet' ? `A ação abaixo comanda ${esc(pet?.name || 'o pet')}.` : 'A ação abaixo é do seu personagem.'} A aba abre sozinha na vez de cada um.</p>`;
+  box.querySelectorAll('[data-actor-tab]').forEach((b) => b.onclick = () => { combatActorTab = b.dataset.actorTab; renderCombatActorTabs(myPlayer); });
+  box.querySelectorAll('[data-pet-action]').forEach((b) => b.onclick = () => {
+    const t = document.getElementById('combatActionText');
+    if (t) { t.value = b.dataset.petAction; t.focus(); }
+  });
+  const sendBtn = document.getElementById('sendCombatActionBtn');
+  if (sendBtn) sendBtn.textContent = combatActorTab === 'pet' && pet ? `Enviar ação do pet (${pet.name})` : 'Enviar ação do personagem';
+}
 function renderCombatGuide(myPlayer) {
   const box = document.getElementById('combatGuideBox'); if (!box) return;
   const myChar = state.characters[myPlayer?.charId];
@@ -2319,6 +2525,7 @@ function renderCombatGuide(myPlayer) {
   });
 }
 function renderCombat(myPlayer) {
+  renderCombatActorTabs(myPlayer);
   const box = $('#combatBox');
   if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">🤝 Quer ajuda? A qualquer momento, convide um NPC presente pelo nome na caixa de ação (ex.: “convido o Élio para vir conosco”) — ele pode aceitar, recusar ou cobrar pagamento/favor, entra no grupo e luta no turno dele. Limite de aliados para não virar exército.</p><p class="muted">Sem combate agora. Para brigar com alguém presente — NPC, jogador, pet ou aliado — clique no retrato dele no seletor de alvo 🎯 acima (ou escreva “ataco o Élio”). O botão “Entrar em combate” continua só com ameaça narrada pelo Mestre.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
   const entry = state.combat.order[state.combat.idx];
@@ -2331,14 +2538,15 @@ function renderCombat(myPlayer) {
   const pvpBanner = pvp ? `<p class="notice">🥊 <strong>Duelo ${pvp.nonlethal ? 'NÃO LETAL — quem cair desmaia e acorda machucado' : 'MORTAL — dano de verdade'}:</strong> ${esc(state.characters[pvp.aId]?.name || '')} × ${esc(state.characters[pvp.bId]?.name || '')}. O resto do grupo assiste, pets de fora. Desistir também encerra.${isHost() ? ' Anfitrião pode encerrar em Configurações → Painel do anfitrião.' : ''}</p>` : '';
   box.innerHTML = `<h3>${pvp ? '🥊 Duelo entre jogadores' : '⚔️ Combate'} — ${entryDefeated ? `${esc(entry.label)} foi derrotado, o turno avança sozinho…` : `vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}`}</h3>
     ${ambushBanner}${pvpBanner}
-    <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => i === state.combat.idx ? `<span class="init-current">▶ ${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}</span>` : `${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(' → ')}</p>
+    <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => { const dead = o.kind === 'monster' && !(state.combat.monsters.find((m) => m.id === o.monsterId)?.hp > 0); const label = `${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}`; return dead ? `<s>${label}</s>` : i === state.combat.idx ? `<span class="init-current">▶ ${label}</span>` : label; }).join(' → ')}</p>
     ${(() => {
       // Arena visual: grupo de um lado, inimigos do outro, lado a lado,
       // com retrato, PV e destaque de quem ataca / quem é o alvo.
-      const clash = state.combat.lastClash;
+      const clashRaw = state.combat.lastClash;
+      const clash = clashRaw && Date.now() - (clashRaw.at || 0) < 10000 ? clashRaw : null;
       const fighter = (kind, id, img, name, hp, maxHp, down, focus, fallback) => {
         const isAtk = clash?.attackerKind === kind && clash?.attackerId === id;
-        const isTgt = clash?.targetKind === kind && clash?.targetId === id;
+        const isTgt = clash?.targetKind === kind && clash?.targetId === id && !down;
         const isTurn = (kind === 'player' && entry.kind === 'player' && entry.charId === id)
           || (kind === 'companion' && entry.kind === 'companion' && entry.companionId === id)
           || (kind === 'monster' && entry.kind === 'monster' && entry.monsterId === id);
@@ -2348,7 +2556,7 @@ function renderCombat(myPlayer) {
           psiquico: '🧠', trovejante: '🌩️', forca: '✨', agua: '🌊', terra: '🪨', ar: '🌪️' }[fxType] || '';
         return `<div class="arena-fighter ${isAtk || (!clash && isTurn) ? 'is-attacker' : ''} ${isTgt ? 'is-target' : ''} ${down ? 'is-down' : ''} ${fxType ? `fx fx-${fxType}` : ''} ${isTgt && clash?.crit ? 'fx-crit' : ''} ${isTgt && clash?.killed ? 'fx-killed' : ''} ${isTgt && clash?.healed ? 'fx-heal' : ''}">
           ${fxIcon ? `<span class="arena-fx" aria-hidden="true">${fxIcon}</span>` : ''}
-          <img ${artImgAttrs(img, fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}${focus ? ` style="object-position:${focus.x}% ${focus.y}%"` : ''} alt="Retrato de ${esc(name)}" onerror="this.onerror=null;this.src='${esc(fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'">
+          <img ${artImgAttrs(img, fallback || (String(img).includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}${focus ? ` style="object-position:${focus.x}% ${focus.y}%"` : ''} alt="Retrato de ${esc(name)}" onerror="this.onerror=null;this.src='${esc(fallback || (String(img).includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}'">
           <span class="arena-name">${esc(name)}</span>
           <span class="hpbar"><i style="width:${maxHp ? Math.max(0, hp / maxHp * 100) : 0}%"></i></span>
           <span class="arena-hp">${down ? (kind === 'monster' ? '💀 DERROTADO' : kind === 'pet' || kind === 'companion' ? '💤 inconsciente' : '💀 caído') : `${hp}/${maxHp} PV`}</span>
@@ -2365,14 +2573,14 @@ function renderCombat(myPlayer) {
       const atkName = clash ? clashName(clash.attackerKind, clash.attackerId) : '';
       const tgtName = clash ? clashName(clash.targetKind, clash.targetId) : '';
       return `<div class="combat-arena" aria-label="Arena do combate">
-        <div class="arena-side">${party.flatMap((c) => [fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus), ...(c.pet && !pvp ? [fighter('pet', `pet-${c.id}`, c.pet.photo?.startsWith('data:image/') ? c.pet.photo : '/pet.svg', `${c.pet.icon} ${c.pet.name}`, c.pet.hp, c.pet.maxHp, c.pet.hp <= 0, c.pet.photoFocus, '/pet.svg')] : [])]).join('')}${pvp ? '' : (state.story?.companions || []).map((c) => fighter('companion', c.id, c.art || '/aventureiro.svg', `🤝 ${c.short || c.name}`, c.hp, c.maxHp, c.hp <= 0, c.artFocus, '/aventureiro.svg')).join('')}</div>
+        <div class="arena-side">${party.flatMap((c) => [fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus), ...(c.pet && !pvp ? [fighter('pet', `pet-${c.id}`, c.pet.photo?.startsWith('data:image/') ? c.pet.photo : '/pet.svg', `${c.pet.icon} ${c.pet.name}`, c.pet.hp, c.pet.maxHp, c.pet.hp <= 0, c.pet.photoFocus, '/pet.svg')] : [])]).join('')}${pvp ? '' : (state.story?.companions || []).map((c) => fighter('companion', c.id, c.art || '/cena-vila.jpg', `🤝 ${c.short || c.name}`, c.hp, c.maxHp, c.hp <= 0, c.artFocus, '/cena-vila.jpg')).join('')}</div>
         <div class="arena-vs">⚔️<br>VS</div>
         <div class="arena-side">${pvp ? [state.characters[pvp.bId]].filter(Boolean).map((c) => fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus)).join('') : state.combat.monsters.map((m) => fighter('monster', m.id, m.art || MONSTER_ART, m.name, m.hp, m.maxHp, m.hp <= 0, m.artFocus, m.artFallback)).join('')}</div>
         ${atkName && tgtName ? `<p class="arena-caption">⚔️ ${esc(atkName)} atacando 🎯 ${esc(tgtName)}</p>` : ''}
       </div>`;
     })()}
     ${pvp ? `<h4>🥊 Duelistas</h4>` + [pvp.aId, pvp.bId].map((id) => state.characters[id]).filter(Boolean).map((c) => `<div class="monster"><span class="monster-name"><strong>${esc(c.name)}</strong> · CA ${c.effectiveAc ?? c.ac}</span><span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span><span>${c.hp}/${c.maxHp} PV${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}</span>${myTurn && c.id !== myPlayer.charId && c.hp > 0 ? `<button class="btn gold" data-pvp-attack="${esc(c.id)}">${pvp.nonlethal ? '🥊 Atacar (não letal)' : '⚔️ Atacar'}</button>` : ''}</div>`).join('') : `<h4>👹 Inimigos nesta luta</h4>`} ` +
-    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" ${artImgAttrs(m.art || MONSTER_ART, m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
+    state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" ${artImgAttrs(m.art || MONSTER_ART, m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
     (() => {

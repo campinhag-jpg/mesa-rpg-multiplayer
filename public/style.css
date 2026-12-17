@@ -593,6 +593,12 @@ legend{color:#7a4a12}
 .scene-portraits[hidden]{display:none!important}
 .scene-portrait{position:relative;margin:0;overflow:hidden;border-radius:2px;background:#1c1206}
 .scene-portrait img{width:100%;height:min(52vw,430px);display:block;object-fit:cover;background:#efe0bd}
+/* Pet no quadro: animal inteiro/cabeça visível, sem corte estranho no
+   corpo (print ao vivo: javali cortado na lateral). Retrato gerado é
+   quadrado e a coluna é alta/estreita — contain + centro mostra tudo. */
+.scene-portrait.kind-pet{background:radial-gradient(120% 90% at 50% 35%,#3a2a16,#1c1206)}
+.scene-portrait.kind-pet img{object-fit:cover;object-position:center 42%}
+.scene-npc-chip img,.target-chip img{object-position:center center}
 .scene-portrait figcaption{position:absolute;left:0;right:0;bottom:0;display:grid;gap:.1rem;
   padding:1.6rem .9rem .7rem;color:#fff8e6;background:linear-gradient(180deg,transparent,rgba(20,12,4,.88))}
 .scene-portrait figcaption strong{font-family:Georgia,'Times New Roman',serif;font-size:1.35rem;line-height:1.1}
@@ -667,3 +673,47 @@ legend{color:#7a4a12}
   .login-credits ul{grid-template-columns:1fr;gap:.45rem}
   .login-credits li{gap:.05rem}
 }
+.mission-box{margin-top:10px;padding:10px 12px;border:2px solid #b8860b;border-radius:10px;background:rgba(255,248,220,.65)}
+
+/* Névoa de guerra: cinza onde não descobriram, colorido onde a saga chegou */
+.world-map-figure{position:relative}
+.world-map-gray{filter:grayscale(1) brightness(.72) contrast(.92)}
+.world-map-color{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .6s}
+.world-map-figure.zoomed .world-map-color{width:220%;height:auto;object-fit:unset}
+.world-pins{position:absolute;inset:0;pointer-events:none;z-index:1}
+.world-pin{position:absolute;transform:translate(-50%,-50%);font-size:.78rem;font-weight:900;padding:.12rem .45rem;border-radius:999px;background:rgba(20,14,6,.78);color:#f3d98b;border:1px solid rgba(217,169,44,.65);white-space:nowrap}
+.world-pin.undiscovered{filter:grayscale(1);opacity:.55;color:#ddd}
+.region-card.undiscovered{filter:grayscale(.85);opacity:.68}
+.discovered-npcs{display:flex;gap:.7rem;flex-wrap:wrap;margin:.5rem 0}
+.discovered-npc{width:118px;text-align:center}
+.discovered-npc img{width:118px;height:118px;object-fit:cover;object-position:center 20%;border-radius:14px;border:2px solid var(--gold)}
+
+/* Configurações repaginadas: pergaminho organizado, sem perder função */
+[data-panel="config"] .card{border-radius:16px;margin:.8rem 0}
+.ai-team{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.7rem}
+.ai-team>div{background:rgba(255,250,235,.55);border:1px solid var(--border,#c9a86a);border-radius:12px;padding:.7rem .8rem}
+.ai-team p{margin:.3rem 0 0;font-size:.92rem}
+[data-panel="config"] h3{margin-top:.2rem}
+
+/* Abas Personagem/Pet junto da caixa de ação de combate */
+.combat-actor-tabs{margin:.5rem 0}
+.actor-tab-row{display:flex;gap:.5rem;flex-wrap:wrap}
+.actor-tab{flex:1;min-width:140px;padding:.55rem .7rem;border-radius:12px;border:2px solid var(--border,#c9a86a);background:rgba(255,250,235,.5);font-weight:800;cursor:pointer}
+.actor-tab.active{background:var(--gold2,#e8c766);color:#241a05}
+.actor-tab-panel{display:flex;gap:.8rem;align-items:flex-start;margin-top:.5rem;background:rgba(255,250,235,.45);border:1px solid var(--border,#c9a86a);border-radius:12px;padding:.6rem .8rem}
+.actor-tab-panel img{width:74px;height:74px;object-fit:cover;object-position:center 25%;border-radius:12px;border:2px solid var(--gold)}
+.actor-tab-panel .guide-grid{margin-top:.4rem}
+
+/* Mapa interno da dungeon: névoa de guerra por cômodo */
+.dungeon-map{position:relative;height:260px;background:radial-gradient(circle at 50% 50%,#2a2118,#120d08);border:2px solid #8a6d3b;border-radius:12px;overflow:hidden}
+.dungeon-room{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 10px;border-radius:10px;border:1px solid #c9a86a;background:#f3e5c3;color:#3a2a14;font-size:20px;cursor:pointer;max-width:130px}
+.dungeon-room span{font-size:11px;font-weight:700;text-align:center}
+.dungeon-room.dark{background:#1a140e;color:#6b5a44;border-color:#3a2f22;cursor:default}
+.dungeon-room.current{outline:3px solid #b8860b;background:#ffe9b0}
+.dungeon-room:disabled{opacity:.85}
+
+/* Faixa dos criadores em todas as telas */
+.creators-strip{position:fixed;left:0;right:0;bottom:0;z-index:40;display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:center;align-items:center;padding:6px 12px;background:linear-gradient(180deg,#f7ecd2,#e8d5ae);border-top:2px solid #b08d4f;color:#4a3517;font-size:12px;box-shadow:0 -2px 10px rgba(74,53,23,.25)}
+.creators-strip strong{color:#6b1f1f}
+body{padding-bottom:44px}
+@media(max-width:640px){.creators-strip{font-size:10px;gap:2px 10px}body{padding-bottom:58px}}
