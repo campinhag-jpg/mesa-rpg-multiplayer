@@ -339,26 +339,26 @@
   // lentos, despertar mais leve. Papagaio falando continua exceção: na
   // entrada/ajuda ele fala na fila de voz, sem guincho por cima.
   const PET_SOUND_PROFILES = {
-    urso:        { label: 'rosnado real de urso-pardo', file: 'sons/urso.mp3', vol: 0.95 },
-    lobo:        { label: 'uivo real de lobos', file: 'sons/lobo.mp3', vol: 0.8 },
-    aguia:       { label: 'chamada real de águia-careca', file: 'sons/aguia.mp3', vol: 0.9 },
-    gaviao:      { label: 'grito real de gavião', file: 'sons/gaviao.mp3', vol: 0.85 },
-    cachorro:    { label: 'latido real de cachorro', file: 'sons/cachorro.mp3', vol: 0.9 },
-    gato:        { label: 'miado real de gato', file: 'sons/gato.mp3', vol: 0.85 },
-    coruja:      { label: 'piado real de coruja', file: 'sons/coruja.mp3', vol: 0.9 },
-    corvo:       { label: 'grasnado real de corvo', file: 'sons/corvo.mp3', vol: 0.9 },
-    papagaio:    { label: 'grito real de arara/papagaio', file: 'sons/papagaio.mp3', vol: 0.85 },
-    cavalo:      { label: 'relincho real de cavalo', file: 'sons/cavalo.mp3', vol: 0.9 },
-    raposa:      { label: 'latido real de raposa', file: 'sons/raposa.mp3', vol: 0.9 },
-    serpente:    { label: 'sibilo real de serpente', file: 'sons/serpente.mp3', vol: 0.9 },
-    sapo:        { label: 'coaxo real de sapo', file: 'sons/sapo.mp3', vol: 0.85 },
-    morcego:     { label: 'guinchos reais de morcego', file: 'sons/morcego.mp3', vol: 1 },
-    'mini-dragao': { label: 'rosnado real de jacaré grande (dragãozinho)', file: 'sons/mini-dragao.mp3', vol: 0.95 },
-    javali:      { label: 'grunhido real de javali', file: 'sons/javali.mp3', vol: 0.85 },
-    cervo:       { label: 'bramido real de cervo', file: 'sons/cervo.mp3', vol: 0.85 },
-    tartaruga:   { label: 'sopro defensivo real de réptil (tartaruga)', file: 'sons/tartaruga.mp3', vol: 0.8 },
-    aranha:      { label: 'estridulação real de artrópode (aranha)', file: 'sons/aranha.mp3', vol: 0.75 },
-    texugo:      { label: 'rosnado real de texugo', file: 'sons/texugo.mp3', vol: 0.95 },
+    urso:        { label: 'rugido real de urso-pardo', file: '/sons/urso.mp3', vol: 0.95 },
+    lobo:        { label: 'uivo real de lobos', file: '/sons/lobo.mp3', vol: 0.8 },
+    aguia:       { label: 'grito real de águia-careca', file: '/sons/aguia.mp3', vol: 0.9 },
+    gaviao:      { label: 'grito real de gavião', file: '/sons/gaviao.mp3', vol: 0.85 },
+    cachorro:    { label: 'latido grave real de cão grande', file: '/sons/cachorro.mp3', vol: 0.9 },
+    gato:        { label: 'miado real de gato', file: '/sons/gato.mp3', vol: 0.85 },
+    coruja:      { label: 'piado real de coruja', file: '/sons/coruja.mp3', vol: 0.9 },
+    corvo:       { label: 'grasnado real de corvo', file: '/sons/corvo.mp3', vol: 0.9 },
+    papagaio:    { label: 'grito real de arara/papagaio', file: '/sons/papagaio.mp3', vol: 0.85 },
+    cavalo:      { label: 'relincho real de cavalo', file: '/sons/cavalo.mp3', vol: 0.9 },
+    raposa:      { label: 'latido real de raposa', file: '/sons/raposa.mp3', vol: 0.9 },
+    serpente:    { label: 'sibilo real de serpente', file: '/sons/serpente.mp3', vol: 0.9 },
+    sapo:        { label: 'coaxo grave real de sapo', file: '/sons/sapo.mp3', vol: 0.85 },
+    morcego:     { label: 'guinchos reais de morcego', file: '/sons/morcego.mp3', vol: 1 },
+    'mini-dragao': { label: 'rosnado real de jacaré grande (dragãozinho)', file: '/sons/mini-dragao.mp3', vol: 0.95 },
+    javali:      { label: 'grunhido real de javali', file: '/sons/javali.mp3', vol: 0.85 },
+    cervo:       { label: 'bramido real de cervo', file: '/sons/cervo.mp3', vol: 0.85 },
+    tartaruga:   { label: 'grunhido real de jabuti (tartaruga)', file: '/sons/tartaruga.mp3', vol: 0.8 },
+    aranha:      { label: 'sibilo real de artrópode (aranha)', file: '/sons/aranha.mp3', vol: 0.75 },
+    texugo:      { label: 'rosnado real de texugo', file: '/sons/texugo.mp3', vol: 0.95 },
   };
   const PET_SOUND_EVENTS = ['enter', 'attack', 'special', 'help', 'hurt', 'down', 'wake'];
   const PET_EVENT_VOL = { enter: 0.75, attack: 0.95, special: 1, help: 0.6, hurt: 0.8, down: 0.7, wake: 0.55 };
@@ -388,6 +388,13 @@
       if (!audio) {
         audio = new Audio(profile.file);
         audio.preload = 'auto';
+        // Arquivo faltando no servidor (pasta sons fora do lugar no
+        // GitHub) avisa na tela em vez de falhar em silêncio.
+        if (audio.addEventListener) audio.addEventListener('error', () => {
+          petAudioCache.delete(speciesId);
+          try { window.dispatchEvent(new CustomEvent('mesa-pet-sound-error',
+            { detail: { speciesId, file: profile.file.replace(/^\//, '') } })); } catch {}
+        });
         petAudioCache.set(speciesId, audio);
       }
       audio.pause();
@@ -396,7 +403,10 @@
       audio.playbackRate = PET_EVENT_RATE[event] ?? 1;
       if ('preservesPitch' in audio) audio.preservesPitch = false;
       const played = audio.play();
-      if (played && played.catch) played.catch(() => {});
+      if (played && played.catch) played.catch(() => {
+        try { window.dispatchEvent(new CustomEvent('mesa-pet-sound-error',
+          { detail: { speciesId, file: profile.file.replace(/^\//, '') } })); } catch {}
+      });
       return true;
     } catch { return false; }
   }

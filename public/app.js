@@ -441,6 +441,10 @@ $('#importReadBtn').onclick = async () => {
 };
 
 function toast(text) { const t = $('#toast'); t.textContent = text; t.hidden = false; setTimeout(() => t.hidden = true, 4200); }
+window.addEventListener('mesa-pet-sound-error', (e) => {
+  const file = e.detail?.file || 'sons/urso.mp3';
+  toast(`🔇 Som do animal não carregou (${file} não encontrado no servidor). Confira no GitHub se a pasta sons está dentro de public/ — o caminho certo é public/${file}.`);
+});
 function send(obj) { if (ws?.readyState === 1) ws.send(JSON.stringify(obj)); }
 
 $('#enterBtn').onclick = () => {
@@ -1378,7 +1382,7 @@ function render() {
        <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · CA ${c.ac} · ${esc(c.attackName)} +${c.bonus}${c.hp <= 0 ? ' · 💤 inconsciente' : ''}</span>`).join('');
   $('#voiceBox').innerHTML = (state.voice?.azure
     ? `Vozes da mesa: Mestre <strong>Azure ${esc(state.voice.azureVoice)}</strong>, NPC feminina <strong>${esc(state.voice.azureVoiceFemale || 'pt-BR-FranciscaNeural')}</strong>, NPC masculino/monstro <strong>${esc(state.voice.azureVoiceMaleNpc || 'pt-BR-AntonioNeural')}</strong> com tom por criatura (goblin fino, ogro grosso, dragão grave), sincronizadas para todos.`
-    : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.')
+    : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). As vozes Azure não responderam agora; a reserva do aparelho assume sem travar a mesa.')
     + (state.adultMode ? ' 🔞 <strong>Modo +18 ligado</strong> pelo anfitrião.' : '');
   $('#readyBtn').textContent = myPlayer?.ready ? '⏳ Não estou pronto' : '✅ Estou pronto';
   // Começar é uma vez só: some assim que a campanha sai da sala de espera.
@@ -1395,7 +1399,6 @@ function render() {
       ${state.hostId === p.id ? '· anfitrião' : ''} · ${p.ready ? '✅ pronto' : '⏳ aguardando'}</p>`).join('') +
     adultModeHtml() +
     (isHost() ? hostConfigHtml() : '');
-  const azureLink = $('#azurePortalLink'); if (azureLink) azureLink.onclick = () => toast('Crie o recurso Speech grátis (Free F0) lá e cole a Chave 1 na variável AZURE_SPEECH_KEY da hospedagem — nunca aqui na página.');
   const groqLink = $('#groqConsoleLink'); if (groqLink) groqLink.onclick = () => toast('Crie a chave grátis na Groq e cole na variável GROQ_API_KEY da hospedagem — nunca aqui na página.');
   const geminiLink = $('#geminiStudioLink'); if (geminiLink) geminiLink.onclick = () => toast('Crie a chave grátis no Google AI Studio e cole na variável GEMINI_API_KEY da hospedagem — nunca aqui na página nem no chat.');
   const testBtn = $('#testServerVoiceBtn'); if (testBtn) testBtn.onclick = testServerVoice;
@@ -2462,8 +2465,6 @@ function hostConfigHtml() {
     <p><strong>Azure Speech (grátis):</strong> ${state.voice?.azure
       ? `✅ ligado no servidor — Mestre <code>${esc(state.voice.azureVoice)}</code>, NPC feminina <code>${esc(state.voice.azureVoiceFemale || 'pt-BR-FranciscaNeural')}</code>, NPC/monstro <code>${esc(state.voice.azureVoiceMaleNpc || 'pt-BR-AntonioNeural')}</code>, região <code>${esc(state.voice.azureRegion)}</code>`
       : '⚪ desligado (usando a voz do aparelho)'}</p>
-    <p><a id="azurePortalLink" href="https://portal.azure.com" target="_blank" rel="noopener" style="color:var(--gold2);font-weight:800">Abrir o portal do Azure ↗</a></p>
-    <p class="muted">Passo a passo: no portal, <strong>Criar um recurso → Speech</strong>, nível de preços <strong>Free F0</strong> (se Brazil South só mostrar Standard, use <strong>East US 2</strong>). Depois, em <strong>Chaves e ponto de extremidade</strong>, copie a <strong>Chave 1</strong> e a região. Cole só nas <strong>variáveis de ambiente da hospedagem</strong> (Render → Environment): <code>AZURE_SPEECH_KEY</code> = Chave 1, <code>AZURE_SPEECH_REGION</code> = <code>eastus2</code>, <code>AZURE_SPEECH_VOICE</code> = <code>pt-BR-AntonioNeural</code> (ou <code>pt-BR-FranciscaNeural</code>). Nunca cole a chave nesta página, no código ou no chat. Salve, reinicie o serviço e teste abaixo.</p>
     <p><button id="testServerVoiceBtn" class="btn gold" type="button">Testar a voz do servidor</button></p>
     <p><strong>Mestre IA — ${providerTitle} (grátis, sem cartão):</strong> ${(ai.gemini || ai.groq)
       ? (activeProvider
