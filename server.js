@@ -6455,9 +6455,30 @@ function correctionAnnulsTest(correction, pending) {
 }
 // Cena corrigida de verdade, sem ecoar o texto da correção palavra por
 // palavra: narra a ação correta acontecendo, com reação dos NPCs.
+// A correção costuma vir negando o erro ("não ataquei, não saí da
+// taverna; eu só perguntei à Marta o que aconteceu"). Para refazer a
+// cena certa, as cláusulas negadas saem e sobra a ação pretendida —
+// sem isso o detector lia "ataquei" e a conversa pacífica nunca
+// acontecia na correção (timeout intermitente do teste do Slash).
+function correctionIntendedAction(correction) {
+  const clauses = String(correction || '').replace(/^\s*(não|nao)\s*,\s*/i, '')
+    .split(/[;.!?]+|\s*,\s*(?=(?:não|nao|nunca|nem)\b)/i)
+    .map((c) => c.trim()).filter(Boolean)
+    .filter((c) => !/^(não|nao|nunca|nem)\b/i.test(c));
+  const intended = clauses.join('. ')
+    .replace(/^(eu\s+)?(só|so|apenas)\s+/i, '')
+    .replace(/\bperguntei\b/i, 'pergunto')
+    .replace(/\bconversei\b/i, 'converso')
+    .replace(/\bfalei\b/i, 'falo');
+  return intended;
+}
 function correctedSceneText(room, char, correction, pending, annuls) {
   const ack = `Você tem razão, ${char.name} — eu errei, obrigado por me corrigir.`;
   const t = String(correction || '').toLowerCase();
+  const peacefulRedo = !room.combat
+    ? peacefulNpcConversationResult(room, char, correctionIntendedAction(correction)) : null;
+  if (peacefulRedo?.text)
+    return `${ack} Refaço a cena do jeito certo: ${peacefulRedo.text}`;
   const everydaySource = everydayActionKind(correction) ? correction
     : (pending?.action && everydayActionKind(pending.action)) ? pending.action : null;
   if (everydaySource) {
@@ -9973,6 +9994,7 @@ function combatConversationText(room, char, rawText) {
   const t = String(rawText || '').toLowerCase();
   if (!/(convers|falo|digo|pergunt|grito|respondo|peço|peco)/.test(t)) return '';
   const comp = companionsOf(room).find((c) => c.hp > 0
+    && companionPlace(room, c) === charPlace(room, char)
     && (t.includes(String(c.short || '').toLowerCase().replace(/^o |^a /, ''))
       || t.includes(String(c.name || '').toLowerCase().split(',')[0].replace(/^o |^a /, ''))));
   if (comp) {
@@ -9987,6 +10009,15 @@ function combatConversationText(room, char, rawText) {
   if (npc) {
     ensureStory(room).lastInterlocutor = npc.id;
     return publicNpcInfo(room, npc);
+  }
+  // NPC que virou combatente (ex.: Marta atacada) continua podendo ser
+  // falado no meio da briga — a conversa não some do texto composto.
+  const foe = (room.combat?.monsters || []).find((m) => m.hp > 0 && m.npcId
+    && mentionedNpcsInOrder(room, cleanAddresseeText(t)).some((x) => x.id === m.npcId));
+  if (foe) {
+    ensureStory(room).lastInterlocutor = foe.npcId;
+    const def = knownNpcs(room).find((n) => n.id === foe.npcId);
+    return `${char.name} fala com ${foe.short || foe.name} no meio da confusão: ${def ? publicNpcInfo(room, def) : `${foe.short || foe.name} ouve, de guarda alta.`}`;
   }
   return '';
 }
@@ -10608,7 +10639,11 @@ function pickEncounterSpecies(room, avgLevel, canonical) {
 }
 function startCombat(room, kind = 'goblins', opts = {}) {
   const players = presentCharacters(room);
-  const companions = companionsOf(room).filter((c) => c.hp > 0);
+  // Companheiro mandado esperar fora/acampamento NÃO entra na briga daqui
+  // (mesma regra do pet): só luta quem está no lugar de algum jogador.
+  const playerPlaces = new Set(players.map((c) => charPlace(room, c)));
+  const companions = companionsOf(room).filter((c) => c.hp > 0
+    && playerPlaces.has(companionPlace(room, c)));
   // Encontro considera o aliado no tamanho do grupo (equilíbrio), mas o
   // nível médio continua sendo o dos jogadores.
   const avgLevel = players.reduce((a, c) => a + (c.level || 1), 0) / Math.max(1, players.length);
@@ -12542,9 +12577,12 @@ async function handle(client, raw) {
       recordCorrection(room, { playerName: me.name, charName: ch.name, wrong, correction });
       log(room, `✋ ${me.name} (${ch.name}) corrigiu o Mestre: ${correction}`);
       const restoredChar = room.characters[snap?.charId] || ch;
+      const intendedAction = correctionIntendedAction(correction);
       const deterministicCorrection = restoredState && snap
         ? (peacefulNpcConversationResult(room, restoredChar, snap.action)?.text
+          || peacefulNpcConversationResult(room, restoredChar, intendedAction)?.text
           || petPeacefulCommand(room, restoredChar, snap.action, { assumePetTurn: !!room.combat })?.text
+          || petPeacefulCommand(room, restoredChar, intendedAction, { assumePetTurn: !!room.combat })?.text
           || '')
         : '';
       const ending = room.pendingTest
