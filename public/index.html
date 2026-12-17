@@ -7,7 +7,7 @@
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
 <link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
 <link rel="preload" href="/mapa-verkalis.jpg" as="image" type="image/jpeg">
-<link rel="stylesheet" href="/style.css?v=12">
+<link rel="stylesheet" href="/style.css?v=13">
 </head>
 <body>
 <!-- TELA DE ENTRADA / LOGIN -->
@@ -32,7 +32,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.5</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.8</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -42,17 +42,31 @@
     <label id="codeWrap" hidden>Código da sala <input id="roomCode" placeholder="Ex.: K7QX2P" style="text-transform:uppercase"></label>
     <div class="row entry-tabs" role="tablist" aria-label="Como você entra">
       <button id="entryAccount" class="tab active" type="button">🔐 Já tenho conta</button>
-      <button id="entryCreate" class="tab" type="button">🧙 Criar personagem</button>
-      <button id="entryImport" class="tab" type="button">📥 Importar ficha</button>
+      <button id="entrySignup" class="tab" type="button">✨ Criar conta</button>
     </div>
     <div id="accountForm">
       <label>🔐 Senha da ficha
         <input id="sheetPassword" type="password" autocomplete="current-password" maxlength="64" placeholder="Sua senha"></label>
-      <p class="muted small">Entre com seu <strong>nome de jogador + senha</strong>: o login abre a tela <strong>👥 Meus personagens</strong>, com as fichas salvas na sua conta — nível, XP, foto, pet e edições exatamente de onde parou. As fichas dos outros jogadores só aparecem dentro da sala.</p>
+      <p class="muted small">O login só funciona se a sua conta já existir neste servidor. Entre com seu <strong>nome de jogador + senha</strong>: abre a tela <strong>👥 Meus personagens</strong>, com as fichas salvas na sua conta. Ainda não tem conta? Use <strong>✨ Criar conta</strong> aqui em cima — depois de criar, você importa ou cria seu personagem.</p>
       <div class="row wrap">
         <button id="accountSheetsBtn" class="btn gold" type="button">🔐 Entrar e ver meus personagens</button>
       </div>
       <p class="muted small" id="accountLoginStatus"></p>
+    </div>
+    <div id="signupForm" hidden>
+      <h3 class="serif">✨ Criar conta</h3>
+      <p class="muted small">Primeiro a conta, depois o personagem: crie sua conta com o <strong>nome de jogador</strong> (acima) e uma senha. Assim que ela for salva, você escolhe <strong>📥 Importar ficha</strong> ou <strong>🧙 Criar personagem</strong> — ele fica vinculado a esta conta, e o login passa a funcionar.</p>
+      <div class="grid2">
+        <label>Crie sua senha (letras, números e símbolos)
+          <input id="signupPassword" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
+        <label>Repita a senha
+          <input id="signupPassword2" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
+      </div>
+      <div class="row wrap">
+        <button id="createAccountBtn" class="btn gold" type="button">✨ Criar minha conta</button>
+      </div>
+      <p class="muted small" id="signupStatus"></p>
+      <p class="muted small">⚠️ A hospedagem gratuita pode apagar os dados do servidor num reinício/redeploy. Se isso acontecer, a conta some junto (não é a sua senha): crie a conta de novo aqui e importe o backup da sua ficha salvo no computador.</p>
     </div>
     <div id="myCharactersScreen" hidden>
       <h3 class="serif">👥 Meus personagens</h3>
@@ -209,7 +223,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.5</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.8</span></p>
     </footer>
   </div>
 </section>
@@ -431,12 +445,12 @@
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
 <script src="/creator-sound.js?v=7"></script>
-<script src="/app.js?v=12"></script>
+<script src="/app.js?v=13"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.5</span>
+    <span class="game-version" data-game-version>Beta 1.8</span>
   </footer>
 </body>
 </html>

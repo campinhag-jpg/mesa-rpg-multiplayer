@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.5';
+const GAME_VERSION = 'Beta 1.8';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -204,20 +204,19 @@ if (params.get('sala')) { setMode('join'); $('#roomCode').value = params.get('sa
 function setEntryMode(m) {
   entryMode = m;
   $('#entryAccount').classList.toggle('active', m === 'account');
-  $('#entryCreate').classList.toggle('active', m === 'create');
-  $('#entryImport').classList.toggle('active', m === 'import');
+  $('#entrySignup').classList.toggle('active', m === 'signup');
   $('#accountForm').hidden = m !== 'account';
+  $('#signupForm').hidden = m !== 'signup';
   $('#creatorForm').hidden = m !== 'create';
   $('#newCharForm').hidden = m !== 'import';
   const mine = $('#myCharactersScreen'); if (mine) mine.hidden = true;
   if (m === 'create') window.MesaCreator?.render();
   $('#loginError').textContent = (m === 'create' && !window.MesaCreator)
-    ? 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Dê Ctrl+F5; se continuar, use “Importar ficha nova” e preencha a prévia manualmente — você não fica travado.'
+    ? 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Dê Ctrl+F5; se continuar, use “📥 Importar ficha” em Meus personagens e preencha a prévia manualmente — você não fica travado.'
     : '';
 }
 $('#entryAccount').onclick = () => setEntryMode('account');
-$('#entryCreate').onclick = () => { accountSheetAction = null; replaceAccountCharId = null; setEntryMode('create'); };
-$('#entryImport').onclick = () => { accountSheetAction = null; replaceAccountCharId = null; setEntryMode('import'); };
+$('#entrySignup').onclick = () => { accountSheetAction = null; replaceAccountCharId = null; selectedAccountCharId = null; setEntryMode('signup'); };
 // 👥 Minhas fichas: mesma conta, várias fichas. A senha só vai para o
 // servidor conferir (HTTPS/WS da mesa); nada fica salvo no aparelho.
 function accountCredentials() {
@@ -226,6 +225,7 @@ function accountCredentials() {
 function showMyCharacters() {
   // Login conferido: abre a tela "Meus personagens" com as fichas da conta.
   $('#accountForm').hidden = true;
+  $('#signupForm').hidden = true;
   $('#creatorForm').hidden = true;
   $('#newCharForm').hidden = true;
   $('#myCharactersScreen').hidden = false;
@@ -271,8 +271,12 @@ async function downloadAccountSheet(charId) {
 }
 function renderAccountSheets() {
   const list = $('#accountSheetsList');
+  $('#accountNewCreateBtn').textContent = accountSheetsCache.length
+    ? '➕ Criar outro personagem nesta conta' : '🧙 Criar personagem';
+  $('#accountNewImportBtn').textContent = accountSheetsCache.length
+    ? '📥 Importar outra ficha nesta conta' : '📥 Importar ficha';
   if (!accountSheetsCache.length) {
-    $('#accountSheetsStatus').textContent = 'Sua conta existe, mas está sem personagem ainda. Crie ou importe um pelos botões abaixo — ele fica salvo neste login.';
+    $('#accountSheetsStatus').textContent = 'Conta pronta ✅ Agora importe sua ficha ou crie seu personagem pelos botões abaixo — ele fica vinculado a esta conta.';
     list.innerHTML = ''; return;
   }
   $('#accountSheetsStatus').textContent = accountSheetsCache.length === 1
@@ -337,6 +341,32 @@ async function deleteAccountSheet(charId) {
     toast(`🗑️ Ficha de ${j.deletedName} apagada. Sua conta continua ativa.`);
   } catch (e) { $('#accountSheetsStatus').textContent = e.message; }
 }
+async function createAccount() {
+  const playerName = $('#playerName').value.trim();
+  const pin = $('#signupPassword').value.trim();
+  const status = $('#signupStatus');
+  if (!playerName) { status.textContent = 'Digite seu nome de jogador primeiro (campo acima).'; return; }
+  if (!validPasswordClient(pin)) { status.textContent = PASSWORD_HINT_CLIENT; return; }
+  if (pin !== $('#signupPassword2').value.trim()) { status.textContent = 'As duas senhas não conferem. Digite a mesma senha nos dois campos.'; return; }
+  status.textContent = 'Criando e salvando sua conta…';
+  try {
+    const res = await fetch('/api/account/create', { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ playerName, password: pin }) });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || 'Não consegui criar a conta.');
+    $('#sheetPassword').value = pin;
+    accountSheetsCache = j.sheets || [];
+    selectedAccountCharId = null; accountSheetAction = null; replaceAccountCharId = null;
+    entryMode = 'account';
+    $('#entryAccount').classList.add('active'); $('#entrySignup').classList.remove('active');
+    showMyCharacters();
+    $('#accountSheetsStatus').textContent =
+      'Conta criada e salva ✅ Agora importe sua ficha ou crie seu personagem — ele fica vinculado a esta conta, e da próxima vez o login recupera tudo sem reimportar.';
+    toast('✨ Conta criada! Agora importe ou crie seu personagem.');
+  } catch (e) { status.textContent = e.message; $('#loginError').textContent = e.message; }
+}
+$('#createAccountBtn').onclick = createAccount;
 $('#accountSheetsBtn').onclick = fetchAccountSheets;
 $('#myCharactersBackBtn').onclick = () => { selectedAccountCharId = null; setEntryMode('account'); };
 $('#accountNewCreateBtn').onclick = () => startAccountSheet('create');
@@ -453,6 +483,13 @@ $('#enterBtn').onclick = () => {
   window.MesaSound?.start(); // desbloqueia a ambientação dentro do toque
   const playerName = $('#playerName').value.trim();
   if (!playerName) { $('#loginError').textContent = 'Diga seu nome de jogador.'; return; }
+  if (entryMode === 'signup') { createAccount(); return; }
+  if ((entryMode === 'create' || entryMode === 'import') && !accountSheetAction) {
+    // Personagem só depois da conta: criar conta ou fazer login primeiro.
+    $('#loginError').textContent = 'Primeiro crie sua conta em “✨ Criar conta” (ou entre em “🔐 Já tenho conta”). Depois você importa ou cria o personagem vinculado a ela.';
+    setEntryMode('signup');
+    return;
+  }
   if (entryMode === 'create') {
     // validate() devolve '' quando está tudo certo — nunca usar || aqui,
     // senão o sucesso vira "indisponível" (bug ao vivo do Bárbaro loriliro).
@@ -551,7 +588,7 @@ function onMessage(m) {
     if (pendingJoin && confirm(`A senha confere com a ficha antiga de ${m.charName}.\n\nEssa ficha é sua, ${pendingJoin.playerName}?`)) {
       send({ ...pendingJoin, confirmBind: m.charId });
     } else {
-      $('#loginError').textContent = 'Tudo bem — nenhuma ficha foi vinculada. Confira seu nome de jogador e senha, ou use “Importar ficha nova”.';
+      $('#loginError').textContent = 'Tudo bem — nenhuma ficha foi vinculada. Confira seu nome de jogador e senha, ou crie sua conta em “✨ Criar conta” e importe sua ficha.';
     }
     return;
   }
@@ -1246,7 +1283,7 @@ function render() {
           onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}';${p.kind === 'pet' ? "this.classList.add('pet-fallback-art')" : ''}">
         <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}
         ${isHost() && (p.kind === 'npc' || p.kind === 'creature') && p.id && !String(p.id).startsWith('player-')
-          ? `<button class="btn dark small" type="button" data-npc-photo="${esc(p.id)}" data-npc-name="${esc(p.name)}" title="Enviar foto manual deste NPC (enquadrada automaticamente)">📷 Foto manual</button>` : ''}
+          ? `<button class="btn dark small" type="button" data-npc-photo="${esc(p.id)}" data-npc-name="${esc(p.name)}" title="Enviar a foto oficial deste NPC (enquadrada automaticamente; nunca regenerada por cima)">📷 Enviar foto oficial</button>` : ''}
         </figcaption>
       </figure>`).join('') : '';
   }
@@ -1575,7 +1612,7 @@ function renderCampaignBox() {
   const completed = mission.completedMissions || [];
   const completedIds = completed.map((x) => x.id || x.title).join(',');
   const sig = [current.id, state.phase, host, completedIds, mission.finished, mission.objectiveDone,
-    mission.generatedMission?.id || '', snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
+    mission.generatedMission?.id || '', snaps.map((x) => x.id + ':' + x.createdAt + ':' + (x.status || '')).join(',')].join('|');
   if (sig === lastCampaignSig) return; // não apaga o que o anfitrião está digitando
   lastCampaignSig = sig;
   const status = mission.finished
@@ -1598,11 +1635,13 @@ function renderCampaignBox() {
        <ul class="saga-history">${completed.map((x) => `<li>✅ ${esc(x.title)} — finalizada</li>`).join('')}</ul>`
     : '<p class="muted small">🏆 Nenhuma missão concluída ainda — a primeira é a dos goblins de Pedra Alta.</p>';
   const savedHtml = host ? `
-    <h4>💾 Saves da saga / em andamento</h4>
+    <h4>💾 Saves da saga</h4>
     <p class="muted small">Saiu no meio? Salve e continue depois exatamente de onde parou — cena, objetivo,
     descobertas, NPCs, correções aprendidas, fichas/XP e turno — <strong>mesmo em sala nova</strong>.
     ⚠️ Na hospedagem gratuita, um reinício/redeploy pode apagar os saves do servidor:
-    exporte o save em arquivo e guarde no seu computador para não perder a saga.</p>
+    exporte o save em arquivo e guarde no seu computador para não perder a saga.
+    Só a missão atual aparece como <strong>em andamento</strong>; save de missão já
+    finalizada fica marcado como antigo e nunca se apresenta como missão atual.</p>
     <div class="row wrap">
       <input id="campaignSaveName" placeholder="Nome do save (opcional — ex.: antes da dungeon)" maxlength="80">
       <button class="btn gold" id="saveCampaignBtn" type="button">💾 Salvar campanha</button>
@@ -1612,13 +1651,14 @@ function renderCampaignBox() {
     </div>
     ${snaps.length ? snaps.map((x) => `
       <div class="save-row"><div class="save-info">
-        <strong>${x.auto ? '⏳ ' : '💾 '}${esc(x.name)}</strong>
+        <strong>${x.status === 'old-finished' ? '✅ ' : x.auto ? '⏳ ' : '💾 '}${esc(x.name)}</strong>
+        <br><span class="muted small"><strong>${esc(x.statusLabel || (x.auto ? '⏳ Em andamento' : '💾 Save manual'))}</strong></span>
         <br><span class="muted small">${esc(x.campaignTitle)} · ${esc(x.region)} · cena “${esc(x.sceneTitle)}” ·
         ${new Date(x.createdAt).toLocaleString('pt-BR')} · ${x.characters} ficha(s)${x.turnCharName ? ` · turno de ${esc(x.turnCharName)}` : ''}
         ${x.discoveries ? ` · ${x.discoveries} descoberta(s)` : ''}</span>
         <br><span class="muted small">🎯 ${esc(x.objective)}</span></div>
         <div class="row wrap save-actions">
-          <button class="btn gold small" type="button" data-snap-restore="${x.id}" data-name="${esc(x.name)}">▶️ Continuar</button>
+          <button class="btn gold small" type="button" data-snap-restore="${x.id}" data-name="${esc(x.name)}" data-status="${esc(x.status || '')}">${x.status === 'old-finished' ? '▶️ Revisitar save antigo' : '▶️ Continuar'}</button>
           <button class="btn dark small" type="button" data-snap-export="${x.id}">⬇️ Exportar</button>
           <button class="btn dark small danger" type="button" data-snap-delete="${x.id}" data-name="${esc(x.name)}">🗑️ Apagar</button>
         </div></div>`).join('')
@@ -1673,7 +1713,10 @@ function renderCampaignBox() {
     };
   }
   box.querySelectorAll('[data-snap-restore]').forEach((b) => b.onclick = () => {
-    if (confirm(`Continuar "${b.dataset.name}" de onde parou? Cena, fichas/XP e turno voltam àquele ponto.`)) {
+    const oldSave = b.dataset.status === 'old-finished';
+    if (confirm(oldSave
+      ? `"${b.dataset.name}" é um save antigo de missão já finalizada, não a missão atual. Revisitar mesmo assim? Cena, fichas/XP e turno voltam àquele ponto.`
+      : `Continuar "${b.dataset.name}" de onde parou? Cena, fichas/XP e turno voltam àquele ponto.`)) {
       lastCampaignSig = '';
       hostSave('snapshot_restore', { snapshotId: b.dataset.snapRestore, confirm: true });
     }
@@ -1748,11 +1791,11 @@ function renderLibraryBox() {
       <p class="muted small">👇 As ações de cada ficha (zerar/ajustar XP, nível, resetar, renomear, duplicar, apagar, senha)
       ficam logo abaixo, em <strong>Todas as fichas</strong>, aqui em Configurações — a aba Personagens mostra só quem está na sessão.</p>
       <h4>📷 Fotos manuais de NPCs</h4>
-      <p class="muted small">Se a imagem gerada de um NPC ficar ruim, clique nele no quadro da cena (📷 Foto manual) ou envie aqui: o sistema enquadra no rosto sozinho e a foto vira oficial — nunca é regenerada por cima. Vale também para NPCs descobertos nas missões geradas.</p>
+      <p class="muted small">Se a imagem gerada de um NPC ficar ruim, clique em 📷 Enviar foto oficial no quadro da cena ou envie aqui: o sistema enquadra no rosto sozinho e a foto vira oficial — nunca é regenerada por cima. Vale também para NPCs descobertos nas missões geradas.</p>
       <div class="row wrap">${[...(state.scene?.npcs || []), ...(state.mission?.discoveredNpcs || []).map((n) => ({ id: n.id, name: n.name }))]
         .filter((n, i, a) => n.id && a.findIndex((x) => x.id === n.id) === i)
         .map((n) => `<span class="muted small">${esc(n.name)}${(state.mission?.npcPhotos || []).includes(n.id) ? ' (foto manual ✅)' : ''}:
-          <button class="btn dark small" type="button" data-host-npc-photo="${esc(n.id)}" data-npc-name="${esc(n.name)}">📷 Enviar/trocar</button>
+          <button class="btn dark small" type="button" data-host-npc-photo="${esc(n.id)}" data-npc-name="${esc(n.name)}">📷 Enviar foto oficial de ${esc(n.name)}</button>
           ${(state.mission?.npcPhotos || []).includes(n.id) ? `<button class="btn dark small danger" type="button" data-host-npc-photo-remove="${esc(n.id)}">🗑️ Remover</button>` : ''}</span>`).join('')
         || '<span class="muted small">Nenhum NPC na cena agora.</span>'}</div>
       <h4>💾 Saves nomeados da mesa</h4>
