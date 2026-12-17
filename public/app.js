@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.8';
+const GAME_VERSION = 'Beta 1.9';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -180,7 +180,11 @@ async function loadServerStatus() {
   try {
     const j = await (await fetch('/api/characters')).json();
     const st = j.persistence || {};
-    if (st.recoveredFiles?.length)
+    if (st.database?.connected)
+      box.textContent = `🗄️ Banco de dados externo ligado (${st.database.provider || 'Postgres'}): contas, fichas e saves sobrevivem a reinícios do servidor. Mesmo assim, baixe de vez em quando o backup da sua ficha em Configurações → 💾 Salvar minha ficha no computador.`;
+    else if (st.database?.configured)
+      box.textContent = '⚠️ O banco de dados externo está configurado, mas não conectou agora — a mesa segue salvando no servidor, e um reinício da hospedagem gratuita pode apagar os dados. Avise o anfitrião e baixe o backup da sua ficha em Configurações → 💾 Salvar minha ficha no computador.';
+    else if (st.recoveredFiles?.length)
       box.textContent = '🛟 O servidor recuperou os dados salvos de um backup interno após um reinício. Suas contas e fichas devem estar de volta — entre normalmente e, por segurança, baixe o backup da sua ficha em Configurações.';
     else if (st.noSavedAccounts)
       box.textContent = '⚠️ Este servidor está sem nenhuma conta salva. Se você já tinha conta/ficha aqui, a hospedagem gratuita provavelmente reiniciou e apagou os dados (não é a sua senha). Recrie a conta ou restaure sua ficha em “Importar ficha” com o arquivo salvo no computador. Depois de entrar, baixe o backup da ficha em Configurações → 💾 Salvar minha ficha no computador.';
@@ -569,6 +573,7 @@ $('#enterBtn').onclick = () => {
     } else {
       base.sheetPassword = $('#sheetPassword').value.trim();
       if (selectedAccountCharId) base.characterId = selectedAccountCharId;
+      if (selectedAccountCharId) base.resumeSaga = true; // sala nova continua a conversa da ficha
     } // servidor acha a ficha pela conta (nome + senha)
     if (accountSheetAction && entryMode !== 'account') {
       base.existingAccount = true;
@@ -582,6 +587,16 @@ $('#enterBtn').onclick = () => {
   ws.onclose = () => { if (!leavingRoom) toast('Conexão caiu. Recarregue a página para voltar à sala.'); };
 };
 
+// Confirmação em dois cliques no próprio botão (sem confirm() do
+// navegador, que pode não aparecer/não navegar em alguns aparelhos):
+// primeiro clique arma, segundo clique executa.
+function armConfirmButton(b, armedText, fn) {
+  if (b.dataset.armed === '1') { b.dataset.armed = ''; fn(); return; }
+  const original = b.textContent;
+  b.dataset.armed = '1'; b.textContent = armedText;
+  toast('Toque de novo no mesmo botão para confirmar.');
+  setTimeout(() => { if (b.dataset.armed === '1') { b.dataset.armed = ''; b.textContent = original; } }, 5000);
+}
 function onMessage(m) {
   if (m.type === 'login_confirm') {
     // Ficha antiga sem vínculo: só vincula se a pessoa confirmar que é dela.
@@ -602,6 +617,13 @@ function onMessage(m) {
   if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text);
     if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
   if (m.type === 'left_room') { finishLeaveRoom(m.text); return; }
+  if (m.type === 'snapshot_restored') {
+    lastCampaignSig = '';
+    document.querySelector('#tabs .tab[data-tab="campanha"]')?.click();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    toast(m.text || '▶️ Save restaurado — a conversa continua na aba Jogo.');
+    return;
+  }
   if (m.type === 'resume_failed') {
     clearSession(); me = null;
     $('#loginScreen').hidden = false; $('#tableScreen').hidden = true;
@@ -780,9 +802,13 @@ function finishNarration() {
   window.MesaSound?.duck(false); // ambiente volta ao volume normal
   playNextNarration();
 }
+function readPlayerActionsEnabled() {
+  try { return localStorage.getItem('mesaReadPlayerActions') !== '0'; } catch { return true; }
+}
 function playNextNarration() {
   if (narrationPlaying || !narrationQueue.length) return;
   const n = narrationQueue.shift();
+  if (n.kind === 'player-action' && !readPlayerActionsEnabled()) { playNextNarration(); return; }
   narrationPlaying = true;
   window.MesaSound?.duck(true); // ambiente abaixa para não cobrir a voz do Mestre
   currentNarrationId = n.id;
@@ -1017,6 +1043,18 @@ function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, s
   };
   return { stop: () => { if (listening || wantListening) stop(); } };
 }
+{
+  const toggle = document.getElementById('readPlayerActionsToggle');
+  if (toggle) {
+    toggle.checked = readPlayerActionsEnabled();
+    toggle.onchange = () => {
+      try { localStorage.setItem('mesaReadPlayerActions', toggle.checked ? '1' : '0'); } catch {}
+      toast(toggle.checked
+        ? '🎙️ Narrador vai ler a frase escrita pelo jogador antes da reação.'
+        : '🔇 Leitura da frase do jogador desligada neste aparelho.');
+    };
+  }
+}
 const voiceAction = setupVoiceInput('micActionBtn', 'actionText', 'micActionStatus',
   { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendActionBtn' });
 const voiceAsk = setupVoiceInput('micAskBtn', 'askText', 'micAskStatus');
@@ -1095,11 +1133,13 @@ function finishLeaveRoom(message) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
   toast(message || 'Você saiu da sala. Sua ficha ficou salva — volte quando quiser com seu login e senha.');
 }
-function leaveRoom() {
+function leaveRoom(ev) {
   if (!me || leavingRoom) return;
-  const myChar = state?.characters[state.players[me.playerId]?.charId];
-  const charName = myChar?.name || 'seu personagem';
-  if (!confirm(`Sair da sala ${me.code}?\n\nA ficha de ${charName} fica salva exatamente como está e o personagem não será apagado. Você volta para a tela inicial e pode retornar com seu login, senha e o código da sala.`)) return;
+  const btn = ev?.currentTarget;
+  if (btn && btn.dataset.armed !== '1') {
+    armConfirmButton(btn, '⚠️ Clique de novo para sair (ficha fica salva)', () => leaveRoom());
+    return;
+  }
   leavingRoom = true;
   document.querySelectorAll('.leave-room-btn').forEach((b) => { b.disabled = true; b.textContent = '⏳ Saindo…'; });
   stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer);
@@ -1108,7 +1148,7 @@ function leaveRoom() {
     leaveRoomTimer = setTimeout(() => finishLeaveRoom(), 2500); // sem confirmação, sai mesmo assim
   } else finishLeaveRoom();
 }
-document.querySelectorAll('.leave-room-btn').forEach((b) => b.onclick = leaveRoom);
+document.querySelectorAll('.leave-room-btn').forEach((b) => b.onclick = (ev) => leaveRoom(ev));
 document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#tabs .tab').forEach((x) => x.classList.toggle('active', x === b));
   document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
@@ -1714,12 +1754,11 @@ function renderCampaignBox() {
   }
   box.querySelectorAll('[data-snap-restore]').forEach((b) => b.onclick = () => {
     const oldSave = b.dataset.status === 'old-finished';
-    if (confirm(oldSave
-      ? `"${b.dataset.name}" é um save antigo de missão já finalizada, não a missão atual. Revisitar mesmo assim? Cena, fichas/XP e turno voltam àquele ponto.`
-      : `Continuar "${b.dataset.name}" de onde parou? Cena, fichas/XP e turno voltam àquele ponto.`)) {
+    armConfirmButton(b, oldSave ? '⚠️ Revisitar save antigo? Clique de novo' : '⚠️ Continuar daqui? Clique de novo', () => {
       lastCampaignSig = '';
       hostSave('snapshot_restore', { snapshotId: b.dataset.snapRestore, confirm: true });
-    }
+      toast(`▶️ Restaurando "${b.dataset.name}"…`);
+    });
   });
   box.querySelectorAll('[data-snap-export]').forEach((b) => b.onclick = () =>
     hostSave('snapshot_export', { snapshotId: b.dataset.snapExport }));
@@ -1911,8 +1950,10 @@ function bindHostSaves() {
     toast('💾 Criando save nomeado da mesa…');
   };
   document.querySelectorAll('[data-snap-restore]').forEach((b) => b.onclick = () => {
-    if (confirm(`Restaurar o save "${b.dataset.name}"? Fichas e campanha voltam àquele ponto.`))
+    armConfirmButton(b, '⚠️ Restaurar? Clique de novo', () => {
       hostSave('snapshot_restore', { snapshotId: b.dataset.snapRestore, confirm: true });
+      toast(`▶️ Restaurando "${b.dataset.name}"…`);
+    });
   });
   document.querySelectorAll('[data-snap-delete]').forEach((b) => b.onclick = () => {
     if (confirm(`Apagar o save "${b.dataset.name}"?`))

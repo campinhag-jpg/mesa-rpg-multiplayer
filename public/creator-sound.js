@@ -339,9 +339,9 @@
   // lentos, despertar mais leve. Papagaio falando continua exceção: na
   // entrada/ajuda ele fala na fila de voz, sem guincho por cima.
   const PET_SOUND_PROFILES = {
-    urso:        { label: 'rugido real de urso-pardo', file: '/sons/urso.mp3', vol: 0.95 },
+    urso:        { label: 'rugido real de urso-pardo/grizzly', file: '/sons/urso.mp3', vol: 0.95 },
     lobo:        { label: 'uivo real de lobos', file: '/sons/lobo.mp3', vol: 0.8 },
-    aguia:       { label: 'grito real de águia-careca', file: '/sons/aguia.mp3', vol: 0.9 },
+    aguia:       { label: 'grito clássico de águia americana (gavião-de-cauda-vermelha)', file: '/sons/aguia.mp3', vol: 0.9 },
     gaviao:      { label: 'grito real de gavião', file: '/sons/gaviao.mp3', vol: 0.85 },
     cachorro:    { label: 'latido grave real de cão grande', file: '/sons/cachorro.mp3', vol: 0.9 },
     gato:        { label: 'miado real de gato', file: '/sons/gato.mp3', vol: 0.85 },

@@ -7,7 +7,7 @@
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
 <link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
 <link rel="preload" href="/mapa-verkalis.jpg" as="image" type="image/jpeg">
-<link rel="stylesheet" href="/style.css?v=13">
+<link rel="stylesheet" href="/style.css?v=14">
 </head>
 <body>
 <!-- TELA DE ENTRADA / LOGIN -->
@@ -32,7 +32,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.8</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.9</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -223,7 +223,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.8</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.9</span></p>
     </footer>
   </div>
 </section>
@@ -407,6 +407,8 @@
         <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
         <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
       </div>
+      <label class="sound-toggle"><input id="readPlayerActionsToggle" type="checkbox" checked> 🎙️ Narrador lê em voz alta a frase que o jogador escreveu, antes da reação do Mestre</label>
+      <p class="muted small">Vale para o seu aparelho: desligue aqui se não quiser ouvir a leitura da ação/fala digitada. A narração seguinte nunca sobrepõe a leitura.</p>
     </div>
     <div class="card" id="soundCard">
       <h3>🎵 Ambientação sonora</h3>
@@ -445,12 +447,12 @@
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
 <script src="/creator-sound.js?v=7"></script>
-<script src="/app.js?v=13"></script>
+<script src="/app.js?v=14"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.8</span>
+    <span class="game-version" data-game-version>Beta 1.9</span>
   </footer>
 </body>
 </html>
