@@ -1,13 +1,22 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
+// Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.2).
+const GAME_VERSION = 'Beta 1.1';
 const $ = (s) => document.querySelector(s);
+document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '', myPhotoFocus = null, pendingJoin = null;
-let hostSaves = null; // painel do anfitrião (só ele recebe do servidor)
+let hostSaves = null;
+let restoredSheet = null;
+let selectedAccountCharId = null; // ficha escolhida em 👥 Minhas fichas
+let accountSheetAction = null; // 'new' | 'replace' na mesma conta
+let replaceAccountCharId = null;
+let accountSheetsCache = []; // ficha completa restaurada do arquivo salvo no computador // painel do anfitrião (só ele recebe do servidor)
 let expandedChars = null; // fichas expandidas na lista compacta (null = ainda não inicializou)
 let charFilter = ''; // busca por nome do personagem ou do jogador
 let audioEl = null, speaking = false, currentNarrationId = null, startRequested = false;
 let deviceSpeechSeq = 0; // invalida a fila de frases da voz do aparelho ao parar
 let leavingRoom = false, leaveRoomTimer = null; // saída intencional da sala
+let selectedTargetKey = null; // alvo clicado no seletor 🎯 (cancelar limpa, sem enviar nada)
 
 // Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
 const DEFAULT_ART = {
@@ -135,14 +144,122 @@ function setEntryMode(m) {
     : '';
 }
 $('#entryAccount').onclick = () => setEntryMode('account');
-$('#entryCreate').onclick = () => setEntryMode('create');
-$('#entryImport').onclick = () => setEntryMode('import');
+$('#entryCreate').onclick = () => { accountSheetAction = null; replaceAccountCharId = null; setEntryMode('create'); };
+$('#entryImport').onclick = () => { accountSheetAction = null; replaceAccountCharId = null; setEntryMode('import'); };
+// 👥 Minhas fichas: mesma conta, várias fichas. A senha só vai para o
+// servidor conferir (HTTPS/WS da mesa); nada fica salvo no aparelho.
+function accountCredentials() {
+  return { playerName: $('#playerName').value.trim(), password: $('#sheetPassword').value.trim() };
+}
+async function fetchAccountSheets() {
+  const cred = accountCredentials();
+  if (!cred.playerName) { $('#accountSheetsStatus').textContent = 'Digite seu nome de jogador primeiro.'; return null; }
+  if (!cred.password) { $('#accountSheetsStatus').textContent = 'Digite a senha da sua conta para ver suas fichas.'; return null; }
+  $('#accountSheetsStatus').textContent = 'Conferindo sua conta…';
+  try {
+    const res = await fetch('/api/account/sheets', { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(cred) });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || 'Nome ou senha não conferem.');
+    accountSheetsCache = j.sheets || [];
+    renderAccountSheets();
+    return accountSheetsCache;
+  } catch (e) {
+    $('#accountSheetsStatus').textContent = e.message;
+    $('#accountSheetsList').innerHTML = '';
+    return null;
+  }
+}
+function renderAccountSheets() {
+  const list = $('#accountSheetsList');
+  if (!accountSheetsCache.length) {
+    $('#accountSheetsStatus').textContent = 'Sua conta existe, mas está sem ficha. Crie ou importe uma ficha nesta conta pelos botões acima.';
+    list.innerHTML = ''; return;
+  }
+  $('#accountSheetsStatus').textContent = accountSheetsCache.length === 1
+    ? 'Você tem 1 ficha nesta conta. Toque em “Continuar com esta” e depois no botão de entrar, ou crie outra ficha.'
+    : `Você tem ${accountSheetsCache.length} fichas nesta conta. Escolha com qual quer entrar.`;
+  list.innerHTML = accountSheetsCache.map((c) => `
+    <div class="import-box">
+      <strong>${esc(c.name)}</strong> <span class="muted small">${esc([c.species, c.cls, c.subclass].filter(Boolean).join(' · '))} · nível ${c.level} · ${c.xp} XP${c.petName ? ` · 🐾 ${esc(c.petName)}` : ''}</span>
+      <div class="row wrap">
+        <button class="btn ${selectedAccountCharId === c.id ? 'gold' : 'dark'} small" type="button" data-account-choose="${esc(c.id)}">${selectedAccountCharId === c.id ? '✅ Ficha escolhida' : '▶ Continuar com esta'}</button>
+        <button class="btn dark small" type="button" data-account-replace-create="${esc(c.id)}">✏️ Substituir criando</button>
+        <button class="btn dark small" type="button" data-account-replace-import="${esc(c.id)}">📥 Substituir importando</button>
+        <button class="btn dark small danger" type="button" data-account-delete="${esc(c.id)}">🗑️ Apagar esta ficha</button>
+      </div>
+    </div>`).join('');
+  list.querySelectorAll('[data-account-choose]').forEach((b) => b.onclick = () => {
+    selectedAccountCharId = b.dataset.accountChoose;
+    accountSheetAction = null; replaceAccountCharId = null;
+    renderAccountSheets();
+    const c = accountSheetsCache.find((x) => x.id === selectedAccountCharId);
+    $('#accountSheetsStatus').textContent = `✅ ${c?.name || 'Ficha'} escolhida. Agora toque no botão de entrar/criar sala abaixo.`;
+  });
+  list.querySelectorAll('[data-account-replace-create]').forEach((b) => b.onclick = () => startAccountSheet('create', b.dataset.accountReplaceCreate));
+  list.querySelectorAll('[data-account-replace-import]').forEach((b) => b.onclick = () => startAccountSheet('import', b.dataset.accountReplaceImport));
+  list.querySelectorAll('[data-account-delete]').forEach((b) => b.onclick = () => deleteAccountSheet(b.dataset.accountDelete));
+}
+async function startAccountSheet(entry, replaceId = null) {
+  const sheets = accountSheetsCache.length ? accountSheetsCache : await fetchAccountSheets();
+  if (!sheets) return;
+  const { password } = accountCredentials();
+  accountSheetAction = replaceId ? 'replace' : 'new';
+  replaceAccountCharId = replaceId;
+  selectedAccountCharId = null;
+  if (entry === 'create') { $('#crPassword').value = password; $('#crPassword2').value = password; }
+  else { $('#ncPassword').value = password; $('#ncPassword2').value = password; }
+  setEntryMode(entry);
+  const old = sheets.find((c) => c.id === replaceId);
+  $('#loginError').textContent = replaceId
+    ? `✏️ Você vai substituir a ficha de ${old?.name || 'seu personagem'} mantendo o mesmo login e senha. Monte/importe a ficha nova e toque em entrar — a ficha antiga só é trocada ao confirmar a entrada.`
+    : '➕ Você vai criar uma ficha nova na sua conta atual, com o mesmo login e senha. Suas outras fichas continuam salvas.';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+async function deleteAccountSheet(charId) {
+  const c = accountSheetsCache.find((x) => x.id === charId);
+  if (!c) return;
+  if (!confirm(`Apagar a ficha de ${c.name} para sempre?\n\nSua conta e suas outras fichas continuam existindo. Isso não tem volta.`)) return;
+  const typed = prompt(`Para confirmar, digite o nome exato do personagem:\n${c.name}`);
+  if (typed === null) return;
+  try {
+    const res = await fetch('/api/account/delete-sheet', { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...accountCredentials(), characterId: charId, confirmName: typed }) });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || 'Não consegui apagar essa ficha.');
+    accountSheetsCache = j.sheets || [];
+    if (selectedAccountCharId === charId) selectedAccountCharId = null;
+    renderAccountSheets();
+    toast(`🗑️ Ficha de ${j.deletedName} apagada. Sua conta continua ativa.`);
+  } catch (e) { $('#accountSheetsStatus').textContent = e.message; }
+}
+$('#accountSheetsBtn').onclick = fetchAccountSheets;
+$('#accountNewCreateBtn').onclick = () => startAccountSheet('create');
+$('#accountNewImportBtn').onclick = () => startAccountSheet('import');
 let importFileDataUrl = '';
 $('#importFileBtn').onclick = () => $('#importFile').click();
-$('#importFile').onchange = (e) => {
+$('#importFile').onchange = async (e) => {
   const file = e.target.files[0];
-  importFileDataUrl = '';
+  importFileDataUrl = ''; restoredSheet = null;
   if (!file) return;
+  if (/\.json$/i.test(file.name) || file.type === 'application/json') {
+    try {
+      const data = JSON.parse(await file.text());
+      const character = data?.kind === 'character-sheet' ? data.character : null;
+      if (!character?.name) throw new Error('não é ficha');
+      restoredSheet = character;
+      fillSheetPreview(character);
+      if (data.playerName && !$('#playerName').value.trim()) $('#playerName').value = data.playerName;
+      if (character.photo?.startsWith('data:image/')) {
+        myPhoto = character.photo; myPhotoFocus = character.photoFocus || null;
+        $('#loginPhotoPreview').src = myPhoto; $('#loginPhotoRemove').hidden = false;
+      }
+      $('#importStatus').textContent = `✅ Ficha de ${character.name} restaurada do arquivo (nível ${character.level || 1}, ${character.xp || 0} XP, foto e inventário inclusos). Confira a prévia, digite a senha da sua conta abaixo e entre — se a conta já existir, a senha precisa conferir com ela.`;
+      toast('💾 Ficha restaurada do arquivo salvo!');
+    } catch { $('#importStatus').textContent = 'Esse JSON não é uma ficha salva pela mesa. Escolha o arquivo baixado em “Salvar minha ficha no computador”.'; }
+    e.target.value = ''; return;
+  }
   if (file.size > 5 * 1024 * 1024) { $('#importStatus').textContent = 'Arquivo grande demais: limite de 5 MB por ficha.'; e.target.value = ''; return; }
   const reader = new FileReader();
   reader.onload = () => {
@@ -261,7 +378,11 @@ $('#enterBtn').onclick = () => {
     } else if (entryMode === 'import') {
       const lines = (id) => $(id).value.split(/[\n;,]+/).map((x) => x.trim()).filter(Boolean);
       base.accountPassword = $('#ncPassword').value.trim();
-      base.newCharacter = { name: $('#ncName').value, species: $('#ncSpecies').value,
+      if (restoredSheet && $('#ncName').value.trim() === restoredSheet.name) {
+        base.restoreSheet = true;
+        base.newCharacter = { ...restoredSheet, photo: myPhoto || restoredSheet.photo,
+          photoFocus: myPhotoFocus || restoredSheet.photoFocus };
+      } else base.newCharacter = { name: $('#ncName').value, species: $('#ncSpecies').value,
         cls: $('#ncCls').value, subclass: $('#ncSubclass').value, level: +$('#ncLevel').value,
         hp: +$('#ncHp').value, maxHp: +$('#ncHp').value, ac: +$('#ncAc').value, init: +$('#ncInit').value,
         speed: +$('#ncSpeed').value,
@@ -295,7 +416,15 @@ $('#enterBtn').onclick = () => {
         allies: $('#ncAllies').value, notes: $('#ncNotes').value,
         background: $('#ncBackground').value, objective: $('#ncObjective').value,
         appearance: Object.fromEntries(APPEARANCE_KEYS.map((k) => [k, $('#ncApp-' + k)?.value || ''])), photo: myPhoto, photoFocus: myPhotoFocus };
-    } else { base.sheetPassword = $('#sheetPassword').value.trim(); } // servidor acha a ficha pela conta (nome + senha)
+    } else {
+      base.sheetPassword = $('#sheetPassword').value.trim();
+      if (selectedAccountCharId) base.characterId = selectedAccountCharId;
+    } // servidor acha a ficha pela conta (nome + senha)
+    if (accountSheetAction && entryMode !== 'account') {
+      base.existingAccount = true;
+      if (accountSheetAction === 'replace' && replaceAccountCharId)
+        base.replaceCharacterId = replaceAccountCharId;
+    }
     pendingJoin = mode === 'create' ? { type:'create_room', ...base } : { type:'join_room', code: $('#roomCode').value.trim().toUpperCase(), ...base };
     send(pendingJoin);
   };
@@ -313,6 +442,13 @@ function onMessage(m) {
     }
     return;
   }
+  if (m.type === 'account_sheets_choice') {
+    accountSheetsCache = m.sheets || [];
+    setEntryMode('account');
+    renderAccountSheets();
+    $('#loginError').textContent = m.text;
+    return;
+  }
   if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text);
     if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
   if (m.type === 'left_room') { finishLeaveRoom(m.text); return; }
@@ -324,12 +460,14 @@ function onMessage(m) {
     history.replaceState(null, '', `?sala=${m.code}`);
   }
   if (m.type === 'state') { state = m.state; render(); }
-  if (m.type === 'characters_export') {
+  if (m.type === 'characters_export' || m.type === 'my_character_export') {
     const blob = new Blob([JSON.stringify(m.data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = m.filename || 'fichas-mesa-rpg.json';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast('💾 Backup das fichas baixado! Guarde esse arquivo JSON.');
+    toast(m.type === 'my_character_export'
+      ? '💾 Sua ficha foi salva no computador! Para restaurar depois: tela inicial → Importar ficha → escolha esse arquivo.'
+      : '💾 Backup das fichas baixado! Guarde esse arquivo JSON.');
   }
   if (m.type === 'characters_imported') toast(`💾 ${m.count} ficha(s) restaurada(s) do backup!`);
   if (m.type === 'campaign_save_export') {
@@ -397,6 +535,8 @@ const DEVICE_VOICE_PROFILES = {
   troll: { pitch: 0.6, rate: 0.88 }, giant: { pitch: 0.5, rate: 0.84 },
   undead: { pitch: 0.6, rate: 0.82 }, elemental: { pitch: 0.7, rate: 0.88 },
   spirit: { pitch: 0.72, rate: 0.86 }, beast: { pitch: 0.62, rate: 0.94 },
+  // Papagaio no aparelho: bem agudo e rápido, ritmo de repetição.
+  parrot: { pitch: 1.9, rate: 1.18 },
 };
 function bestDeviceVoice(kind = 'narrator') {
   const voices = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith('pt'));
@@ -545,6 +685,8 @@ $('#testVoiceBtn').onclick = () => {
     { text: 'Na minha taverna, quem grita sou eu!', voice: 'female', speaker: 'Marta' },
     { text: 'Um goblin aponta a lança.', voice: 'narrator' },
     { text: 'Parado! Paga ou morre!', voice: 'monster', profile: 'goblin' },
+    { text: 'O papagaio Louro bate as asas.', voice: 'narrator' },
+    { text: 'Paga ou morre! Paga ou morre!', voice: 'parrot', profile: 'parrot', speaker: 'Louro' },
   ]);
 };
 
@@ -745,6 +887,7 @@ function finishLeaveRoom(message) {
   const socket = ws; ws = null;
   if (socket) { socket.onclose = null; socket.onmessage = null; try { socket.close(); } catch {} }
   me = null; state = null; pendingJoin = null; hostSaves = null;
+  selectedAccountCharId = null; accountSheetAction = null; replaceAccountCharId = null; accountSheetsCache = [];
   enteredTable = false; startRequested = false;
   expandedChars = null; charFilter = ''; editingSheetId = null; lastCampaignSig = '';
   document.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
@@ -898,11 +1041,21 @@ function render() {
   const myChar = state.characters[myPlayer?.charId];
   $('#meLabel').textContent = `${myPlayer?.name} (${myChar?.name})${isHost() ? ' · anfitrião' : ''}`;
   $('#objective').textContent = state.scene?.objective || '—';
+  const combatBtn = $('#startCombatBtn');
+  if (combatBtn) {
+    const available = !!state.combatAvailable;
+    combatBtn.disabled = !available;
+    combatBtn.textContent = available ? '⚔️ Entrar em combate'
+      : `⚔️ ${state.combatUnavailableReason || 'Sem inimigos por perto'}`;
+    combatBtn.title = available
+      ? 'Ameaça presente na cena: entrar em combate agora'
+      : 'O botão só habilita quando o narrador apresentar ameaça/inimigo por perto. Atacar alguém presente por escrito continua possível, com consequências.';
+  }
   // Quadro de cena: imagem gerada pela IA do jogo (cache no servidor),
   // com fallback local se o serviço de imagem falhar/demorar.
   const sceneImg = $('#sceneImage');
-  if (sceneImg && state.scene?.image && sceneImg.dataset.key !== state.scene.imageKey) {
-    sceneImg.dataset.key = state.scene.imageKey || '';
+  if (sceneImg && state.scene?.image && sceneImg.dataset.key !== `${state.scene.imageKey}|${state.scene.image}`) {
+    sceneImg.dataset.key = `${state.scene.imageKey}|${state.scene.image}`;
     // Fallback local bonito aparece NA HORA; a imagem gerada pela IA só
     // entra quando terminar de carregar (pré-carregada fora da tela).
     // Se falhar ou demorar demais, fica o fallback — nunca imagem quebrada,
@@ -943,6 +1096,30 @@ function render() {
           onerror="this.onerror=null;this.src='${esc(p.artFallback || '/aventureiro.svg')}'">
         <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}</figcaption>
       </figure>`).join('') : '';
+  }
+  const imgActions = $('#sceneImageActions');
+  if (imgActions) {
+    const generated = isHost() ? [
+      ...(scenePortraits.filter((x) => x.generated && x.imageKey)
+        .map((x) => ({ key: x.imageKey, name: x.name }))),
+      ...(!scenePortraits.length && state.scene?.imageGeneratedKey
+        ? [{ key: state.scene.imageGeneratedKey, name: state.scene.title || 'cenário' }] : []),
+    ] : [];
+    imgActions.hidden = !generated.length;
+    imgActions.innerHTML = generated.map((x) => `
+      <span class="muted small">🖼️ ${esc(x.name)}:</span>
+      <button class="btn dark small" type="button" data-approve-image="${x.key}">✅ Imagem boa (guardar)</button>
+      <button class="btn dark small" type="button" data-regenerate-image="${x.key}">🔄 Gerar outra</button>`).join('');
+    imgActions.querySelectorAll('[data-approve-image]').forEach((b) => b.onclick = () => {
+      send({ type: 'approve_image', imageKey: b.dataset.approveImage });
+      toast('✅ Imagem guardada: será reaproveitada sem gastar cota.');
+    });
+    imgActions.querySelectorAll('[data-regenerate-image]').forEach((b) => b.onclick = () => {
+      if (!confirm('Gerar outra imagem no lugar desta? Isso usa a cota de imagens de novo.')) return;
+      generatedImageCache.clear();
+      send({ type: 'regenerate_image', imageKey: b.dataset.regenerateImage });
+      toast('🔄 Gerando outra imagem…');
+    });
   }
   const sceneNpcs = state.scene?.npcs || [];
   const sceneNpcBox = $('#sceneNpcs');
@@ -1030,7 +1207,10 @@ function render() {
   renderCampaignBox();
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
     `<span class="pill">${avatar(c)}<strong title="${esc(c.name)}">${esc(shortCharName(c.name))}</strong>
-     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.dead ? ' · 💀 MORTO' : c.hp <= 0 ? (c.stable ? ' · 🩹 estabilizado' : ' · 💀 caído') : ''}${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}</span>`).join('');
+     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.dead ? ' · 💀 MORTO' : c.hp <= 0 ? (c.stable ? ' · 🩹 estabilizado' : ' · 💀 caído') : ''}${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}${c.pet ? ` · ${esc(c.pet.icon)} ${esc(c.pet.name)} ${c.pet.hp}/${c.pet.maxHp} PV${c.pet.hp <= 0 ? ' (inconsciente)' : ''}` : ''}</span>`) .join('')
+    + (state.story?.companions || []).map((c) =>
+      `<span class="pill" title="${esc(c.ability || '')}">🤝 <strong>${esc(c.short || c.name)}</strong> (aliado NPC)
+       <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · CA ${c.ac} · ${esc(c.attackName)} +${c.bonus}${c.hp <= 0 ? ' · 💤 inconsciente' : ''}</span>`).join('');
   $('#voiceBox').innerHTML = (state.voice?.azure
     ? `Vozes da mesa: Mestre <strong>Azure ${esc(state.voice.azureVoice)}</strong>, NPC feminina <strong>${esc(state.voice.azureVoiceFemale || 'pt-BR-FranciscaNeural')}</strong>, NPC masculino/monstro <strong>${esc(state.voice.azureVoiceMaleNpc || 'pt-BR-AntonioNeural')}</strong> com tom por criatura (goblin fino, ogro grosso, dragão grave), sincronizadas para todos.`
     : 'Voz do Mestre: <strong>voz natural do seu aparelho</strong> (reserva). Para a voz natural do Azure (grátis), o anfitrião configura a chave no servidor — veja o cartão de configuração abaixo.')
@@ -1109,14 +1289,14 @@ function render() {
   if (combatNarr && state.narration) combatNarr.textContent = '🎙️ ' + state.narration.text;
 
   $('#pendingTestBox').innerHTML = state.pendingTest ? `
-    <p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc})</p>
+    <p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (${state.pendingTest.advantage ? 'VANTAGEM 2d20, fica o maior · ' : ''}d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc}${state.pendingTest.petNote ? ` · ${esc(state.pendingTest.petNote)}` : ''})</p>
     ${state.pendingTest.charId === myPlayer.charId
       ? '<button class="btn gold" id="rollTestBtn">🎲 Rolar d20</button>'
       : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar o dado…</p>`}` : '';
   const rb = $('#rollTestBtn'); if (rb) rb.onclick = () => send({ type:'roll_test' });
   const cpt = document.getElementById('combatPendingTestBox');
   if (cpt) {
-    cpt.innerHTML = state.pendingTest ? `<p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc})</p>${state.pendingTest.charId === myPlayer.charId ? '<button class="btn gold" id="rollTestBtnCombat" type="button">🎲 Rolar d20</button>' : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar…</p>`}` : '';
+    cpt.innerHTML = state.pendingTest ? `<p><strong>Teste pedido:</strong> ${esc(state.pendingTest.skill)} (${state.pendingTest.advantage ? 'VANTAGEM 2d20, fica o maior · ' : ''}d20 ${state.pendingTest.bonus >= 0 ? '+' : ''}${state.pendingTest.bonus}, precisa de ${state.pendingTest.dc}${state.pendingTest.petNote ? ` · ${esc(state.pendingTest.petNote)}` : ''})</p>${state.pendingTest.charId === myPlayer.charId ? '<button class="btn gold" id="rollTestBtnCombat" type="button">🎲 Rolar d20</button>' : `<p class="muted">Aguardando ${esc(state.characters[state.pendingTest.charId]?.name)} rolar…</p>`}` : '';
     const rbc = document.getElementById('rollTestBtnCombat'); if (rbc) rbc.onclick = () => send({ type:'roll_test' });
   }
 
@@ -1131,6 +1311,7 @@ function render() {
   // Personagens: anfitrião vê a lista compacta de todas as fichas (setinha ▼
   // expande); jogador comum vê APENAS a própria ficha, completa e editável.
   if (!editingSheetId) renderCharList(myPlayer);
+  renderTargetSelector(myPlayer);
   renderCombat(myPlayer);
   renderCombatGuide(myPlayer);
   renderLevelCards(myPlayer);
@@ -1243,9 +1424,17 @@ function renderCampaignBox() {
 function renderLibraryBox() {
   const box = $('#libraryBox');
   if (!box) return;
-  // Biblioteca/painel de saves é só do anfitrião: para o jogador comum a aba
-  // Personagens mostra apenas a ficha dele, sem lista nem painel.
-  if (!isHost()) { box.hidden = true; box.innerHTML = ''; return; }
+  if (!isHost()) {
+    box.hidden = false;
+    box.innerHTML = `<h3>💾 Minha ficha</h3>
+      <p>Sua ficha fica salva na mesa ao sair, e você também pode baixar o arquivo completo
+      (foto, aparência, inventário, XP) para guardar no seu computador.</p>
+      <div class="row wrap"><button class="btn gold" id="saveMySheetBtn" type="button">💾 Salvar minha ficha no computador</button></div>
+      <p class="muted small">Para restaurar depois: tela inicial → 📥 Importar ficha → escolha esse arquivo JSON e entre com seu nome e senha.</p>`;
+    const mineBtn = $('#saveMySheetBtn');
+    if (mineBtn) mineBtn.onclick = () => { send({ type: 'export_my_character' }); toast('💾 Baixando sua ficha completa…'); };
+    return;
+  }
   box.hidden = false;
   const chars = Object.values(state.characters);
   const absent = chars.filter((c) => c.absent);
@@ -1259,10 +1448,21 @@ function renderLibraryBox() {
     <p class="muted small">⚠️ Limite da hospedagem gratuita: um reinício ou atualização do servidor pode apagar os dados guardados nele.
     Para não perder as fichas, o anfitrião pode baixar o backup em JSON e restaurar depois.</p>
     ${isHost() ? `<div class="row wrap">
-      <button class="btn gold" id="exportCharsBtn" type="button">💾 Exportar fichas (backup JSON)</button>
+      <button class="btn gold" id="saveMySheetBtn" type="button">💾 Salvar minha ficha no computador</button>
+      <button class="btn gold" id="exportRoomCharsBtn" type="button">💾 Baixar fichas da sala</button>
+      ${state.viewerIsTableAdmin ? `<button class="btn dark" id="exportCharsBtn" type="button">💾 Exportar TODAS as fichas (backup JSON)</button>
       <button class="btn dark" id="importCharsBtn" type="button">📂 Importar fichas do backup</button>
-      <input id="importCharsInput" type="file" accept="application/json,.json" hidden>
+      <input id="importCharsInput" type="file" accept="application/json,.json" hidden>` : ''}
     </div>
+    ${state.viewerIsTableAdmin ? `<div class="host-saves">
+      <h4>🧹 Limpeza seletiva de fichas antigas</h4>
+      <p class="muted small">Marque as fichas para <strong>manter</strong> (a sua e as de quem está presente já vêm marcadas — confira também o personagem do amigo que vai ficar) e apague o resto de uma vez. Pede confirmação dupla e digitar APAGAR; um backup é guardado antes, e o sistema de armazenamento continua de pé.</p>
+      <div class="cleanup-list">${chars.slice().sort((a,b)=>(b.present-a.present)||a.name.localeCompare(b.name,'pt-BR')).map((c) => `
+        <label class="check"><input type="checkbox" data-keep-char="${c.id}" ${c.present || /ulfjorn|sskath/i.test(c.name) ? 'checked' : ''}> Manter <strong>${esc(c.name)}</strong> <span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(charOwnerName(c))}</span></label>`).join('')}
+      </div>
+      <label class="check"><input type="checkbox" id="cleanupSnapshots"> Apagar também os saves de campanha antigos (fica o backup da limpeza)</label>
+      <div class="row wrap"><button class="btn dark danger" id="cleanupBtn" type="button">🧹 Apagar fichas antigas (manter as marcadas)</button></div>
+    </div>` : `<p class="muted small">🧹 Limpar a biblioteca global (apagar fichas antigas de todos) é só do administrador da mesa. Se você é o dono da mesa jogando com personagem novo, coloque seu nome de jogador em <strong>TABLE_ADMIN_PLAYERS</strong> no Render e reinicie — aí este painel libera a limpeza seletiva.</p>`}
     <div class="host-saves">
       <h4>👑 Painel do anfitrião — autonomia total da sala</h4>
       <p class="muted small">Só você (anfitrião) vê e usa este painel, e o servidor valida cada ação. Aqui você <strong>revive quem morreu</strong>, levanta/cura quem caiu, ajusta PV/XP/nível, move o turno, cancela teste pendente e encerra o combate. Resetar ficha volta ao nível 1 com 0 XP e PV cheio, mantendo nome e foto (ou limpe a foto). Zerar XP mantém o nível.</p>
@@ -1298,6 +1498,22 @@ function renderLibraryBox() {
         <details class="feature"><summary><strong>${esc(c.name)}</strong> <span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.present?'🟢 nesta sessão':'⚪ ausente'} · jogador: ${esc(charOwnerName(c))}</span></summary>
         ${hostCharActionsHtml(c)}</details>`).join('')}
     </div>` : ''}`;
+  const mineBtn = $('#saveMySheetBtn');
+  if (mineBtn) mineBtn.onclick = () => { send({ type: 'export_my_character' }); toast('💾 Baixando sua ficha completa…'); };
+  const roomBtn = $('#exportRoomCharsBtn');
+  if (roomBtn) roomBtn.onclick = () => { send({ type: 'export_room_characters' }); toast('💾 Baixando as fichas da sala…'); };
+  const cleanupBtn = $('#cleanupBtn');
+  if (cleanupBtn) cleanupBtn.onclick = () => {
+    const keepIds = [...document.querySelectorAll('[data-keep-char]:checked')].map((x) => x.dataset.keepChar);
+    const keepNames = chars.filter((c) => keepIds.includes(c.id)).map((c) => c.name).join(', ');
+    if (!confirm(`Apagar todas as fichas antigas MENOS: ${keepNames || 'nenhuma marcada'}? Quem está presente nunca é apagado, e um backup fica guardado antes.`)) return;
+    if (!confirm('Tem certeza mesmo? As fichas apagadas somem da biblioteca (dá para voltar pelo backup da limpeza).')) return;
+    const typed = prompt('Para confirmar a limpeza, digite APAGAR:');
+    if (typed !== 'APAGAR') { toast('Limpeza cancelada — nada foi apagado.'); return; }
+    hostSave('delete_all_except', { keepIds, confirm: true, confirmAgain: true, strongConfirm: typed,
+      deleteSnapshots: !!$('#cleanupSnapshots')?.checked });
+    toast('🧹 Limpando fichas antigas…');
+  };
   const exp = $('#exportCharsBtn'); if (exp) exp.onclick = () => send({ type: 'export_characters' });
   const imp = $('#importCharsBtn'), file = $('#importCharsInput');
   if (imp && file) {
@@ -1506,6 +1722,131 @@ function renderCharList(myPlayer) {
   bindSheetButtons(myPlayer);
   bindHostSaves();
 }
+// ---------- Pet na ficha: cartão, adoção e edição pelo dono ----------
+let petCatalogCache = [];
+let petCatalogLoading = false;
+function loadPetCatalog() {
+  if (petCatalogCache.length || petCatalogLoading || typeof fetch !== 'function') return;
+  petCatalogLoading = true;
+  fetch('/api/pets').then((r) => r.json()).then((data) => {
+    if (Array.isArray(data?.pets)) {
+      petCatalogCache = data.pets;
+      if (!editingSheetId && typeof render === 'function') render();
+    }
+  }).catch(() => {}).finally(() => { petCatalogLoading = false; });
+}
+function petOptionsHtml(selectedId = '', cls = '') {
+  loadPetCatalog();
+  if (!petCatalogCache.length) return '<option value="">Carregando animais...</option>';
+  return petCatalogCache.map((pet) =>
+    `<option value="${esc(pet.id)}" ${pet.id === selectedId ? 'selected' : ''}>${esc(pet.icon)} ${esc(pet.name)}${pet.classes.includes(cls) ? ' ⭐' : ''} — ${esc(pet.role)}</option>`).join('');
+}
+function petCardHtml(c, mine) {
+  loadPetCatalog();
+  const pet = c.pet;
+  if (!pet) {
+    if (!mine) return '<h4>🐾 Pet</h4><p class="muted">Sem pet por agora.</p>';
+    return `<div class="pet-box"><h4>🐾 Adotar um pet</h4>
+      <p class="muted small">Quem já tem ficha também pode ter pet, sem recriar o personagem. O pet fica nesta mesma ficha, numa seção própria — nada de ficha separada. O pet tem nome, foto, PV próprios, sobe de nível junto com você e ganha uma habilidade nova a cada nível. Em combate age no seu turno; a 0 PV fica inconsciente sem morrer. ⭐ = sugestão para ${esc(c.cls)}.</p>
+      <div class="grid2">
+        <label>Animal <select id="petAdoptSpecies-${c.id}">${petOptionsHtml('', c.cls)}</select></label>
+        <label>Nome do pet <input id="petAdoptName-${c.id}" maxlength="40" placeholder="Ex.: Bento, Fang, Aurora..."></label>
+        <label>Foto do pet (opcional) <input id="petAdoptPhoto-${c.id}" type="file" accept="image/*"></label>
+      </div>
+      <p class="muted small" id="petAdoptInfo-${c.id}"></p>
+      <button class="btn gold" data-adopt-pet="${c.id}" type="button">🐾 Adotar pet</button>
+      <p class="muted small">Sem foto, a mesa gera uma imagem realista do animal no estilo da mesa quando ele aparecer em cena.</p>
+    </div>`;
+  }
+  const abilities = (pet.abilities || []).map((a) =>
+    `<li><strong>Nível ${a.level} · ${esc(a.name)}:</strong> ${esc(a.desc)}</li>`).join('');
+  const allAbilities = (pet.allAbilities || []).map((a) =>
+    `<li class="${a.level <= pet.level ? '' : 'muted'}"><strong>Nível ${a.level} · ${esc(a.name)}:</strong> ${esc(a.desc)}${a.level > pet.level ? ' (ainda não liberou)' : ''}</li>`).join('');
+  return `<div class="pet-box">
+    <h4>🐾 Pet na mesma ficha — ${esc(pet.icon)} ${esc(pet.name)} <span class="muted small">${esc(pet.species)} · nível ${pet.level} (sobe junto com ${esc(c.name)}) · ${esc(pet.role)}</span></h4>
+    <div class="pet-head">
+      <img class="pet-photo" src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" style="object-position:${pet.photoFocus?.x ?? 50}% ${pet.photoFocus?.y ?? 35}%" onerror="this.onerror=null;this.src='/pet.svg'">
+      <div>
+        <p><strong>${pet.hp}/${pet.maxHp} PV</strong>${pet.unconscious ? ' · 💤 <strong>inconsciente</strong> (não morreu — descanso/cura acorda)' : ''} · CA ${pet.ac} · Ataque ${esc(pet.attack.name)} ${signed(pet.attack.bonus)}, dano 1d${pet.attack.dice}+${pet.attack.dmgBonus}</p>
+        <span class="hpbar pet-hpbar"><i style="width:${pet.maxHp ? Math.max(0, pet.hp / pet.maxHp * 100) : 0}%"></i></span>
+        <p>${esc(pet.benefit)}</p>
+        <p><strong>Especial:</strong> ${esc(pet.special.name)} (nível ${pet.special.unlock}) — ${esc(pet.special.desc)} <strong>${pet.special.available ? '✅ pronto' : pet.level < pet.special.unlock ? '🔒 ainda bloqueado' : '⏳ usado, recarrega no descanso'}</strong></p>
+        ${pet.ownerAcBonus ? `<p>🛡️ Protege o dono: <strong>+${pet.ownerAcBonus} de CA</strong> para ${esc(c.name)} enquanto estiver de pé perto dele.</p>` : ''}
+        ${pet.nextAbility ? `<p class="muted small">Próxima habilidade: <strong>nível ${pet.nextAbility.level} · ${esc(pet.nextAbility.name)}</strong> — ${esc(pet.nextAbility.desc)}</p>` : '<p class="muted small">🏆 Todas as habilidades liberadas.</p>'}
+      </div>
+    </div>
+    <details class="feature"><summary><strong>Habilidades desbloqueadas</strong></summary><ol class="pet-abilities">${abilities}</ol></details>
+    <details class="feature"><summary><strong>Progressão completa nível 1–10</strong></summary><ol class="pet-abilities">${allAbilities}</ol></details>
+    ${mine ? `<div class="pet-edit">
+      <div class="grid2">
+        <label>Nome do pet <input id="petEditName-${c.id}" maxlength="40" value="${esc(pet.name)}"></label>
+        <label>Animal <select id="petEditSpecies-${c.id}">${petOptionsHtml(pet.speciesId, c.cls)}</select></label>
+        <label>PV atual do pet <input id="petEditHp-${c.id}" type="number" min="0" max="${pet.maxHp}" value="${pet.hp}"></label>
+        <label>Trocar foto (opcional) <input id="petEditPhoto-${c.id}" type="file" accept="image/*"></label>
+      </div>
+      <div class="row wrap">
+        <button class="btn gold" data-save-pet="${c.id}" type="button">💾 Salvar pet</button>
+        ${pet.photo?.startsWith('data:image/') ? `<button class="btn dark" data-remove-pet-photo="${c.id}" type="button">📷 Remover foto do pet</button>` : ''}
+        <button class="btn dark" data-remove-pet="${c.id}" type="button">Remover pet</button>
+      </div>
+      <p class="muted small">Trocar de animal restaura PV e especial do novo pet. Remover pede confirmação.</p>
+    </div>` : ''}
+  </div>`;
+}
+function readPetPhoto(input, done) {
+  const file = input?.files?.[0];
+  if (!file) { done('', null); return; }
+  // Mesmo fluxo da foto do jogador: comprime e detecta o rosto do animal
+  // no navegador para enquadrar o círculo no focinho/rosto.
+  pickPhoto(file, (photo, focus) => done(photo, focus));
+}
+function bindPetButtons() {
+  document.querySelectorAll('[data-adopt-pet]').forEach((b) => {
+    const id = b.dataset.adoptPet;
+    const select = document.getElementById(`petAdoptSpecies-${id}`);
+    const info = document.getElementById(`petAdoptInfo-${id}`);
+    const showInfo = () => {
+      const pet = petCatalogCache.find((x) => x.id === select?.value);
+      if (info && pet) info.textContent = `${pet.icon} ${pet.name}: ${pet.benefit} PV ${pet.level1.maxHp}, CA ${pet.level1.ac}, especial nível ${pet.special.unlock}: ${pet.special.name}. Prós: ${pet.pros.join('; ')}. Contras: ${pet.cons.join('; ')}.`;
+    };
+    if (select) { select.onchange = showInfo; showInfo(); }
+    b.onclick = () => {
+      const speciesId = select?.value;
+      if (!speciesId) { toast('Escolha um animal primeiro.'); return; }
+      const name = document.getElementById(`petAdoptName-${id}`)?.value.trim()
+        || petCatalogCache.find((x) => x.id === speciesId)?.name || 'Companheiro';
+      readPetPhoto(document.getElementById(`petAdoptPhoto-${id}`), (photo, photoFocus) => {
+        send({ type: 'update_sheet', characterId: id,
+          fields: { pet: { speciesId, name, photo, photoFocus } } });
+        toast(`🐾 ${name} adotado! Ele já aparece na ficha e ao seu lado na cena.`);
+      });
+    };
+  });
+  document.querySelectorAll('[data-save-pet]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.savePet;
+    const speciesId = document.getElementById(`petEditSpecies-${id}`)?.value;
+    const name = document.getElementById(`petEditName-${id}`)?.value.trim();
+    const hp = +document.getElementById(`petEditHp-${id}`)?.value;
+    readPetPhoto(document.getElementById(`petEditPhoto-${id}`), (photo, photoFocus) => {
+      send({ type: 'update_sheet', characterId: id,
+        fields: { pet: { speciesId, name, hp, ...(photo ? { photo, photoFocus } : {}) } } });
+      toast('🐾 Pet salvo e sincronizado!');
+    });
+  });
+  document.querySelectorAll('[data-remove-pet-photo]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.removePetPhoto;
+    const pet = state.characters[id]?.pet;
+    if (!pet) return;
+    send({ type: 'update_sheet', characterId: id,
+      fields: { pet: { speciesId: pet.speciesId, name: pet.name, hp: pet.hp, photo: '', photoFocus: null } } });
+    toast('📷 Foto do pet removida — volta a imagem gerada no estilo da mesa.');
+  });
+  document.querySelectorAll('[data-remove-pet]').forEach((b) => b.onclick = () => {
+    if (!confirm('Remover o pet da ficha? Você pode adotar outro depois.')) return;
+    send({ type: 'update_sheet', characterId: b.dataset.removePet, fields: { pet: null } });
+    toast('Pet removido da ficha.');
+  });
+}
 function sheetHtml(c, myPlayer, opts = {}) {
   const mine = c.ownerId === me.playerId;
   return `<div class="${opts.compact ? 'char-sheet' : 'card char-card'}">${opts.compact ? '' : `${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>`}
@@ -1517,8 +1858,9 @@ function sheetHtml(c, myPlayer, opts = {}) {
     <p>${c.present
       ? '<span class="badge-present">🟢 nesta sessão</span>'
       : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
-    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.ac} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
+    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.effectiveAc ?? c.ac}${c.pet?.ownerAcBonus ? ` (inclui +${c.pet.ownerAcBonus} do pet)` : ''} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
     ${xpBarHtml(c)}
+    ${petCardHtml(c, mine)}
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
       `<span class="attr-box"><strong>${k}</strong> ${v}<br><span class="muted">${signed(modOf(v))}</span></span>`).join('')}</div>
     <p>Ataque principal: <strong>${esc(c.attack.name)}</strong> ${signed(c.attack.bonus)}, dano d${c.attack.dice}${c.attack.dmgBonus ? signed(c.attack.dmgBonus) : ''}</p>
@@ -1564,6 +1906,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
       <button class="btn gold" data-my-photo="1" type="button">📷 ${c.photo?.startsWith('data:image/') ? 'Trocar minha foto' : 'Colocar minha foto'}</button>
       ${c.photo?.startsWith('data:image/') ? '<button class="btn dark" data-remove-photo="1" type="button">Usar retrato padrão</button>' : ''}
       <button class="btn gold" data-edit-sheet="${c.id}" type="button">✏️ Editar minha ficha</button>
+      <button class="btn dark" data-save-my-sheet="1" type="button">💾 Salvar minha ficha no computador</button>
     </div><div id="sheetEditBox"></div>` : ''}</div>`;
 }
 function bindSheetButtons(myPlayer) {
@@ -1574,7 +1917,11 @@ function bindSheetButtons(myPlayer) {
     send({ type:'set_photo', photo: '' });
     toast('Retrato padrão restaurado.');
   });
+  document.querySelectorAll('[data-save-my-sheet]').forEach((b) => b.onclick = () => {
+    send({ type: 'export_my_character' }); toast('💾 Baixando sua ficha completa…');
+  });
   document.querySelectorAll('[data-edit-sheet]').forEach((b) => b.onclick = () => openSheetEditor(state.characters[b.dataset.editSheet]));
+  bindPetButtons();
 }
 function openSheetEditor(c) {
   editingSheetId = c.id;
@@ -1731,6 +2078,7 @@ function renderLevelCards(myPlayer) {
       <h4>Antes → depois (nível ${c.level} → ${p.level})</h4>
       <p>PV ${c.hp}/${c.maxHp} → <strong>${c.maxHp + p.hpGain}/${c.maxHp + p.hpGain} (PV cheio — subir cura automaticamente)</strong> · Proficiência +${c.profBonus} → +${p.profBonus}
       ${p.resources?.length ? `<br>Recursos: ${p.resources.map((r) => `${esc(r.name)} ${esc(r.value)}`).join(' · ')}` : ''}</p>
+      ${p.pet ? `<p>🐾 <strong>${esc(p.pet.icon)} ${esc(p.pet.name)}</strong> sobe junto para o nível ${p.pet.level}: PV máximo ${p.pet.maxHp}${p.pet.ability ? ` e libera <strong>${esc(p.pet.ability.name)}</strong> — ${esc(p.pet.ability.desc)}` : ''}</p>` : ''}
       ${featuresHtml(p.features, `Habilidades novas no nível ${p.level}`)}
       ${choices}
       ${featuresHtml(c.features, 'Habilidades atuais')}
@@ -1836,6 +2184,14 @@ function combatGuideCards(c) {
     add('🧪', 'Poção / item', 'Ação bônus (mesa)', 'Beber poção ou usar item do equipamento. Escreva qual.', 'Bebo uma poção de cura');
     add('🤝', 'Ajudar aliado', 'Ação', 'Dê vantagem ao próximo ataque de um aliado contra um inimigo.', 'Ajudo meu aliado a acertar o inimigo mais perto');
   }
+  if (c.pet) {
+    add(c.pet.icon, `${c.pet.name} ataca junto`, 'Pet · automático',
+      `${c.pet.name} (${c.pet.species} nível ${c.pet.level}, ${c.pet.hp}/${c.pet.maxHp} PV) age no seu turno sem gastar sua ação: ${c.pet.attack.name} ${signed(c.pet.attack.bonus)} para 1d${c.pet.attack.dice}+${c.pet.attack.dmgBonus}. A 0 PV fica inconsciente, não morre.`,
+      `Ataco o inimigo mais perto e ${c.pet.name} luta ao meu lado`);
+    add('🐾', `${c.pet.special.name} (${c.pet.name})`, c.pet.special.available ? 'Especial do pet · pronto' : 'Especial do pet · recarrega no descanso',
+      c.pet.special.desc + (c.pet.special.available ? ' Toque para pedir o especial neste turno; você ainda faz sua ação normal.' : c.pet.level < c.pet.special.unlock ? ` Libera no nível ${c.pet.special.unlock}.` : ' Já usado: descanso recarrega.'),
+      `Peço para ${c.pet.name} usar ${c.pet.special.name} no inimigo mais perto e ataco junto`);
+  }
   // Magias e habilidades reais da ficha viram cartões também.
   for (const sp of (c.spells || []).slice(0, 6))
     if (!cards.some((k) => k.title.toLowerCase().includes(String(sp).toLowerCase().slice(0, 8))))
@@ -1845,6 +2201,99 @@ function combatGuideCards(c) {
   add('🗣️', 'Falar / intimidar', 'Ação', 'Combate também se resolve conversando: ameace, negocie, renda-se ou peça rendição.', 'Paro e tento intimidar os inimigos para recuarem');
   return cards;
 }
+// Seletor de alvo 🎯 (feedback do Léo): clique em quem está na cena —
+// NPC, monstro, jogador, pet ou aliado — e escolha atacar, briga não
+// letal ou cancelar. Cancelar não envia nada e não inicia combate.
+function renderTargetSelector(myPlayer) {
+  const boxes = [$('#targetSelector'), $('#combatTargetSelector')].filter(Boolean);
+  if (!boxes.length) return;
+  const targets = state.scene?.targets || [];
+  const playing = state.phase === 'playing' || state.phase === 'combat';
+  const challenge = state.pvpChallenge;
+  if (!playing || (!targets.length && !challenge)) {
+    boxes.forEach((b) => { b.hidden = true; b.innerHTML = ''; });
+    return;
+  }
+  if (selectedTargetKey && !targets.some((t) => t.key === selectedTargetKey))
+    selectedTargetKey = null;
+  const selected = targets.find((t) => t.key === selectedTargetKey) || null;
+  const kindIcon = { npc: '🧑', monster: '👹', player: '🎭', pet: '🐾', companion: '🤝' };
+  const kindLabel = { npc: 'NPC', monster: 'monstro', player: 'jogador', pet: 'pet', companion: 'aliado' };
+  const challengeHtml = challenge ? (() => {
+    const from = state.characters[challenge.fromCharId];
+    const to = state.characters[challenge.toCharId];
+    const mine = myPlayer?.charId === challenge.toCharId;
+    const iChallenged = myPlayer?.charId === challenge.fromCharId;
+    return `<div class="pvp-challenge">
+      <strong>${challenge.nonlethal ? '🥊 Briga não letal' : '⚔️ Duelo mortal'}:</strong>
+      ${esc(from?.name || '?')} desafiou ${esc(to?.name || '?')}.
+      ${mine ? `<span class="row wrap">
+        <button class="btn gold small" type="button" data-pvp-accept="1">✅ Aceitar o desafio</button>
+        <button class="btn dark small" type="button" data-pvp-accept="0">🚶 Recusar e sair andando</button></span>`
+      : iChallenged ? `<span class="row wrap"><span class="muted small">Aguardando a resposta…</span>
+        <button class="btn dark small" type="button" data-pvp-accept="0">✖ Cancelar desafio</button></span>`
+      : '<span class="muted small">Aguardando a resposta do desafiado…</span>'}
+    </div>`;
+  })() : '';
+  const selectedHtml = selected ? `<div class="target-actions">
+      <strong>🎯 Alvo: ${esc(selected.name)}</strong>
+      <span class="muted small">${esc(selected.role || '')}</span>
+      <span class="row wrap">
+        <button class="btn gold small" type="button" data-target-attack="lethal" ${selected.down ? 'disabled' : ''}>⚔️ Atacar</button>
+        <button class="btn dark small" type="button" data-target-attack="nonlethal" ${selected.down ? 'disabled' : ''}>🥊 Briga não letal</button>
+        <button class="btn dark small" type="button" data-target-cancel="1">✖ Cancelar</button>
+      </span>
+      <span class="muted small">${selected.kind === 'player'
+        ? 'Jogador vira desafio: ele aceita ou recusa — ninguém apanha sem querer.'
+        : selected.kind === 'npc'
+          ? 'NPC presente entra em combate de verdade, mesmo em zona segura — com consequências.'
+          : selected.kind === 'monster'
+            ? 'Monstro em combate: ataca direto no seu turno.'
+            : 'Dano real na ficha; pet/aliado cai inconsciente, não morre.'}</span>
+    </div>` : '';
+  const turnCharId = state.combat ? state.combat.order[state.combat.idx]?.charId
+    : state.turnOrder?.[state.turnIdx];
+  const myTurnNow = turnCharId && turnCharId === myPlayer?.charId;
+  const html = `<p class="target-selector-title">🎯 <strong>Quem está na cena</strong>
+      <span class="muted small">clique num retrato para escolher o alvo${myTurnNow ? ' — é a sua vez' : ` — vez de ${esc(state.characters[turnCharId]?.name || 'outro jogador')}; desafio a jogador pode mandar agora`}</span></p>
+    ${challengeHtml}
+    <div class="target-chips">${targets.map((t) => `
+      <button class="target-chip ${t.key === selectedTargetKey ? 'selected' : ''} ${t.down ? 'down' : ''}"
+        type="button" data-target-key="${esc(t.key)}" title="${esc(t.name)} — ${esc(t.role || '')}">
+        <img ${artImgAttrs(t.art, t.artFallback || '/aventureiro.svg')} alt="Retrato de ${esc(t.name)}"
+          style="object-position:${t.artFocus?.x ?? 50}% ${t.artFocus?.y ?? 20}%"
+          onerror="this.onerror=null;this.src='${esc(t.artFallback || '/aventureiro.svg')}'">
+        <span><strong>${kindIcon[t.kind] || ''} ${esc(t.short || t.name)}</strong>
+        <small>${kindLabel[t.kind] || t.kind} · ${t.hp}/${t.maxHp} PV · CA ${t.ac}${t.down ? ' · caído' : ''}</small></span>
+      </button>`).join('')}</div>
+    ${selectedHtml}`;
+  boxes.forEach((box) => {
+    box.hidden = false;
+    box.innerHTML = html;
+    box.querySelectorAll('[data-target-key]').forEach((b) => b.onclick = () => {
+      selectedTargetKey = selectedTargetKey === b.dataset.targetKey ? null : b.dataset.targetKey;
+      renderTargetSelector(myPlayer);
+    });
+    box.querySelectorAll('[data-target-cancel]').forEach((b) => b.onclick = () => {
+      selectedTargetKey = null; // cancelar não inicia nada
+      renderTargetSelector(myPlayer);
+    });
+    box.querySelectorAll('[data-target-attack]').forEach((b) => b.onclick = () => {
+      if (!selected) return;
+      const nonlethal = b.dataset.targetAttack === 'nonlethal';
+      if (selected.kind === 'monster') {
+        send({ type: 'attack', targetId: selected.id, nonlethal });
+      } else {
+        if (!nonlethal && selected.kind === 'player'
+          && !confirm(`Desafiar ${selected.name} para um DUELO MORTAL? Ele pode recusar. Para briga amigável, use "Briga não letal".`)) return;
+        send({ type: 'attack_target', targetKind: selected.kind, targetId: selected.id, nonlethal });
+      }
+      selectedTargetKey = null;
+    });
+    box.querySelectorAll('[data-pvp-accept]').forEach((b) => b.onclick = () =>
+      send({ type: 'pvp_challenge_response', accept: b.dataset.pvpAccept === '1' }));
+  });
+}
 function renderCombatGuide(myPlayer) {
   const box = document.getElementById('combatGuideBox'); if (!box) return;
   const myChar = state.characters[myPlayer?.charId];
@@ -1853,7 +2302,7 @@ function renderCombatGuide(myPlayer) {
   const showTurn = turnChar && turnChar.id !== myChar?.id && (turnChar.spells || turnChar.features || isHost());
   const section = (c, label) => {
     const res = (c.resources || []).map((r) => `${esc(r.name)}: ${esc(r.value)}`).join(' · ');
-    return `<h4>${label} — ${esc(c.name)} · ${esc(c.cls)} nível ${c.level} · ${c.hp}/${c.maxHp} PV · CA ${c.ac}${res ? `<br><span class="muted small">Recursos: ${res}</span>` : ''}</h4>
+    return `<h4>${label} — ${esc(c.name)} · ${esc(c.cls)} nível ${c.level} · ${c.hp}/${c.maxHp} PV · CA ${c.effectiveAc ?? c.ac}${res ? `<br><span class="muted small">Recursos: ${res}</span>` : ''}</h4>
     <div class="guide-grid">${combatGuideCards(c).map((k) =>
       `<button class="guide-card" type="button" data-guide-text="${esc(k.text)}">
         <strong>${k.icon} ${esc(k.title)}</strong><span class="guide-kind">${esc(k.kind)}</span>
@@ -1871,15 +2320,17 @@ function renderCombatGuide(myPlayer) {
 }
 function renderCombat(myPlayer) {
   const box = $('#combatBox');
-  if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">Sem combate agora. Antes de lutar, o Mestre contextualiza: vocês podem conversar, se esconder, fugir — ou tocar em "Entrar em combate" na aba Campanha.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
+  if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">🤝 Quer ajuda? A qualquer momento, convide um NPC presente pelo nome na caixa de ação (ex.: “convido o Élio para vir conosco”) — ele pode aceitar, recusar ou cobrar pagamento/favor, entra no grupo e luta no turno dele. Limite de aliados para não virar exército.</p><p class="muted">Sem combate agora. Para brigar com alguém presente — NPC, jogador, pet ou aliado — clique no retrato dele no seletor de alvo 🎯 acima (ou escreva “ataco o Élio”). O botão “Entrar em combate” continua só com ameaça narrada pelo Mestre.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
   const entry = state.combat.order[state.combat.idx];
   const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId && !entry.surprised;
   const ambush = state.combat.ambush;
   const ambushBanner = ambush ? `<p class="notice">🫥 <strong>Emboscada ${ambush.side === 'players' ? 'do grupo' : 'dos inimigos'}:</strong> Furtividade ${ambush.stealthTotal} contra Percepção passiva. ${ambush.surprisedIds?.length ? 'Quem foi surpreendido perde o primeiro turno, sem reação.' : 'Ninguém foi surpreendido.'} ${ambush.advantagePending ? 'Primeiro golpe do emboscador com <strong>vantagem</strong> (2d20, fica o maior).' : ambush.firstStrikeDone ? 'Primeiro golpe da emboscada já foi resolvido.' : 'Sem vantagem de emboscada.'}</p>` : '';
   const entryDefeated = entry.kind === 'monster'
     && !(state.combat.monsters.find((m) => m.id === entry.monsterId)?.hp > 0);
-  box.innerHTML = `<h3>⚔️ Combate — ${entryDefeated ? `${esc(entry.label)} foi derrotado, o turno avança sozinho…` : `vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}`}</h3>
-    ${ambushBanner}
+  const pvp = state.combat.kind === 'pvp' ? state.combat.pvp : null;
+  const pvpBanner = pvp ? `<p class="notice">🥊 <strong>Duelo ${pvp.nonlethal ? 'NÃO LETAL — quem cair desmaia e acorda machucado' : 'MORTAL — dano de verdade'}:</strong> ${esc(state.characters[pvp.aId]?.name || '')} × ${esc(state.characters[pvp.bId]?.name || '')}. O resto do grupo assiste, pets de fora. Desistir também encerra.${isHost() ? ' Anfitrião pode encerrar em Configurações → Painel do anfitrião.' : ''}</p>` : '';
+  box.innerHTML = `<h3>${pvp ? '🥊 Duelo entre jogadores' : '⚔️ Combate'} — ${entryDefeated ? `${esc(entry.label)} foi derrotado, o turno avança sozinho…` : `vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}`}</h3>
+    ${ambushBanner}${pvpBanner}
     <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => i === state.combat.idx ? `<span class="init-current">▶ ${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}</span>` : `${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(' → ')}</p>
     ${(() => {
       // Arena visual: grupo de um lado, inimigos do outro, lado a lado,
@@ -1889,6 +2340,7 @@ function renderCombat(myPlayer) {
         const isAtk = clash?.attackerKind === kind && clash?.attackerId === id;
         const isTgt = clash?.targetKind === kind && clash?.targetId === id;
         const isTurn = (kind === 'player' && entry.kind === 'player' && entry.charId === id)
+          || (kind === 'companion' && entry.kind === 'companion' && entry.companionId === id)
           || (kind === 'monster' && entry.kind === 'monster' && entry.monsterId === id);
         const fxType = isTgt && clash?.effectType ? clash.effectType : '';
         const fxIcon = { perfurante: '🏹', cortante: '🗡️', contundente: '💥', fogo: '🔥',
@@ -1899,27 +2351,27 @@ function renderCombat(myPlayer) {
           <img ${artImgAttrs(img, fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}${focus ? ` style="object-position:${focus.x}% ${focus.y}%"` : ''} alt="Retrato de ${esc(name)}" onerror="this.onerror=null;this.src='${esc(fallback || (String(img).includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'">
           <span class="arena-name">${esc(name)}</span>
           <span class="hpbar"><i style="width:${maxHp ? Math.max(0, hp / maxHp * 100) : 0}%"></i></span>
-          <span class="arena-hp">${down ? (kind === 'monster' ? '💀 DERROTADO' : '💀 caído') : `${hp}/${maxHp} PV`}</span>
+          <span class="arena-hp">${down ? (kind === 'monster' ? '💀 DERROTADO' : kind === 'pet' || kind === 'companion' ? '💤 inconsciente' : '💀 caído') : `${hp}/${maxHp} PV`}</span>
           ${isAtk ? '<span class="arena-tag attacker">⚔️ ATACANDO</span>'
             : isTgt ? '<span class="arena-tag target">🎯 ALVO</span>'
             : isTurn ? '<span class="arena-tag attacker">▶ VEZ</span>' : ''}
         </div>`;
       };
-      const party = Object.values(state.characters).filter((c) => c.present);
-      const atkName = clash ? (clash.attackerKind === 'player'
-        ? state.characters[clash.attackerId]?.name
-        : state.combat.monsters.find((m) => m.id === clash.attackerId)?.name) : '';
-      const tgtName = clash ? (clash.targetKind === 'player'
-        ? state.characters[clash.targetId]?.name
-        : state.combat.monsters.find((m) => m.id === clash.targetId)?.name) : '';
+      const party = pvp ? [state.characters[pvp.aId]].filter(Boolean) : Object.values(state.characters).filter((c) => c.present);
+      const clashName = (kind, id) => kind === 'player' ? state.characters[id]?.name
+        : kind === 'pet' ? state.characters[id?.slice(4)]?.pet?.name
+        : kind === 'companion' ? (state.story?.companions || []).find((c) => c.id === id)?.short
+        : state.combat.monsters.find((m) => m.id === id)?.name;
+      const atkName = clash ? clashName(clash.attackerKind, clash.attackerId) : '';
+      const tgtName = clash ? clashName(clash.targetKind, clash.targetId) : '';
       return `<div class="combat-arena" aria-label="Arena do combate">
-        <div class="arena-side">${party.map((c) => fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus)).join('')}</div>
+        <div class="arena-side">${party.flatMap((c) => [fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus), ...(c.pet && !pvp ? [fighter('pet', `pet-${c.id}`, c.pet.photo?.startsWith('data:image/') ? c.pet.photo : '/pet.svg', `${c.pet.icon} ${c.pet.name}`, c.pet.hp, c.pet.maxHp, c.pet.hp <= 0, c.pet.photoFocus, '/pet.svg')] : [])]).join('')}${pvp ? '' : (state.story?.companions || []).map((c) => fighter('companion', c.id, c.art || '/aventureiro.svg', `🤝 ${c.short || c.name}`, c.hp, c.maxHp, c.hp <= 0, c.artFocus, '/aventureiro.svg')).join('')}</div>
         <div class="arena-vs">⚔️<br>VS</div>
-        <div class="arena-side">${state.combat.monsters.map((m) => fighter('monster', m.id, m.art || MONSTER_ART, m.name, m.hp, m.maxHp, m.hp <= 0, m.artFocus, m.artFallback)).join('')}</div>
+        <div class="arena-side">${pvp ? [state.characters[pvp.bId]].filter(Boolean).map((c) => fighter('player', c.id, charArt(c), c.name, c.hp, c.maxHp, c.hp <= 0 || c.dead, c.photoFocus)).join('') : state.combat.monsters.map((m) => fighter('monster', m.id, m.art || MONSTER_ART, m.name, m.hp, m.maxHp, m.hp <= 0, m.artFocus, m.artFallback)).join('')}</div>
         ${atkName && tgtName ? `<p class="arena-caption">⚔️ ${esc(atkName)} atacando 🎯 ${esc(tgtName)}</p>` : ''}
       </div>`;
     })()}
-    <h4>👹 Inimigos nesta luta</h4>` +
+    ${pvp ? `<h4>🥊 Duelistas</h4>` + [pvp.aId, pvp.bId].map((id) => state.characters[id]).filter(Boolean).map((c) => `<div class="monster"><span class="monster-name"><strong>${esc(c.name)}</strong> · CA ${c.effectiveAc ?? c.ac}</span><span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span><span>${c.hp}/${c.maxHp} PV${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}</span>${myTurn && c.id !== myPlayer.charId && c.hp > 0 ? `<button class="btn gold" data-pvp-attack="${esc(c.id)}">${pvp.nonlethal ? '🥊 Atacar (não letal)' : '⚔️ Atacar'}</button>` : ''}</div>`).join('') : `<h4>👹 Inimigos nesta luta</h4>`} ` +
     state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" ${artImgAttrs(m.art || MONSTER_ART, m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.svg' : '/aventureiro.svg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
       ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
@@ -1942,10 +2394,11 @@ function renderCombat(myPlayer) {
       ? (state.characters[myPlayer.charId]?.dead
         ? `<p class="notice">💀 Você morreu. Um aliado com magia de reviver pode te levantar, ou o anfitrião reviva em <strong>Configurações → Painel do anfitrião → ✨ Reviver</strong>.</p>`
         : `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV e tem até 3 chances, uma por turno: qualquer sucesso (10+) levanta com 1 PV; só morre com 3 falhas. A rolagem é automática no seu turno. Aliados podem estabilizar/curar nos botões acima no turno deles.</p>`)
-      : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">🏃 Fugir do combate</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
+      : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">${pvp ? '🏳️ Desistir do duelo' : '🏃 Fugir do combate'}</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
             : entryDefeated ? `<p class="muted">${esc(entry.label)} já foi derrotado e sai da iniciativa — o turno passa automaticamente para o próximo vivo.</p>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
   document.querySelectorAll('[data-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attack }));
+  document.querySelectorAll('[data-pvp-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.pvpAttack }));
   const db = $('#defendBtn'); if (db) db.onclick = () => send({ type:'defend' });
   const pb = $('#passBtn'); if (pb) pb.onclick = () => send({ type:'pass' });
   const fb = $('#fleeBtn'); if (fb) fb.onclick = () => send({ type:'flee' });

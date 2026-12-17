@@ -330,7 +330,160 @@
       default: break;
     }
   }
+
+  // --- Vozes dos pets: síntese WebAudio, uma identidade por espécie ---
+  // Cada perfil descreve altura, timbre e gesto sonoro; o evento muda
+  // intensidade/duração (ataque curto, especial cheio, ajuda suave, dor
+  // descendente, queda apagando e despertar subindo). Sem arquivos externos.
+  const PET_SOUND_PROFILES = {
+    urso:        { label: 'rugido/patada de urso', kind: 'roar', base: 92, type: 'sawtooth', pulses: 2, dur: 0.62, vol: 0.20, noise: 420 },
+    lobo:        { label: 'uivo/rosnado de lobo', kind: 'howl', base: 520, type: 'sine', pulses: 1, dur: 0.95, vol: 0.14, noise: 0 },
+    aguia:       { label: 'grito de águia', kind: 'screech', base: 2100, type: 'sawtooth', pulses: 2, dur: 0.42, vol: 0.075, noise: 2600 },
+    gaviao:      { label: 'grito de gavião', kind: 'screech', base: 2650, type: 'triangle', pulses: 3, dur: 0.30, vol: 0.07, noise: 3200 },
+    cachorro:    { label: 'latido de cachorro', kind: 'bark', base: 360, type: 'square', pulses: 2, dur: 0.16, vol: 0.11, noise: 900 },
+    gato:        { label: 'miado de gato', kind: 'meow', base: 680, type: 'triangle', pulses: 1, dur: 0.48, vol: 0.10, noise: 0 },
+    coruja:      { label: 'piado de coruja', kind: 'hoot', base: 390, type: 'sine', pulses: 2, dur: 0.38, vol: 0.11, noise: 0 },
+    corvo:       { label: 'grasnado de corvo', kind: 'caw', base: 620, type: 'sawtooth', pulses: 2, dur: 0.24, vol: 0.10, noise: 1400 },
+    papagaio:    { label: 'guincho de papagaio', kind: 'squawk', base: 1450, type: 'square', pulses: 3, dur: 0.18, vol: 0.07, noise: 2400 },
+    cavalo:      { label: 'relincho de cavalo', kind: 'neigh', base: 880, type: 'sawtooth', pulses: 1, dur: 0.72, vol: 0.11, noise: 700 },
+    raposa:      { label: 'ganido de raposa', kind: 'yip', base: 980, type: 'triangle', pulses: 3, dur: 0.16, vol: 0.09, noise: 0 },
+    serpente:    { label: 'sibilo de serpente', kind: 'hiss', base: 0, type: 'sine', pulses: 1, dur: 0.72, vol: 0.12, noise: 6200 },
+    sapo:        { label: 'coaxo de sapo', kind: 'croak', base: 145, type: 'square', pulses: 3, dur: 0.20, vol: 0.11, noise: 380 },
+    morcego:     { label: 'guincho agudo de morcego', kind: 'bat', base: 5200, type: 'sine', pulses: 4, dur: 0.10, vol: 0.045, noise: 0 },
+    'mini-dragao': { label: 'rugidinho/sopro de mini dragão', kind: 'dragon', base: 150, type: 'sawtooth', pulses: 1, dur: 0.58, vol: 0.15, noise: 1100 },
+    javali:      { label: 'grunhido de javali', kind: 'grunt', base: 125, type: 'square', pulses: 3, dur: 0.18, vol: 0.13, noise: 520 },
+    cervo:       { label: 'bramido de cervo', kind: 'bugle', base: 440, type: 'triangle', pulses: 1, dur: 0.82, vol: 0.13, noise: 0 },
+    tartaruga:   { label: 'batida de casco de tartaruga', kind: 'shell', base: 210, type: 'sine', pulses: 2, dur: 0.22, vol: 0.16, noise: 650 },
+    aranha:      { label: 'cliques/teia de aranha', kind: 'clicks', base: 1900, type: 'square', pulses: 6, dur: 0.07, vol: 0.055, noise: 4800 },
+    texugo:      { label: 'rosnado de texugo', kind: 'growl', base: 190, type: 'sawtooth', pulses: 4, dur: 0.20, vol: 0.13, noise: 760 },
+  };
+  const PET_SOUND_EVENTS = ['enter', 'attack', 'special', 'help', 'hurt', 'down', 'wake'];
+  const petSoundLastAt = new Map();
+  let lastAnyPetSoundAt = 0;
+  function playPetSound(speciesId, event = 'enter', opts = {}) {
+    const profile = PET_SOUND_PROFILES[speciesId];
+    if (!profile || !PET_SOUND_EVENTS.includes(event) || !ensureAudio()) return false;
+    const now = Date.now();
+    const key = `${speciesId}:${event}`;
+    // Sem loop irritante: mesmo som só repete depois de uma pausa, e dois
+    // pets não gritam exatamente juntos (o segundo espera o próximo evento).
+    if (!opts.force && (now - (petSoundLastAt.get(key) || 0) < 2600 || now - lastAnyPetSoundAt < 650)) return false;
+    petSoundLastAt.set(key, now); lastAnyPetSoundAt = now;
+    const duckFactor = ducked ? 0.42 : 1; // abaixo da narração do Mestre
+    const eventVol = { enter: 0.9, attack: 1, special: 1.18, help: 0.68, hurt: 0.82, down: 0.72, wake: 0.62 }[event];
+    const eventDur = { enter: 1, attack: 0.78, special: 1.22, help: 0.72, hurt: 0.8, down: 1.25, wake: 0.9 }[event];
+    const pitch = event === 'hurt' ? 0.82 : event === 'down' ? 0.68 : event === 'wake' ? 1.12 : event === 'special' ? 1.06 : 1;
+    const vol = profile.vol * eventVol * duckFactor;
+    const dur = profile.dur * eventDur;
+    const pulses = event === 'help' || event === 'wake' ? Math.min(2, profile.pulses)
+      : event === 'special' ? profile.pulses + 1 : profile.pulses;
+    const gap = Math.max(0.09, dur * 0.72);
+    for (let i = 0; i < pulses; i++) {
+      const delay = i * gap;
+      const base = profile.base * pitch * (1 + i * 0.035);
+      if (profile.kind === 'howl' || profile.kind === 'bugle') {
+        tone({ freq: base * 0.82, freqEnd: base * 1.55, type: profile.type, dur: dur * 0.55, vol, delay });
+        tone({ freq: base * 1.55, freqEnd: base * (event === 'down' ? 0.55 : 1.05), type: profile.type, dur: dur * 0.62, vol: vol * 0.92, delay: delay + dur * 0.48 });
+      } else if (profile.kind === 'meow' || profile.kind === 'neigh') {
+        tone({ freq: base * 0.72, freqEnd: base * 1.28, type: profile.type, dur: dur * 0.45, vol, delay });
+        tone({ freq: base * 1.28, freqEnd: base * (event === 'hurt' || event === 'down' ? 0.48 : 0.78), type: profile.type, dur: dur * 0.58, vol: vol * 0.9, delay: delay + dur * 0.4 });
+        if (profile.kind === 'neigh') for (let j = 0; j < 5; j++)
+          tone({ freq: base * (1.25 - j * 0.13), type: 'triangle', dur: 0.09, vol: vol * 0.55, delay: delay + 0.08 + j * 0.1 });
+      } else if (profile.kind === 'hiss') {
+        noise({ dur, vol, type: 'highpass', freq: profile.noise, freqEnd: 3800, q: 0.7, delay });
+        noise({ dur: dur * 0.7, vol: vol * 0.55, type: 'bandpass', freq: 5200, freqEnd: 7600, q: 2.2, delay: delay + 0.08 });
+      } else if (profile.kind === 'shell') {
+        tone({ freq: base, freqEnd: base * 0.55, type: 'sine', dur, vol, delay });
+        noise({ dur: 0.09, vol: vol * 0.9, type: 'bandpass', freq: 820, q: 3, delay });
+      } else if (profile.kind === 'clicks' || profile.kind === 'bat') {
+        tone({ freq: base * (1 + (i % 3) * 0.18), freqEnd: base * 0.72, type: profile.type, dur, vol, delay });
+        if (profile.noise) noise({ dur: 0.05, vol: vol * 0.7, type: 'highpass', freq: profile.noise, delay });
+      } else if (profile.base) {
+        const end = event === 'down' ? base * 0.45 : event === 'hurt' ? base * 0.62
+          : profile.kind === 'screech' || profile.kind === 'squawk' ? base * 0.58
+          : profile.kind === 'hoot' ? base * 0.86 : base * 0.74;
+        tone({ freq: base, freqEnd: end, type: profile.type, dur, vol, delay });
+        if (['roar', 'growl', 'dragon', 'grunt', 'croak'].includes(profile.kind))
+          tone({ freq: base * 1.5, freqEnd: end * 1.35, type: 'triangle', dur: dur * 0.82, vol: vol * 0.48, delay: delay + 0.025 });
+      }
+      if (profile.noise && profile.kind !== 'hiss' && profile.kind !== 'clicks')
+        noise({ dur: Math.min(0.5, dur), vol: vol * 0.62, type: profile.noise > 1800 ? 'bandpass' : 'lowpass',
+          freq: profile.noise, freqEnd: Math.max(90, profile.noise * 0.42), q: 1.1, delay });
+    }
+    if (event === 'attack' || event === 'special') {
+      // Impacto corporal curto junto da voz (patada, mordida, mergulho...).
+      const at = event === 'special' ? 0.42 : 0.34; // aviso (rosnado/rugido) ANTES do impacto
+      noise({ dur: 0.16, vol: 0.20 * duckFactor, type: 'lowpass', freq: 780, freqEnd: 150, delay: at });
+      tone({ freq: 118, freqEnd: 58, type: 'sine', dur: 0.2, vol: 0.20 * duckFactor, delay: at });
+      if (speciesId === 'mini-dragao' && event === 'special')
+        noise({ dur: 0.62, vol: 0.20 * duckFactor, type: 'lowpass', freq: 1500, freqEnd: 280, delay: 0.4 });
+      if (speciesId === 'aranha' && event === 'special')
+        noise({ dur: 0.42, vol: 0.10 * duckFactor, type: 'bandpass', freq: 2600, freqEnd: 5200, q: 2.4, delay: 0.36 });
+    }
+    if (event === 'wake') tone({ freq: 659, freqEnd: 880, type: 'triangle', dur: 0.32, vol: 0.055 * duckFactor, delay: 0.22 });
+    return true;
+  }
+  function petSnapshot(state) {
+    const pets = {};
+    for (const c of Object.values(state?.characters || {})) {
+      if (!c?.present || !c.pet?.speciesId) continue;
+      pets[c.id] = { speciesId: c.pet.speciesId, name: c.pet.name || '', hp: Number(c.pet.hp) || 0,
+        specialUsed: !!c.pet.specialUsed };
+    }
+    const test = state?.pendingTest;
+    const mentionedPets = (state?.scene?.portraits || [])
+      .filter((x) => x.pet && x.petMentioned && x.charId).map((x) => x.charId);
+    return { pets, mentionedPets, clashAt: state?.combat?.lastClash?.at || 0,
+      pendingKey: test?.petNote ? `${test.charId}|${test.skill}|${test.action || ''}|${test.petName || ''}` : '' };
+  }
+  // Diferença pura entre dois estados -> sons de pet devidos. Separada do
+  // WebAudio para teste offline cobrir espécie e gatilho sem tocar som.
+  function petSoundEvents(prev, state) {
+    if (!prev || !state) return [];
+    const next = petSnapshot(state), events = [];
+    const add = (speciesId, event, ownerId) => {
+      // Papagaio FALA na fila de voz ao entrar/ajudar: sem guincho por cima.
+      if (speciesId === 'papagaio' && (event === 'enter' || event === 'help')) return;
+      if (PET_SOUND_PROFILES[speciesId] && !events.some((e) => e.speciesId === speciesId && e.event === event && e.ownerId === ownerId))
+        events.push({ speciesId, event, ownerId });
+    };
+    for (const [ownerId, pet] of Object.entries(next.pets)) {
+      const before = prev.pets[ownerId];
+      if (!before || before.speciesId !== pet.speciesId || before.name !== pet.name) add(pet.speciesId, 'enter', ownerId);
+      else if (before.hp > 0 && pet.hp <= 0) add(pet.speciesId, 'down', ownerId);
+      else if (before.hp <= 0 && pet.hp > 0) add(pet.speciesId, 'wake', ownerId);
+      else if (pet.hp < before.hp) add(pet.speciesId, 'hurt', ownerId);
+    }
+    const clash = state.combat?.lastClash;
+    if (clash?.at && clash.at !== prev.clashAt && Date.now() - clash.at < 15000) {
+      if (clash.attackerKind === 'pet') {
+        const ownerId = clash.ownerId || String(clash.attackerId || '').replace(/^pet-/, '');
+        add(clash.petSpeciesId || next.pets[ownerId]?.speciesId,
+          clash.petAction === 'special' ? 'special' : 'attack', ownerId);
+      } else if (clash.targetKind === 'pet' && clash.hit) {
+        const ownerId = clash.ownerId || String(clash.targetId || '').replace(/^pet-/, '');
+        const pet = next.pets[ownerId];
+        // Queda/despertar/dano já vêm da diferença de PV; aqui só cobre o
+        // golpe interceptado quando o estado anterior ainda não tinha o pet.
+        if (pet && !prev.pets[ownerId]) add(clash.petSpeciesId || pet.speciesId, pet.hp <= 0 ? 'down' : 'hurt', ownerId);
+      }
+    }
+    // Interação social: pet citado/entrando no quadro da cena faz som curto
+    // de presença (uma vez por entrada no quadro, sem loop).
+    for (const ownerId of next.mentionedPets || []) {
+      if (!(prev.mentionedPets || []).includes(ownerId) && next.pets[ownerId]
+        && !events.some((e) => e.ownerId === ownerId))
+        add(next.pets[ownerId].speciesId, 'enter', ownerId);
+    }
+    if (next.pendingKey && next.pendingKey !== prev.pendingKey) {
+      const ownerId = state.pendingTest.charId;
+      add(next.pets[ownerId]?.speciesId, 'help', ownerId);
+    }
+    const priority = { down: 0, wake: 1, hurt: 2, special: 3, attack: 4, help: 5, enter: 6 };
+    return events.sort((a, b) => priority[a.event] - priority[b.event]).slice(0, 2);
+  }
   let lastLogSeen = null;
+  let lastPetSnapshot = null;
   let lastClashAt = 0;
   const FX_SOUND = { perfurante: 'arrow', cortante: 'sword', contundente: 'hit',
     fogo: 'fire', gelo: 'ice', raio: 'lightning', acido: 'acid', veneno: 'poison',
@@ -342,20 +495,27 @@
     // Confronto novo na arena: som da arma/elemento + reação de dor de quem
     // apanhou (goblin fino, monstro grave, personagem humano), crítico e
     // morte com grito. Uma vez por confronto, volume de efeitos.
+    // Pets: entrada/ajuda/dano/queda/despertar/ataque/especial pelo estado.
+    const petEvents = petSoundEvents(lastPetSnapshot, state);
+    lastPetSnapshot = petSnapshot(state);
+    petEvents.forEach((e, i) => setTimeout(() => playPetSound(e.speciesId, e.event), i * 720));
     const clash = state.combat?.lastClash;
     if (clash?.at && clash.at !== lastClashAt && clash.effectType) {
       const first = lastClashAt === 0;
       lastClashAt = clash.at;
       if (!first && Date.now() - clash.at < 15000) {
-        if (clash.healed) playEffect('divine');
+        if (clash.healed && clash.attackerKind !== 'pet') playEffect('divine');
         else if (clash.hit) {
-          playEffect(FX_SOUND[clash.effectType] || 'hit');
+          if (clash.attackerKind !== 'pet') playEffect(FX_SOUND[clash.effectType] || 'hit');
+          else if (['fogo','gelo','raio','acido','veneno','necrotico','radiante','psiquico','trovejante','forca','agua','ar'].includes(clash.effectType))
+            setTimeout(() => playEffect(FX_SOUND[clash.effectType]), 560);
           const targetName = clash.targetKind === 'monster'
             ? (state.combat.monsters.find((m) => m.id === clash.targetId)?.name || '')
             : '';
-          setTimeout(() => playEffect(clash.killed ? 'death-scream'
+          if (clash.targetKind !== 'pet') setTimeout(() => playEffect(clash.killed ? 'death-scream'
             : clash.targetKind === 'player' ? 'pain-player'
-            : /goblin/i.test(targetName) ? 'pain-goblin' : 'pain-monster'), 260);
+            : /goblin/i.test(targetName) ? 'pain-goblin' : 'pain-monster'),
+            clash.attackerKind === 'pet' ? 580 : 260);
           if (clash.crit) setTimeout(() => playEffect('crit'), 520);
         } else playEffect('miss');
       }
@@ -377,9 +537,9 @@
       else if (/errou|não acertou|nao acertou|desviou/.test(t)) playEffect('miss');
       else if (/caiu|caído|caido|desmaiou|inconsciente/.test(t)) playEffect('fall');
       else if (/curou|recupera \d+ pv|levantou|reviveu|abriu os olhos/.test(t)) playEffect('heal');
-      else if (/lobo|alcateia|uivo/.test(t)) playEffect('wolf');
+      else if (/lobo|alcateia|uivo/.test(t) && !Object.values(lastPetSnapshot?.pets || {}).some((p) => p.speciesId === 'lobo' && t.includes(String(p.name).toLowerCase()))) playEffect('wolf');
       else if (/goblin/.test(t) && /grita|risada|gargalh|rosna/.test(t)) playEffect('goblin');
-      else if (/dragão|dragao/.test(t)) playEffect('dragon');
+      else if (/dragão|dragao/.test(t) && !Object.values(lastPetSnapshot?.pets || {}).some((p) => p.speciesId === 'mini-dragao' && t.includes(String(p.name).toLowerCase()))) playEffect('dragon');
       else if (/conjura|magia|feitiço|feitico/.test(t)) playEffect('magic');
       else if (/moedas de ouro|peças de ouro|pecas de ouro|recompensa/.test(t)) playEffect('coin');
       else if (/porta.*abre|abriu a porta|portão|portao/.test(t)) playEffect('door');
@@ -396,7 +556,7 @@
     if (ev) ev.oninput = () => { soundSettings.effects = clamp(ev.value / 100, 0, 1); saveSoundSettings(); };
     const ta = $('#testAmbienceBtn'), te = $('#testEffectsBtn');
     if (ta) ta.onclick = () => { startAmbience(); ambienceStep(); };
-    if (te) te.onclick = () => { playEffect('dice'); setTimeout(() => playEffect('cut'), 650); setTimeout(() => playEffect('levelup'), 1150); };
+    if (te) te.onclick = () => { playEffect('dice'); setTimeout(() => playPetSound('urso', 'enter', { force: true }), 650); setTimeout(() => playEffect('levelup'), 1450); };
     saveSoundSettings();
   }
   document.addEventListener('pointerdown', () => { if (soundSettings.enabled) startAmbience(); }, { once: true });
@@ -408,9 +568,12 @@
     setScene: (state) => setAmbience(sceneKind(state)),
     observeState,
     effect: playEffect,
+    pet: playPetSound,
+    petSounds: PET_SOUND_PROFILES,
     duck: (on) => { ducked = !!on; applySoundLevels(); },
     bindSettings: bindSoundSettings,
-    _test: { sceneKind, ambienceKind: () => ambienceKind, settings: soundSettings },
+    _test: { sceneKind, ambienceKind: () => ambienceKind, settings: soundSettings,
+      petSoundProfiles: PET_SOUND_PROFILES, petSoundEvents, petSnapshot },
   };
 
   // ================= CRIADOR DE PERSONAGEM =================
@@ -656,7 +819,55 @@
     bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '', explain: true, appliedMsg: '',
     appearance: { age: '', height: '', weight: '', eyes: '', hair: '', skin: '', build: '', marks: '' },
     details: { faith: '', gender: '', traits: '', ideals: '', bonds: '', flaws: '',
-      allies: '', notes: '', extraInventory: '', languages: '', heroicInspiration: true } };
+      allies: '', notes: '', extraInventory: '', languages: '', heroicInspiration: true },
+    pet: { speciesId: '', name: '', photo: '', photoFocus: { x: 50, y: 35 } } };
+  // Catálogo de pets vem do servidor (/api/pets): uma fonte só, sem divergir
+  // da ficha/combate. Carrega uma vez e redesenha preservando o formulário.
+  let petCatalog = [];
+  let petCatalogLoading = false;
+  function loadPetCatalog() {
+    if (petCatalog.length || petCatalogLoading || typeof fetch !== 'function') return;
+    petCatalogLoading = true;
+    fetch('/api/pets').then((r) => r.json()).then((data) => {
+      if (Array.isArray(data?.pets)) { petCatalog = data.pets; renderCreator(); }
+    }).catch(() => {}).finally(() => { petCatalogLoading = false; });
+  }
+  function petStepHtml(cls, stepNum) {
+    loadPetCatalog();
+    const selected = petCatalog.find((x) => x.id === creator.pet.speciesId) || null;
+    const cards = petCatalog.map((pet) => `
+      <button type="button" class="creator-card pet-card ${creator.pet.speciesId === pet.id ? 'selected' : ''}" data-cr-pet="${esc(pet.id)}">
+        <strong>${esc(pet.icon)} ${esc(pet.name)}${pet.classes.includes(cls.name) ? ' ⭐' : ''}</strong>
+        <span><b>${esc(pet.role)}.</b> ${esc(pet.benefit)}</span>
+        <em>PV ${pet.level1.maxHp} · CA ${pet.level1.ac} · ${esc(pet.level1.attack.name)} +${pet.level1.attack.bonus} (1d${pet.level1.attack.dice}+${pet.level1.attack.dmgBonus}) · Especial nível ${pet.special.unlock}: ${esc(pet.special.name)}</em>
+      </button>`).join('');
+    const detail = selected ? `
+      <div class="creator-detail pet-detail">
+        <h4>${esc(selected.icon)} ${esc(selected.name)} — ${esc(selected.role)}</h4>
+        <p>${esc(selected.benefit)}</p>
+        ${prosCons(selected.pros, selected.cons)}
+        <p><strong>Combina especialmente com:</strong> ${esc(selected.classes.join(', '))}. Qualquer classe pode ter qualquer pet — ⭐ é só sugestão.</p>
+        <p><strong>Como funciona:</strong> o pet sobe de nível junto com você, age no seu turno em combate, pode ser alvo e, a 0 PV, fica inconsciente sem morrer de vez (descanso/cura traz de volta). A habilidade especial recarrega no descanso. Fora de combate, peça ajuda dele nos testes do papel dele. NPCs reagem ao pet junto de você — medo, admiração, risada e até cobrança por bagunça.</p>
+        <h4>🌟 Habilidades nível a nível</h4>
+        <ol class="pet-abilities">${selected.abilities.map((a) => `<li><strong>Nível ${a.level} · ${esc(a.name)}:</strong> ${esc(a.desc)}</li>`).join('')}</ol>
+        <div class="grid2">
+          <label>Nome do pet <input id="crPetName" value="${esc(creator.pet.name)}" maxlength="40" placeholder="Ex.: Bento, Fang, Aurora..."></label>
+          <label>Foto do pet (opcional) <input id="crPetPhoto" type="file" accept="image/*"></label>
+        </div>
+        ${creator.pet.photo ? `<p class="pet-photo-preview"><img src="${creator.pet.photo}" alt="Foto do pet" style="object-position:${creator.pet.photoFocus?.x ?? 50}% ${creator.pet.photoFocus?.y ?? 35}%"> <button type="button" id="crPetPhotoRemove">📷 Remover foto do pet</button></p>`
+          : '<p class="muted small">Sem foto, a mesa gera uma imagem realista do animal no estilo da mesa quando ele aparecer em cena.</p>'}
+      </div>` : '';
+    return `<fieldset class="creator-step pet-step"><legend>${stepNum} · 🐾 Quer um pet?</legend>
+      <p class="step-help">Opcional e divertido: um animal companheiro com nome, foto, PV próprios e habilidades que liberam <strong>nível a nível</strong> junto com você. Ele ajuda em combate e nos testes do papel dele, e o mundo reage a ele ao seu lado. ⭐ = sugestão para ${esc(cls.name)}.</p>
+      <div class="creator-grid">
+        <button type="button" class="creator-card pet-card ${!creator.pet.speciesId ? 'selected' : ''}" data-cr-pet="">
+          <strong>Sem pet por agora</strong><span>Você pode adotar um depois, direto na ficha, sem recriar o personagem.</span>
+        </button>
+        ${cards || '<p class="muted">Carregando os animais...</p>'}
+      </div>
+      ${detail}
+    </fieldset>`;
+  }
 
   // ===== Guia para iniciantes (linguagem simples, resumos originais) =====
   const ATTR_INFO = {
@@ -1060,6 +1271,12 @@
       allies: details.allies, notes: details.notes,
       background: story || `Antecedente: ${bg.name}.`,
       objective, appearance: appearanceFromForm(),
+      pet: creator.pet.speciesId ? {
+        speciesId: creator.pet.speciesId,
+        name: (($('#crPetName')?.value || creator.pet.name || '').trim()
+          || petCatalog.find((x) => x.id === creator.pet.speciesId)?.name || 'Companheiro'),
+        photo: creator.pet.photo || '', photoFocus: creator.pet.photoFocus || { x: 50, y: 35 },
+      } : null,
     };
   }
   function creatorValidate() {
@@ -1085,6 +1302,7 @@
     creator.details = detailsFromForm();
     const keepName = $('#crName')?.value || '', keepStory = $('#crStory')?.value || '',
       keepObjective = $('#crObjective')?.value || '', keepPw = $('#crPassword')?.value || '', keepPw2 = $('#crPassword2')?.value || '';
+    if ($('#crPetName')) creator.pet.name = $('#crPetName').value;
     const spellLimit = cls.spells.length ? (cls.name === 'Mago' ? 9 : 6) : 0;
     root.innerHTML = `
     <div class="creator-beginner">
@@ -1209,6 +1427,7 @@
         <textarea id="crDetail-extraInventory" rows="3" placeholder="Poção de cura | qtd 2 | 0,5 lb&#10;Corda | qtd 1 | 10 lb">${esc(creator.details.extraInventory)}</textarea></label>
       <label>Objetivo até o nível 10 <input id="crObjective" value="${esc(keepObjective)}" placeholder="O que ele quer alcançar?"></label>
     </fieldset>
+    ${petStepHtml(cls, cls.spells.length ? 9 : 8)}
     <div class="creator-preview">
       <h4>📜 Prévia da ficha</h4>
       <p><strong>${esc(built.name || 'Sem nome ainda')}</strong> · ${esc(sp.name)} · ${esc(cls.name)} nível 1 · ${esc(bg.name)}</p>
@@ -1218,6 +1437,7 @@
       <p>Perícias: ${esc(built.skillsProficient.join(', ') || '—')}</p>
       ${appearanceLine(built.appearance) ? `<p>🧍 Características físicas: ${esc(appearanceLine(built.appearance))}</p>` : ''}
       ${built.spells.length ? `<p>Magias: ${esc(built.spells.join(', '))}</p>` : ''}
+      ${built.pet ? `<p>🐾 Pet: <strong>${esc(petCatalog.find((x) => x.id === built.pet.speciesId)?.icon || '🐾')} ${esc(built.pet.name)}</strong> (${esc(petCatalog.find((x) => x.id === built.pet.speciesId)?.name || built.pet.speciesId)}) — sobe de nível junto com você, com habilidades nível a nível.</p>` : '<p>🐾 Sem pet por agora (dá para adotar depois na ficha).</p>'}
       <p>Equipamento: ${esc(built.equipment.join(', '))}</p>
       <p>🎒 Inventário: ${esc(built.inventory.map((x) => `${x.name} ×${x.qty}${x.weight ? ` (${x.weight} lb)` : ''}${x.attuned ? ' ✨ sintonizado' : ''}`).join(' · '))}</p>
       <p>🪙 Moedas: CP ${built.coins.cp} · SP ${built.coins.sp} · EP ${built.coins.ep} · GP ${built.coins.gp} · PP ${built.coins.pp}</p>
@@ -1279,6 +1499,50 @@
       renderCreator();
     });
     const al = $('#crAlignment', root); if (al) al.onchange = () => { creator.alignment = al.value; renderCreator(); };
+    root.querySelectorAll('[data-cr-pet]').forEach((b) => b.onclick = () => {
+      creator.pet.speciesId = b.dataset.crPet;
+      renderCreator();
+    });
+    const petNameInput = $('#crPetName', root);
+    if (petNameInput) petNameInput.oninput = () => { creator.pet.name = petNameInput.value; };
+    const petPhotoInput = $('#crPetPhoto', root);
+    if (petPhotoInput) petPhotoInput.onchange = () => {
+      const file = petPhotoInput.files?.[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = async () => {
+        const scale = Math.min(1, 512 / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        creator.pet.photo = canvas.toDataURL('image/jpeg', 0.82);
+        // Enquadramento no rosto do animal, igual à foto do jogador:
+        // FaceDetector no navegador quando houver; senão topo/centro.
+        creator.pet.photoFocus = { x: 50, y: 35 };
+        try {
+          if ('FaceDetector' in window) {
+            const bitmap = await createImageBitmap(file);
+            try {
+              const faces = await new FaceDetector({ fastMode: true, maxDetectedFaces: 5 }).detect(bitmap);
+              if (faces?.length) {
+                const face = faces.sort((a, b) =>
+                  (b.boundingBox.width * b.boundingBox.height) - (a.boundingBox.width * a.boundingBox.height))[0];
+                creator.pet.photoFocus = {
+                  x: Math.round(Math.min(90, Math.max(10, (face.boundingBox.x + face.boundingBox.width / 2) / bitmap.width * 100))),
+                  y: Math.round(Math.min(85, Math.max(8, (face.boundingBox.y + face.boundingBox.height / 2) / bitmap.height * 100))),
+                };
+              }
+            } finally { bitmap.close?.(); }
+          }
+        } catch { /* mantém o enquadramento padrão */ }
+        URL.revokeObjectURL(img.src);
+        renderCreator();
+      };
+      img.src = URL.createObjectURL(file);
+    };
+    const petPhotoRemove = $('#crPetPhotoRemove', root);
+    if (petPhotoRemove) petPhotoRemove.onclick = () => { creator.pet.photo = ''; creator.pet.photoFocus = { x: 50, y: 35 }; renderCreator(); };
     Object.keys(APPEARANCE_LABELS).forEach((k) => {
       const el = document.getElementById('crApp-' + k);
       if (el) el.oninput = () => { creator.appearance[k] = el.value; };
@@ -1299,7 +1563,7 @@
     _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor, ATTR_INFO, SKILL_INFO, SPELL_INFO, CLASS_GUIDE, SPECIES_GUIDE, BG_GUIDE, recommendation, applyRecommendation,
       setEdition: (id) => { creator.edition = id; },
       setClass: (name) => { creator.cls = name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; },
-      setSpecies: (name) => { creator.species = name; }, APPEARANCE_OPTIONS, APPEARANCE_LABELS, appearanceLine, CLASS_PROFICIENCIES, SPECIES_DETAILS, parseCreatorItem },
+      setSpecies: (name) => { creator.species = name; }, petCatalog: () => petCatalog, loadPetCatalog, APPEARANCE_OPTIONS, APPEARANCE_LABELS, appearanceLine, CLASS_PROFICIENCIES, SPECIES_DETAILS, parseCreatorItem },
   };
   bindSoundSettings();
   renderCreator();
