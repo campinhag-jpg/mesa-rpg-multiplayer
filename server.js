@@ -11,6 +11,57 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+// ---------- Persistência segura (Beta 1.5) ----------
+// Conta/ficha não pode sumir por escrita cortada no meio (restart/redeploy
+// bem na hora de salvar): toda gravação JSON é atômica (arquivo temporário
+// + fsync + rename) e guarda a versão anterior válida em "<arquivo>.bak".
+// Na leitura, arquivo principal corrompido cai para o .bak em vez de zerar
+// tudo em silêncio. Limite honesto do Render free: se o disco inteiro for
+// apagado num redeploy, nenhum arquivo local sobrevive — por isso o jogo
+// avisa na tela e o backup da ficha no computador é o caminho garantido.
+const persistenceStatus = { startedAt: new Date().toISOString(), recoveredFiles: [],
+  freshDataDir: false, accountsAtBoot: 0, charactersAtBoot: 0 };
+function writeJsonAtomic(file, value, opts = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const text = JSON.stringify(value, null, 2);
+  JSON.parse(text); // nunca grava JSON inválido por cima do bom
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeSync(fd, text); if (opts.fsync !== false) fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+  // .bak espelha a versão válida mais recente (também via temporário):
+  // se o principal corromper depois, a conta recém-criada não se perde.
+  if (opts.mirror === false) return true;
+  try {
+    const bakTmp = `${file}.bak.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(bakTmp, text);
+    fs.renameSync(bakTmp, `${file}.bak`);
+  } catch {}
+  return true;
+}
+function readJsonWithBackup(file, fallback) {
+  for (const candidate of [file, `${file}.bak`]) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      if (candidate !== file) {
+        persistenceStatus.recoveredFiles.push(path.basename(file));
+        try { writeJsonAtomic(file, parsed); } catch {}
+        console.error(`persistência: ${path.basename(file)} estava corrompido; restaurado do backup .bak`);
+      }
+      return parsed;
+    } catch {}
+  }
+  return fallback;
+}
+const persistencePublicStatus = () => ({ startedAt: persistenceStatus.startedAt,
+  recoveredFiles: [...persistenceStatus.recoveredFiles],
+  freshDataDir: persistenceStatus.freshDataDir,
+  accountsAtBoot: persistenceStatus.accountsAtBoot,
+  charactersAtBoot: persistenceStatus.charactersAtBoot,
+  // Servidor sem nenhuma conta salva: ou é a primeira vez, ou o disco
+  // gratuito foi apagado num restart/redeploy. A tela avisa em vez de
+  // fingir que a senha da pessoa está errada.
+  noSavedAccounts: persistenceStatus.accountsAtBoot === 0 });
 const STEP_MS = Number(process.env.STEP_MS || 2600); // ritmo das etapas narradas do combate
 // Fila de narração: duração estimada por caractere (testes aceleram via ambiente).
 const NARRATION_CHAR_MS = Number(process.env.NARRATION_CHAR_MS || 78);
@@ -1164,8 +1215,34 @@ const CLASS_FEATURES = {
   },
 };
 const DRUID_SLOTS = { 1: [2], 2: [3], 3: [4, 2], 4: [4, 3], 5: [4, 3, 2], 6: [4, 3, 3], 7: [4, 3, 3, 1], 8: [4, 3, 3, 2], 9: [4, 3, 3, 3, 1], 10: [4, 3, 3, 3, 2] };
+// Valores que escalam com o nível (usos/bônus) — descrição e motor usam
+// sempre o nível ATUAL, nunca o valor do nível em que a habilidade nasceu.
+const rageUsesFor = (level) => level >= 17 ? 6 : level >= 12 ? 5 : level >= 6 ? 4 : level >= 3 ? 3 : 2;
+const rageDamageBonusFor = (level) => level >= 16 ? 4 : level >= 9 ? 3 : 2;
+const featureKey = (name) => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+function scaledFeatureDesc(c, f, level) {
+  if (f.name === 'Fúria')
+    return `Ação bônus: por 1 minuto você causa +${rageDamageBonusFor(level)} de dano corpo a corpo, tem vantagem em testes de Força e resistência a dano físico. No nível ${level}, são ${rageUsesFor(level)} usos por descanso longo. Escreva “entro em Fúria” para ativar de verdade no motor.`;
+  if (f.name === 'Defesa sem Armadura' && c.attrs) {
+    const second = c.cls === 'Monge' ? 'SAB' : 'CON';
+    const ca = 10 + attrMod(c.attrs.DES) + attrMod(c.attrs[second]);
+    return `CA = 10 + DES + ${second} = ${ca} sem usar armadura${c.cls === 'Monge' ? ' nem escudo' : '; escudo ainda pode'}. Valor já calculado pela sua ficha atual.`;
+  }
+  if (f.name === 'Ataque Furtivo')
+    return `Uma vez por turno, acerto com vantagem ou com aliado perto do alvo soma ${Math.ceil(level / 2)}d6 de dano extra no nível ${level}. Escreva “ataque furtivo” junto do golpe.`;
+  if (f.name === 'Imposição de Mãos')
+    return `Reserva de cura de ${5 * level} PV no nível ${level} (5 × nível) para curar você ou aliado com um toque. Escreva “imposição de mãos” para usar.`;
+  if (f.name === 'Inspiração Bardica') {
+    const die = level >= 10 ? 'd10' : level >= 5 ? 'd8' : 'd6';
+    return `Ação bônus: inspire um aliado a até 18 m; ele ganha um dado de Inspiração (${die} no nível ${level}) para somar a um teste que falhou. Usos = seu modificador de Carisma.`;
+  }
+  return f.desc;
+}
 function resourcesFor(c, level = c.level) {
   const out = [];
+  if (c.cls === 'Bárbaro') out.push({ name: 'Fúria', value: `${rageUsesFor(level)} usos · +${rageDamageBonusFor(level)} de dano`,
+    desc: `No nível ${level}: ${rageUsesFor(level)} Fúrias por descanso longo, +${rageDamageBonusFor(level)} de dano corpo a corpo e resistência a dano físico enquanto durar.` });
   if (c.cls === 'Monge') out.push({ name: 'Pontos de Foco', value: level >= 2 ? String(level) : '0 (libera no nível 2)', desc: 'Gaste em Rajada de Golpes, Defesa Paciente, Passo do Vento e Golpe Atordoante. Recupera em descanso curto.' });
   if (c.cls === 'Druida') {
     out.push({ name: 'Forma Selvagem', value: level >= 2 ? '2 usos' : '0 (libera no nível 2)', desc: 'Virar fera conhecida. Recupera em descanso curto/longo.' });
@@ -1188,14 +1265,29 @@ function resourcesFor(c, level = c.level) {
 }
 function featuresFor(c, uptoLevel = c.level) {
   const table = CLASS_FEATURES[c.cls] || {};
-  const out = [];
-  for (let l = 1; l <= uptoLevel; l++) for (const f of table[l] || []) out.push({ level: l, ...f });
+  const out = [], seenClassNames = new Set(), seenExact = new Set();
+  const push = (f) => {
+    const exact = `${featureKey(f.name)}|${f.level}`;
+    if (seenExact.has(exact)) return; // nunca duplicar na ficha
+    seenExact.add(exact);
+    out.push({ ...f, sinceLevel: f.level, isNewThisLevel: f.level === uptoLevel,
+      desc: scaledFeatureDesc(c, f, uptoLevel) || 'Habilidade da sua ficha: escreva a ação que o Mestre resolve com os números dela.' });
+  };
+  for (let l = 1; l <= uptoLevel; l++) for (const f of table[l] || []) {
+    seenClassNames.add(featureKey(f.name));
+    push({ level: l, ...f });
+  }
   // Além do nível 10 (saga infinita): feitos épicos descritos, um por nível.
-  for (let l = 11; l <= uptoLevel; l++) out.push({ level: l,
+  for (let l = 11; l <= uptoLevel; l++) push({ level: l,
     name: `Feito Épico ${l - 10} de ${c.cls}`,
     desc: `No nível ${l}, sua lenda cresce: +1 em um atributo à escolha do Mestre/anfitrião até o limite da mesa, seus recursos de classe ganham um uso extra por descanso longo e o Mestre narra suas ações com peso de herói conhecido em Verkalis. Escreva o feito que quer tentar: o motor resolve com seus números.` });
-  if (!CLASS_FEATURES[c.cls]) out.push({ level: 1, name: `Habilidades de ${c.cls}`, desc: 'Ataque principal, perícias e equipamentos da ficha funcionam no motor: escreva a ação que o Mestre resolve com os números da sua ficha.' });
-  for (const f of c.extraFeatures || []) if (f.level <= uptoLevel) out.push(f);
+  if (!CLASS_FEATURES[c.cls]) push({ level: 1, name: `Habilidades de ${c.cls}`, desc: 'Ataque principal, perícias e equipamentos da ficha funcionam no motor: escreva a ação que o Mestre resolve com os números da sua ficha.' });
+  // Habilidades importadas/criadas que repetem uma da classe (ex.: Fúria e
+  // Defesa sem Armadura do bárbaro) NÃO entram de novo: uma vez só na ficha.
+  for (const f of c.extraFeatures || []) {
+    if ((f.level || 1) > uptoLevel || seenClassNames.has(featureKey(f.name))) continue;
+    push({ level: f.level || 1, name: f.name, desc: f.desc || '' });
+  }
   return out;
 }
 // Escolhas do próximo nível, com recomendação pelo objetivo do personagem.
@@ -1359,13 +1451,20 @@ function performAllyHelp(room, actor, target, mode, rawText = '') {
     const isWord = /palavra curativa|healing word/i.test(spell);
     actor.slotsUsed += 1;
     const before = target.hp;
-    const healed = healCharacter(target, Math.max(1, (isWord ? d(4) : d(8) + d(8)) + attrMod(actor.attrs[castAttr])));
+    const healed = healCharacter(target, Math.max(1, (isWord ? d(4) + d(4) : d(8) + d(8)) + attrMod(actor.attrs[castAttr])));
     return { text: `${actor.name} conjura ${spell} em ${target.name}: recupera ${healed} PV (${before} → ${target.hp} PV)${before <= 0 ? ' e o amigo levanta, olhos abertos!' : ''}. Espaço de magia consumido (${actor.slotsUsed} de ${maxSlots}).` };
   }
   return { error: 'Ajuda desconhecida: use estabilizar, curar, dar poção ou reviver.' };
 }
 function allyHelpFromText(room, actor, rawText) {
   const t = String(rawText || '').toLowerCase();
+  // Alvo explícito em si mesmo ou no próprio pet é conjuração do personagem
+  // (Palavra Curativa em mim/na Tinta), mesmo havendo aliado caído na cena.
+  const ownPet = derivedPet(actor);
+  if (/(palavra curativa|healing word|curar ferimentos|cure wounds)/.test(t)
+      && (/(\bem mim\b|\ba mim\b|em meu personagem|no meu personagem|me curo|curar a mim)/.test(t)
+        || (ownPet && (t.includes(ownPet.name.toLowerCase()) || /(no|na|ao|a) (meu|minha) pet\b/.test(t)))))
+    return null;
   const fallen = presentCharacters(room).filter((c) => c.id !== actor.id && (c.hp <= 0 || c.dead));
   if (!fallen.length) return null;
   const named = fallen.find((c) => t.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
@@ -1857,7 +1956,6 @@ const stagesOf = (room) => campaignOf(room).stages;
 const publicCampaign = (c) => ({ id: c.id, title: c.title, cover: c.cover,
   description: c.description, tone: c.tone, levels: c.levels, duration: c.duration,
   region: c.region, place: c.place, objective: c.objective, reward: c.reward });
-const campaignCatalog = () => CAMPAIGNS.map(publicCampaign);
 
 const newStory = (campaignId = DEFAULT_CAMPAIGN_ID) => ({ version: 2, campaign: campaignById(campaignId).id, stage: 0, clues: [], discoveries: [],
   flags: {}, actions: 0, encounter: null, discoveredStages: [0], memory: [], sceneImage: null, npcAttitude: {}, recentNarrations: [],
@@ -1865,7 +1963,7 @@ const newStory = (campaignId = DEFAULT_CAMPAIGN_ID) => ({ version: 2, campaign: 
   completedCampaigns: [], missionComplete: false, missionFinished: false,
   sagaChapter: 1, completedMissions: [], sideMissionsDone: [], activeSideMission: null,
   reputation: { score: 0, events: [] }, relationships: {}, npcPhotos: {},
-  discoveredRegions: ['mirendel'], generatedMissions: [], nextGeneratedMission: null,
+  discoveredRegions: ['mirendel'], generatedMissions: [], nextGeneratedMission: null, spottedEncounter: null,
   currentGeneratedMission: null, archivedChats: [], sagaMemory: '' });
 function ensureStory(room) {
   // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
@@ -1874,16 +1972,14 @@ function ensureStory(room) {
   story.clues ??= []; story.discoveries ??= []; story.flags ??= {}; story.actions ??= 0;
   story.discoveredStages ??= [story.stage || 0]; story.memory ??= []; story.npcAttitude ??= {}; story.recentNarrations ??= [];
   story.corrections ??= []; story.customNpcs ??= []; story.improv ??= []; story.aiSuggestions ??= []; story.aiSuggestionsFor ??= null; story.deadNpcs ??= []; story.companions ??= [];
-  story.charPlaces ??= {}; story.petPlaces ??= {}; story.companionPlaces ??= {}; story.npcPlaces ??= {}; story.roleplayAwards ??= {};
+  story.charPlaces ??= {}; story.petPlaces ??= {}; story.companionPlaces ??= {}; story.npcPlaces ??= {}; story.roleplayAwards ??= {}; story.petStances ??= {};
   story.completedCampaigns ??= []; story.missionComplete ??= false; story.missionFinished ??= false;
   story.sagaChapter ??= 1; story.completedMissions ??= []; story.sideMissionsDone ??= [];
   story.activeSideMission ??= null; story.reputation ??= { score: 0, events: [] };
   story.reputation.events ??= []; story.relationships ??= {};
   story.discoveredRegions ??= ['mirendel']; story.generatedMissions ??= [];
-  story.nextGeneratedMission ??= null; story.currentGeneratedMission ??= null;
+  story.nextGeneratedMission ??= null; story.currentGeneratedMission ??= null; story.spottedEncounter ??= null;
   story.archivedChats ??= []; story.sagaMemory ??= '';
-  const curRegion = campaignOf(room).regionId;
-  if (curRegion && !story.discoveredRegions.includes(curRegion)) story.discoveredRegions.push(curRegion);
   story.tableStyle ??= { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 };
   if (!Array.isArray(story.companions)) story.companions = [];
   story.companions = story.companions.filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')
@@ -1923,7 +2019,12 @@ function missionPublic(room) {
     campaignId: story.campaign, campaignTitle: campaignOf(room).title,
     chapter: sagaChapterIndex(story.campaign) + 1,
     continuity: SAGA_CONTINUITY[story.campaign] || '',
-    nextMission: { title: next.title, chapter: next.chapter, procedural: !!next.procedural },
+    nextMission: story.missionFinished
+      ? { title: next.title, chapter: next.chapter, procedural: !!next.procedural, unlocked: true }
+      : { title: '🔒 Próxima missão — termine a missão atual para desbloquear', chapter: next.chapter,
+          procedural: !!next.procedural, unlocked: false },
+    roteiro: story.currentGeneratedMission?.roteiro
+      || stagesOf(room).map((st, i) => `${i + 1}. ${st.title}: ${st.goal}`),
     completedCampaigns: story.completedCampaigns || [],
     completedMissions: story.completedMissions || [],
     sideMissions: sideMissionOffers(room),
@@ -2099,6 +2200,16 @@ function generateMission(room, index = null) {
       bonus: clamp(3 + Math.floor(level / 2), 3, 12), dice: level >= 8 ? 10 : level >= 4 ? 8 : 6 },
     stages: ['chegada e primeiro contato', 'investigação e pistas', 'puzzle com consequência',
       'confronto com o vilão', 'retorno, recompensa e gancho'],
+    roteiro: [
+      `1. Abertura em ${template.place} (${region?.name || regionId}): cheiro de ${template.smell}, som de ${template.sound}, clima de ${template.weather}; objetivo e recompensa claros.`,
+      `2. Primeiro contato com ${npcName}: aparência e personalidade fixas, informação pública sem rolagem, segredo só jogando.`,
+      `3. Investigação: pistas em camadas (NPC, lugar, consequência de erro), sem travar a missão.`,
+      `4. Puzzle: ${template.puzzle} (${template.skill} CD ${dc}); erro custa tempo/atenção, nunca beco sem saída.`,
+      `5. Encontro em área de perigo: Percepção do grupo contra a Furtividade do inimigo — quem avista primeiro ganha a vantagem; emboscada só se o inimigo vencer.`,
+      `6. Confronto com ${template.villain} (${template.motivation}) e ${template.monster}, escalado ao nível ${level} e vencível.`,
+      `7. Retorno e recompensa com história (${template.rewardItem}); gancho: ${template.hook}.`,
+      '8. Finalizar missão libera a próxima região do mapa (colorindo) e a próxima missão; descanso/acordar abre o capítulo seguinte.',
+    ],
     reward: { gp: 60 + level * 40, xp: 100 + level * 50, item: template.rewardItem },
     npc: { id: `npc-${portraitSlug(npcName)}-${n + 1}`, name: npcName, ...npcTrait },
     hook: template.hook, level, flavoredBy: 'template', at: Date.now(),
@@ -2675,6 +2786,8 @@ function ambushNarration(room) {
   const stealth = `Furtividade ${ambush.stealthRoll} ${ambush.stealthBonus >= 0 ? '+' : '−'} ${Math.abs(ambush.stealthBonus)} = ${ambush.stealthTotal}`;
   if (ambush.side === 'players') {
     const actor = room.characters[ambush.attackerId];
+    if (ambush.spotted)
+      return `👀 O grupo avistou os inimigos primeiro (Percepção ${ambush.stealthTotal}) e escolheu a hora do ataque: os inimigos estão SURPRESOS — perdem o primeiro turno, sem reação — e o primeiro golpe de ${actor?.name || 'quem avistou'} tem VANTAGEM (2d20, fica o maior).`;
     const surprised = room.combat.monsters.filter((m) => ambush.surprisedIds.includes(m.id));
     const noticed = room.combat.monsters.filter((m) => ambush.noticedIds.includes(m.id));
     if (!surprised.length)
@@ -2686,6 +2799,51 @@ function ambushNarration(room) {
   if (!surprised.length)
     return `Os inimigos tentam uma emboscada, mas o grupo percebe os sinais: Furtividade inimiga ${stealth} contra Percepção passiva ${noticed.map((c) => `${c.name} ${passivePerception(c)}`).join(', ')}. Ninguém fica surpreso e o primeiro golpe inimigo não tem vantagem.`;
   return `EMBOSCADA! Os inimigos estavam escondidos e saltam de surpresa: Furtividade ${stealth} contra Percepção passiva ${[...surprised, ...noticed].map((c) => `${c.name} ${passivePerception(c)}`).join(', ')}. ${surprised.map((c) => c.name).join(', ')} ${surprised.length > 1 ? 'estão SURPRESOS — perdem' : 'está SURPRESO — perde'} o primeiro turno, sem reação. O primeiro golpe inimigo contra alvo surpreso tem VANTAGEM (2d20, fica o maior).${noticed.length ? ` ${noticed.map((c) => c.name).join(', ')} percebeu a tempo e age normalmente.` : ''}`;
+}
+// ---------- Encontro em área de perigo (estilo matinho, aprimorado) ----------
+// Andando por floresta/mato/dungeon, ameaça por perto NÃO puxa combate por
+// botão: rola Percepção (d20 + bônus de cada jogador presente) contra a
+// Furtividade do inimigo. Grupo avista primeiro -> "inimigos avistados" na
+// aba Combate, com escolha de alvo/abordagem/fugir e vantagem no primeiro
+// golpe se atacarem. Inimigo avista primeiro -> emboscada: grupo puxado
+// para o combate, surpresos perdem o primeiro turno e a CA continua valendo.
+function encounterLabel(kind, room) {
+  if (kind === 'wolves') return 'lobos rondando entre as árvores';
+  if (kind === 'boss') return 'Rak e seus lacaios goblins';
+  if (kind === 'campaign-boss') return campaignOf(room).enemies?.boss?.name || 'o chefe do lugar';
+  if (kind === 'campaign') return campaignOf(room).enemies?.common?.name || 'inimigos do lugar';
+  if (kind === 'guards') return 'guardas de armas em punho';
+  return 'goblins escondidos no mato';
+}
+function rollEncounterPerception(room, kind) {
+  const players = presentCharacters(room).filter((c) => c.hp > 0 && !c.dead);
+  const rolls = players.map((c) => {
+    const bonus = skillBonus(c, 'Percepção'), roll = d(20);
+    broadcast(room, { type: 'dice', dice: { sides: 20, result: roll, rolls: [roll],
+      label: `${c.name} — Percepção do encontro`, at: Date.now() } });
+    return { charId: c.id, name: c.name, roll, bonus, total: roll + bonus };
+  });
+  const best = rolls.reduce((a, b) => (b.total > (a?.total ?? -1) ? b : a), null);
+  const enemyBonus = monsterStealthBonus(kind, {});
+  const enemyRoll = d(20), enemyTotal = enemyRoll + enemyBonus;
+  broadcast(room, { type: 'dice', dice: { sides: 20, result: enemyRoll, rolls: [enemyRoll],
+    label: 'Inimigo escondido — Furtividade', at: Date.now() } });
+  return { rolls, best, enemy: { roll: enemyRoll, bonus: enemyBonus, total: enemyTotal },
+    spotted: !!best && best.total >= enemyTotal };
+}
+function perceptionLine(per) {
+  const group = per.rolls.map((r) => `${r.name} rolou ${r.roll} ${r.bonus >= 0 ? '+' : '−'} ${Math.abs(r.bonus)} = ${r.total}`).join('; ');
+  return `👀 Teste de Percepção do encontro: ${group}. Furtividade do inimigo: ${per.enemy.roll} + ${per.enemy.bonus} = ${per.enemy.total}.`;
+}
+function spotEncounter(room, kind, per) {
+  const story = ensureStory(room);
+  story.spottedEncounter = { kind, label: encounterLabel(kind, room),
+    stage: story.stage, place: stageOf(room).place, at: Date.now(),
+    perception: { rolls: per.rolls, bestCharId: per.best?.charId || null,
+      bestName: per.best?.name || null, bestTotal: per.best?.total || 0,
+      enemyTotal: per.enemy.total } };
+  remember(room, `Inimigos avistados em ${stageOf(room).place}: ${story.spottedEncounter.label}. O grupo viu primeiro (Percepção ${per.best?.total} contra Furtividade ${per.enemy.total}) e escolhe alvo, abordagem ou fuga na aba Combate.`);
+  return story.spottedEncounter;
 }
 function clearSurprised(room) {
   for (const c of Object.values(room.characters || {})) removeCondition(c, 'Surpreso');
@@ -3190,7 +3348,7 @@ const IMAGE_LIBRARY_DIR = path.join(DATA_DIR, 'images');
 let imageLibrary = {}; // key -> {label, kind, spec, provider, type, file, approved, variant, createdAt, lastUsedAt, uses}
 try {
   fs.mkdirSync(IMAGE_LIBRARY_DIR, { recursive: true });
-  imageLibrary = JSON.parse(fs.readFileSync(IMAGE_LIBRARY_FILE, 'utf8'))?.images || {};
+  imageLibrary = readJsonWithBackup(IMAGE_LIBRARY_FILE, {})?.images || {};
 } catch { imageLibrary = {}; }
 if (!imageLibrary || typeof imageLibrary !== 'object' || Array.isArray(imageLibrary)) imageLibrary = {};
 for (const [key, entry] of Object.entries(imageLibrary)) {
@@ -3199,8 +3357,8 @@ for (const [key, entry] of Object.entries(imageLibrary)) {
 function writeImageLibrary() {
   try {
     fs.mkdirSync(IMAGE_LIBRARY_DIR, { recursive: true });
-    fs.writeFileSync(IMAGE_LIBRARY_FILE, JSON.stringify(
-      { app: 'mesa-rpg-multiplayer', version: 1, images: imageLibrary }, null, 2));
+    writeJsonAtomic(IMAGE_LIBRARY_FILE,
+      { app: 'mesa-rpg-multiplayer', version: 1, images: imageLibrary });
   } catch (e) { console.error('save biblioteca de imagens falhou', e.message); }
 }
 function persistGeneratedImage(key, result) {
@@ -3447,8 +3605,8 @@ const SCENE_IMAGE_STYLE = 'wide cinematic establishing shot, environment and arc
   + 'dramatic natural light, rich textures, muted medieval color palette with golden highlights, '
   + 'no text, no watermark, no logo, absolutely no anime, no manga, no cartoon, no illustration, no digital painting, no CGI game render, no modern objects';
 const SCENE_IMAGE_VERSION = 'v5-estilo-mesa-cloudflare';
-function sceneImageFor(room) {
-  const story = ensureStory(room), stage = stageOf(room);
+function sceneImageFor(room, stageOverride = null) {
+  const story = ensureStory(room), stage = stageOverride || stageOf(room);
   const situation = sceneSituation(room);
   // A versão entra na chave: imagem antiga em cache (rostos deformados)
   // nunca é reaproveitada depois da troca de estilo.
@@ -3588,19 +3746,19 @@ function generatedPortraitUrl(entity, campaignId = '') {
   const subject = entity.description || PORTRAIT_DESCRIPTIONS[entity.id]
     || `${entity.name}${entity.role ? `, ${entity.role}` : ''}, personagem de fantasia medieval com roupas, equipamento e expressão próprios`;
   const prompt = entity.animal
-    ? `live-action photorealistic cinematic fantasy animal portrait of ${subject}, the same exact companion animal with the same markings and expression every time, photographed like a real film still, ${TABLE_IMAGE_STYLE}, head centered in the upper-middle of the frame and looking at the camera, full head and body visible with generous space around the animal, sharp focus on the head and eyes, expressive eyes, detailed fur feathers or scales, natural anatomy, torchlit medieval environment softly blurred in the background, warm golden practical light against cool shadows, muted medieval color palette, ultra detailed, 85mm portrait lens, shallow depth of field, absolutely no human, no person, no anime, no cartoon, no illustration, no CGI game render, no deformed anatomy, no extra legs, no text, no watermark, no logo, no modern objects`
+    ? `live-action photorealistic cinematic fantasy animal portrait of ${subject}, the same exact companion animal with the same markings and expression every time, photographed like a real film still, ${TABLE_IMAGE_STYLE}, square portrait composition with the animal head large, perfectly centered horizontally and slightly above vertical center, both eyes and full head inside the frame with ears horns or crest never cropped, head and shoulders filling most of the frame, looking at the camera, tack-sharp focus on the eyes, nose and fur feathers or scales, high-resolution fine detail, expressive eyes, natural anatomy, torchlit medieval environment softly blurred in the background, warm golden practical light against cool shadows, muted medieval color palette, ultra detailed, 85mm portrait lens, shallow depth of field, absolutely no human, no person, no anime, no cartoon, no illustration, no CGI game render, no deformed anatomy, no extra legs, no text, no watermark, no logo, no modern objects`
     : `live-action photorealistic cinematic fantasy portrait of ${subject}, the same exact character with the same face, hair, clothes and equipment every time, photographed like a real film still, ${TABLE_IMAGE_STYLE}, `
-    + 'head and shoulders with the full face inside the frame, generous headroom, forehead and chin fully visible, '
-    + 'face centered and never cropped, expressive eyes, natural skin pores and imperfections, detailed hair, fabric, leather and metal textures, '
+    + 'exactly ONE single person alone in the frame, solo portrait, head and shoulders with the full head and full face inside the frame, generous headroom, forehead, hair, ears and chin fully visible, '
+    + 'face perfectly centered and never cropped, no second person, no duplicate head, no twin, no background people, expressive eyes, natural skin pores and imperfections, detailed hair, fabric, leather and metal textures, '
     + 'characterful natural anatomy, torchlit medieval environment softly blurred in the background, '
     + 'warm golden practical light against cool shadows, muted medieval color palette, ultra detailed, '
     + '85mm portrait lens, shallow depth of field, '
     + 'absolutely no anime, no manga, no cartoon, no illustration, no digital painting, no CGI game render, no doll-like face, '
     + 'no deformed face, no extra fingers, no text, no watermark, no logo, no modern objects';
-  const key = `${campaignId}:${entity.id}:${entity.name}:retrato-v4-identidade-fixa`;
+  const key = `${campaignId}:${entity.id}:${entity.name}:${entity.animal ? 'retrato-v5-pet-nitido-centrado' : 'retrato-v6-uma-pessoa-cabeca-inteira'}`;
   let seed = 0; for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) % 100000;
   return registerGeneratedImage({ prompt, seed, width: 1280, height: 1280, kind: 'portrait',
-    label: `portrait:${entity.id}:retrato-v4-identidade-fixa` });
+    label: `portrait:${entity.id}:${entity.animal ? 'retrato-v5-pet-nitido-centrado' : 'retrato-v6-uma-pessoa-cabeca-inteira'}` });
 }
 function entityPortrait(entity, campaignId = '') {
   // Foto manual do anfitrião vira oficial: nunca regenerada por cima.
@@ -3664,13 +3822,13 @@ function petPortrait(room, c) {
   const role = `Pet de ${c.name} · ${species.name} nível ${pet.level} · ${pet.hp}/${pet.maxHp} PV${pet.unconscious ? ' · inconsciente' : ''}`;
   if (validPhoto(pet.photo)) return { id: `pet-${c.id}`, charId: c.id, pet: true,
     name: pet.name, short: pet.name, role, kind: 'pet', art: pet.photo,
-    artFallback: '/pet.svg', artFocus: pet.photoFocus || { x: 50, y: 50 },
+    artFallback: '/pet.svg', artFocus: pet.photoFocus || { x: 50, y: 42 }, petFallback: false,
     generated: false, official: false, alt: `Foto de ${pet.name}, ${species.name} de ${c.name}` };
   const entity = { id: `pet-${c.id}-${species.id}`, name: pet.name, short: pet.name,
-    role, kind: 'pet', animal: true, artFocus: { x: 50, y: 50 },
+    role, kind: 'pet', animal: true, artFocus: { x: 50, y: 42 },
     description: `${pet.name}, ${species.appearance}, companion of ${c.name}` };
   return { ...entityPortrait(entity, campaignOf(room).id), charId: c.id, pet: true,
-    artFallback: '/pet.svg', alt: `Retrato de ${pet.name}, ${species.name} de ${c.name}` };
+    artFallback: '/pet.svg', petFallback: true, alt: `Retrato de ${pet.name}, ${species.name} de ${c.name}` };
 }
 function petsPresent(room) {
   return presentCharacters(room).filter((c) => derivedPet(c)?.hp > 0 || derivedPet(c));
@@ -3948,15 +4106,32 @@ function mentionedNpcPortraits(room) {
   // dele, lado a lado e com nomes, no lugar da cena — e o NPC/monstro
   // interlocutor continua visível. Limite de 3 retratos: dono + pet + 1
   // interlocutor (o primeiro/falante), nunca uma multidão de retratos.
-  const place = stageOf(room).place;
-  const withPlace = (portrait) => portrait && place && !String(portrait.role || '').includes(place)
-    ? { ...portrait, role: [portrait.role, `em ${place}`].filter(Boolean).join(' · ') }
-    : portrait;
-  const actorWithPet = (owner, others, petMentioned = false) => [playerPortrait(room, owner),
-    petWithOwner(room, owner) && petPortrait(room, owner) && { ...petPortrait(room, owner), petMentioned },
-    ...companionsOf(room).filter((c) => companionPlace(room, c) === charPlace(room, owner))
-      .map((c) => companionPortrait(room, c)), ...others]
-    .filter(Boolean).slice(0, 3).map(withPlace);
+  const actorWithPet = (owner, others, petMentioned = false) => {
+    const place = effectiveStageForPlace(room, charPlace(room, owner)).place;
+    const withPlace = (portrait) => portrait && place && !String(portrait.role || '').includes(place)
+      ? { ...portrait, role: [portrait.role, `em ${place}`].filter(Boolean).join(' · ') }
+      : portrait;
+    const story = ensureStory(room);
+    const companionsHere = companionsOf(room)
+      .filter((c) => companionPlace(room, c) === charPlace(room, owner))
+      .sort((a, b) => (b.id === story.lastInterlocutor) - (a.id === story.lastInterlocutor));
+    const interlocutorFirst = [...others].sort((a, b) =>
+      ((b.id === story.lastInterlocutor || b.companionId === story.lastInterlocutor) ? 1 : 0)
+      - ((a.id === story.lastInterlocutor || a.companionId === story.lastInterlocutor) ? 1 : 0));
+    const seen = new Set();
+    return [playerPortrait(room, owner),
+      petWithOwner(room, owner) && petPortrait(room, owner) && { ...petPortrait(room, owner), petMentioned },
+      ...companionsHere.map((c) => companionPortrait(room, c)), ...interlocutorFirst]
+      .filter(Boolean)
+      .filter((portrait) => {
+        const key = portrait.pet ? `pet:${portrait.charId}`
+          : portrait.kind === 'player' ? `player:${portrait.charId || portrait.id}`
+          : `person:${portrait.npcId || portrait.companionId || String(portrait.id || '').replace(/^companion-/, '')}`;
+        if (seen.has(key)) return false;
+        seen.add(key); return true;
+      })
+      .slice(0, 3).map(withPlace);
+  };
   const mentionedPets = petMentionedInText(room, text);
   if (mentionedPets.length && !['answer', 'dmanswer', 'xp'].includes(kind)) {
     const { owner } = mentionedPets[0];
@@ -3967,7 +4142,7 @@ function mentionedNpcPortraits(room) {
   if (kind === 'opening') {
     const first = presentCharacters(room)[0];
     if (first) return actorWithPet(first, accepted);
-    return accepted.slice(0, 3).map(withPlace);
+    return accepted.slice(0, 3);
   }
   if (!['answer', 'dmanswer', 'xp', 'levelup'].includes(kind)) {
     const actor = actingPlayer(room, text);
@@ -4117,7 +4292,11 @@ function presentNpcPortraits(room, viewerPlace = null) {
   const campaign = campaignOf(room);
   const place = viewerPlace || stageOf(room).id;
   const byId = new Map();
-  const addPortrait = (portrait) => { if (portrait && !byId.has(portrait.id)) byId.set(portrait.id, portrait); };
+  const portraitKey = (portrait) => portrait.pet ? `pet:${portrait.charId}`
+    : portrait.kind === 'player' ? `player:${portrait.charId || portrait.id}`
+    : `person:${portrait.npcId || portrait.companionId || String(portrait.id || '').replace(/^companion-/, '')}`;
+  const addPortrait = (portrait) => { if (!portrait) return; const key = portraitKey(portrait);
+    if (!byId.has(key) || portrait.companion) byId.set(key, portrait); };
   for (const portrait of mentionedNpcPortraits(room)) {
     if (portrait.kind === 'npc' && !portrait.companion) {
       const npc = npcById(portrait.id, room);
@@ -4140,7 +4319,7 @@ function presentNpcPortraits(room, viewerPlace = null) {
   if (campaign.id === DEFAULT_CAMPAIGN_ID) {
     for (const id of ['marta', 'elio', 'tomas', 'bruna', 'pipo']) {
       const npc = NPCS.find((n) => n.id === id);
-      if (npcAtPlace(room, npc, place) && !deadNpcById(room, id))
+      if (npcAtPlace(room, npc, place) && !deadNpcById(room, id) && !companionById(room, id))
         addPortrait(entityPortrait({ ...npc, kind: 'npc', manualPhoto: room.story.npcPhotos?.[npc.id] }, campaign.id));
     }
   }
@@ -4175,6 +4354,21 @@ function presentSceneNpcs(room, viewerPlace = null) {
     if (p.kind !== 'npc' || p.companion || p.pet) continue;
     const npc = known.find((n) => n.id === p.id);
     if (npc && npcAtPlace(room, npc, place)) add(npc);
+  }
+  return out;
+}
+// Para CONVERSA, companheiro presente também é interlocutor (Élio aceitou
+// acompanhar: perguntar a ele não pode cair na Marta nem sumir da cena).
+function presentConversationNpcs(room, viewerPlace = null) {
+  const place = viewerPlace || stageOf(room).id;
+  const out = presentSceneNpcs(room, place);
+  const known = [...NPCS, ...(campaignOf(room).npcDefs || [])];
+  for (const comp of companionsOf(room)) {
+    if (companionPlace(room, comp) !== place || deadNpcById(room, comp.id)) continue;
+    if (out.some((n) => n.id === comp.id)) continue;
+    const def = known.find((n) => n.id === comp.id);
+    out.push(def || { id: comp.id, name: comp.name, short: comp.short || comp.name,
+      pronoun: comp.pronoun || 'ele', place });
   }
   return out;
 }
@@ -4236,8 +4430,24 @@ function sceneTargets(room, viewerPlace = null) {
   }
   return targets;
 }
+function effectiveStageForPlace(room, place) {
+  const stages = stagesOf(room);
+  const byId = stages.find((st) => st.id === place);
+  if (byId) return byId;
+  if (place === 'praca') return stages.find((st) => st.id === 'vila') || stageOf(room);
+  if (place === 'retorno') return stages.find((st) => st.id === 'retorno') || stageOf(room);
+  return stageOf(room);
+}
 function sceneOf(room, viewerCharId = null) {
-  const story = ensureStory(room), s = stageOf(room), img = sceneImageFor(room);
+  const story = ensureStory(room);
+  const viewer0 = viewerCharId ? room.characters[viewerCharId] : null;
+  const viewerPlace0 = viewer0 ? charPlace(room, viewer0) : stageOf(room).id;
+  // Cenário segue onde o espectador/interlocutor está de verdade: conversa
+  // na taverna mostra taverna mesmo se o estágio da missão já apontava
+  // floresta. Objetivo da missão continua o do estágio atual.
+  const s = effectiveStageForPlace(room, viewerPlace0);
+  const missionStage = stageOf(room);
+  const img = sceneImageFor(room, s);
   const campaign = campaignOf(room);
   const region = WORLD.regions.find((r) => r.id === campaign.regionId) || WORLD.regions[0];
   // Sugestões só para quem está no turno agora: espectador fora da vez (ou
@@ -4265,14 +4475,14 @@ function sceneOf(room, viewerCharId = null) {
     }
     return true;
   });
-  return { id: s.id, place: viewerPlace, title: s.title, place: s.place, objective: soloText(room, objectiveOf(room)), text: soloText(room, s.desc[0]),
+  return { id: s.id, placeId: viewerPlace, title: s.title, place: s.place, objective: soloText(room, missionStage.goal + '.'), text: soloText(room, s.desc[0]),
     description: soloText(room, s.desc[0]), suggestions,
     npcs: presentNpcPortraits(room, viewerPlace), portraits: mentionedPortraits,
     targets: sceneTargets(room, viewerPlace),
     portrait: mentionedPortraits[0] || null,
     image: img.url, fallbackImage: img.fallback, imagePrompt: img.prompt, imageKey: img.key,
     imageGeneratedKey: generatedImageKeyFromUrl(img.url),
-    campaign: publicCampaign(campaign), campaigns: campaignCatalog(),
+    campaign: publicCampaign(campaign), // Beta 1.3: só a missão atual; capítulos futuros não vão para a tela
     map: { image: WORLD.mapImage, world: WORLD.name, region: campaign.region,
       regionDesc: region.desc, marker: campaign.marker, current: s.id,
       regions: WORLD.regions.map((r) => ({ id: r.id, name: r.name, x: r.x, y: r.y,
@@ -4631,14 +4841,25 @@ function nextTurnQuestion(room) {
   return turnQuestion(room, room.turnOrder[(room.turnIdx + 1) % room.turnOrder.length]);
 }
 function combatQuestion(room, entry) {
-  if (entry?.kind === 'pet') {
+  if (!room.combat || !entry) return null;
+  const pvp = room.combat.kind === 'pvp';
+  const alive = (room.combat.monsters || []).filter((m) => m.hp > 0);
+  if (!pvp && !alive.length) return null; // combate acabou: nunca anunciar turno fantasma
+  if (entry.kind === 'pet') {
     const owner = room.characters[entry.charId];
-    return owner ? `${String(owner.name).split(',')[0]}, é a vez de ${entry.petName}: comande o pet escrevendo ou clicando no alvo.` : null;
+    const pet = owner ? derivedPet(owner) : null;
+    if (!owner || !pet || pet.hp <= 0 || !isPresent(room, entry.charId)) return null;
+    return `${String(owner.name).split(',')[0]}, é a vez de ${entry.petName}: comande o pet escrevendo ou clicando no alvo.`;
   }
-  if (entry?.kind !== 'player' || entry.surprised) return null;
+  if (entry.kind !== 'player' || entry.surprised) return null;
   const char = room.characters[entry.charId];
-  const alive = (room.combat?.monsters || []).filter((m) => m.hp > 0);
-  return char ? `${String(char.name).split(',')[0]}, é seu turno de combate${alive.length ? ` — ainda de pé: ${alive.map((m) => String(m.name).split(',')[0]).join(', ')}` : ''}. O que você faz?` : null;
+  if (!char || char.dead || char.stable || !isPresent(room, entry.charId)) return null;
+  return `${String(char.name).split(',')[0]}, é seu turno de combate${alive.length ? ` — ainda de pé: ${alive.map((m) => String(m.name).split(',')[0]).join(', ')}` : ''}. O que você faz?`;
+}
+function currentCombatQuestion(room) {
+  if (!room.combat) return turnQuestion(room);
+  skipDefeatedCombatTurn(room);
+  return combatQuestion(room, room.combat.order[room.combat.idx]) || turnQuestion(room);
 }
 function rollQuestion(room, char) {
   const player = playerNameFor(room, char.id);
@@ -4892,7 +5113,7 @@ function companionPortrait(room, comp) {
   const portrait = entityPortrait({ id: comp.npcId || comp.id, name: comp.name, short: comp.short,
     kind: 'npc', role: `Aliado do grupo · ${comp.hp}/${comp.maxHp} PV · CA ${comp.ac}`,
     art: comp.art, artFocus: comp.artFocus }, campaignOf(room).id);
-  return { ...portrait, id: `companion-${comp.id}`, companion: true, charId: null,
+  return { ...portrait, id: `companion-${comp.id}`, companion: true, companionId: comp.id, npcId: comp.npcId || comp.id, charId: null,
     name: comp.short || comp.name, role: `🤝 Aliado do grupo · ${comp.hp}/${comp.maxHp} PV · CA ${comp.ac}${comp.hp <= 0 ? ' · inconsciente' : ''}` };
 }
 function companionFromNpc(room, npc, char) {
@@ -4960,7 +5181,14 @@ function companionActionResult(room, char, rawText) {
   }
   const invite = /(convido|convidar)/.test(t)
     || /(chamo|chamar|peço|peco|pedir|quero que|vem com|venha com|acompanha|acompanhar|junto (com|de) (nós|nos|mim|o grupo)|entrar (para|pro) (o )?grupo|fazer parte do grupo|lutar (ao nosso lado|com a gente|conosco)|ajudar na (aventura|missão|missao|batalha))/.test(t)
-      && /(grupo|acompanhar|conosco|junto|ao nosso lado|vir com|venha|aventura|missão|missao|batalha)/.test(t);
+      && /(grupo|acompanhar|conosco|comigo|junto|ao nosso lado|vir com|venha|aventura|missão|missao|batalha)/.test(t)
+    // Print do Gabriel: "chego para conversar com o caçador e chamo ele
+    // para ir comigo matar os goblins, ou que ele me dê informações" —
+    // convite de verdade, nunca teste social em cadeia nem expulsão.
+    || /(chamo|chamar|convido|convidar|peço|peco|pedir|quero que).{0,60}\b(ir|vir) comigo\b/.test(t)
+    || /\b(ir|vir) comigo\b.{0,50}(matar|caçar|cacar|enfrentar|lutar|ajudar|goblins|monstros|inimigos)/.test(t)
+    || /(me acompanhar|acompanhar (a gente|o grupo|nós|nos)|vem junto|venha junto|junto comigo)/.test(t)
+    || /(chamo|convido|peço|peco).{0,50}(ajudar|lutar|enfrentar|caçar|cacar).{0,40}(goblins|monstros|inimigos|rak)/.test(t);
   const pending = story.pendingCompanionOffer;
   const acceptsPending = pending && /(aceito|pago|pagamos|fechado|combinado|prometo|faço o favor|faco o favor|ajudo depois|sim,? vem|pode vir)/.test(t);
   if (!invite && !acceptsPending) return null;
@@ -4982,8 +5210,11 @@ function companionActionResult(room, char, rawText) {
     pipo: 'Pipo é uma criança aprendiz sequestrada: ele precisa ser resgatado e protegido, não virar combatente do grupo.',
     rak: 'Rak é o chefe goblin inimigo: ele não entra para o grupo — ele quer o medalhão, a dungeon e a cabeça de vocês.',
   };
+  const switchPrefix = socialSwitchPrefix(room, char, rawText, npc);
+  const infoAsk = /(informa|o que (você |voce )?sabe|me (conta|diz|fala)|rastros|sobre os goblins|ajudar)/.test(t);
+  const publicInfo = infoAsk ? ` ${publicNpcInfo(room, npc)}` : '';
   if (refusals[npc.id])
-    return { kind: 'narrate', advance: true, companion: true, text: `${char.name} convida ${npc.name} para acompanhar o grupo. ${refusals[npc.id]}` };
+    return { kind: 'narrate', advance: true, companion: true, text: `${switchPrefix}${char.name} convida ${npc.name} para acompanhar o grupo. ${refusals[npc.id]}${publicInfo}` };
   const att = attitudeOf(room, npc.id);
   const offer = coinOffer(t);
   const wantsPay = npc.id === 'mercenario' || att.score <= -2;
@@ -5004,6 +5235,11 @@ function companionActionResult(room, char, rawText) {
   story.pendingCompanionOffer = null;
   const comp = companionFromNpc(room, npc, char);
   story.companions.push(comp);
+  // Presença imediata e coerente: quem aceitou acompanhar está no MESMO
+  // lugar do jogador — entra em "Na cena", seletor e quadro na hora.
+  story.companionPlaces[comp.id] = charPlace(room, char);
+  story.lastInterlocutor = npc.id;
+  room.sceneActorId = char.id;
   addCompanionToCombat(room, comp);
   recordSocial(room, npc.id, 'entrou para o grupo', true, 1);
   remember(room, `${comp.name} entrou para o grupo como aliado NPC (${comp.hp}/${comp.maxHp} PV, CA ${comp.ac}, ${comp.attackName} +${comp.bonus}); acompanha entre cenas, age no próprio turno em combate, pode ser alvo e cai inconsciente sem morrer de vez. Limite de aliados respeitado; ele apoia sem resolver a aventura sozinho.`);
@@ -5013,7 +5249,7 @@ function companionActionResult(room, char, rawText) {
       ? 'Bruna apoia o martelo de forja no ombro e respira fundo: "Meu Pipo está lá dentro. Se é para ir, eu vou junto — e ninguém encosta em vocês sem passar por mim."'
       : `${comp.name} aceita o convite e se junta ao grupo: "${comp.pronoun === 'ela' ? 'Contem comigo' : 'Contem comigo'} — eu acompanho, ajudo na luta e não deixo vocês sozinhos nisso."`;
   return { kind: 'narrate', advance: true, companion: true,
-    text: `${char.name} convida ${comp.name} para o grupo${favor ? ', prometendo um favor' : wantsPay ? ` e paga ${Math.max(offer, acceptsPending ? cost : 0)} peças de ouro` : ''}. ${acceptLine} 🤝 ${comp.short} entrou para o grupo: ${comp.hp}/${comp.maxHp} PV, CA ${comp.ac}, ${comp.attackName} +${comp.bonus} (1d${comp.dice}+${comp.dmgBonus}). ${comp.ability}` };
+    text: `${switchPrefix}${char.name} convida ${comp.name} para o grupo${favor ? ', prometendo um favor' : wantsPay ? ` e paga ${Math.max(offer, acceptsPending ? cost : 0)} peças de ouro` : ''}. ${acceptLine}${publicInfo} 🤝 ${comp.short} entrou para o grupo: ${comp.hp}/${comp.maxHp} PV, CA ${comp.ac}, ${comp.attackName} +${comp.bonus} (1d${comp.dice}+${comp.dmgBonus}). ${comp.ability}` };
 }
 
 // ---------- Consumíveis e moedas: narração = ficha de verdade ----------
@@ -5106,15 +5342,35 @@ function healingAlternatives(room, char) {
   return parts.join('; ');
 }
 function abilityTarget(room, char, rawText) {
-  const t = normalizeText(rawText);
+  const full = normalizeText(rawText);
+  // Texto composto ("falo com o Élio e conjuro Palavra Curativa em mim"):
+  // o alvo é quem aparece DEPOIS do nome da magia/habilidade, não qualquer
+  // nome citado antes na frase.
+  const abilityAt = full.search(/(palavra curativa|healing word|curar ferimentos|cure wounds|poupar os moribundos|spare the dying|revivificar|revivify|restauracao menor|lesser restoration|imposicao de maos|lay on hands|orientacao|guidance|escudo da fe|shield of faith|bencao|bless|heroismo|heroism|auxilio|aid|\bcurar\b|\bcure\b|\bcura\b)/);
+  const t = abilityAt >= 0 ? full.slice(abilityAt) : full;
+  const candidates = [];
+  const selfAt = t.search(/\b(em mim|a mim|no meu personagem|em meu personagem|me curo|curar a mim|em mim mesmo|em mim mesma)\b/);
+  if (selfAt >= 0) candidates.push({ at: selfAt, target: { kind: 'char', char, name: char.name, hp: char.hp, maxHp: char.maxHp } });
   const pet = derivedPet(char);
-  if (pet && (t.includes(normalizeText(pet.name)) || /\b(meu|no|na|ao|a) pet\b/.test(t)
-    || t.includes(normalizeText(pet.species)))) return { kind: 'pet', pet, name: pet.name, hp: pet.hp, maxHp: pet.maxHp };
-  const comp = companionsOf(room).find((x) => t.includes(normalizeText(x.short)) || t.includes(normalizeText(x.name)));
-  if (comp) return { kind: 'companion', comp, name: comp.short, hp: comp.hp, maxHp: comp.maxHp };
-  const ally = presentCharacters(room).find((c) => c.id !== char.id
-    && t.includes(normalizeText(c.name.split(' ')[0])));
-  if (ally) return { kind: 'char', char: ally, name: ally.name, hp: ally.hp, maxHp: ally.maxHp };
+  if (pet) {
+    const petAt = Math.min(...[t.indexOf(normalizeText(pet.name)), t.search(/\b(meu|no|na|ao|a) pet\b/),
+      t.indexOf(normalizeText(pet.species))].filter((x) => x >= 0), Infinity);
+    if (Number.isFinite(petAt)) candidates.push({ at: petAt,
+      target: { kind: 'pet', pet, name: pet.name, hp: pet.hp, maxHp: pet.maxHp } });
+  }
+  for (const comp of companionsOf(room)) {
+    const at = Math.min(...[t.indexOf(normalizeText(comp.short)), t.indexOf(normalizeText(comp.name))]
+      .filter((x) => x >= 0), Infinity);
+    if (Number.isFinite(at)) candidates.push({ at,
+      target: { kind: 'companion', comp, name: comp.short, hp: comp.hp, maxHp: comp.maxHp } });
+  }
+  for (const ally of presentCharacters(room).filter((c) => c.id !== char.id)) {
+    const at = t.indexOf(normalizeText(ally.name.split(' ')[0]));
+    if (at >= 0) candidates.push({ at,
+      target: { kind: 'char', char: ally, name: ally.name, hp: ally.hp, maxHp: ally.maxHp } });
+  }
+  candidates.sort((a, b) => a.at - b.at);
+  if (candidates.length) return candidates[0].target;
   return { kind: 'char', char, name: char.name, hp: char.hp, maxHp: char.maxHp };
 }
 function applyHealToTarget(room, owner, target, amount) {
@@ -5207,9 +5463,17 @@ function npcHealerResult(room, char, rawText) {
 }
 function abilityResult(room, char, rawText, opts = {}) {
   const raw = String(rawText || ''), t = raw.toLowerCase();
-  if (!raw.trim() || isQuestion(raw)) return null;
+  if (!raw.trim()) return null;
+  const catalogHit = ABILITY_CATALOG.find((a) => a.re.test(t));
+  const explicitCast = !!catalogHit
+    || /(conjuro|conjurar|lanço|lanco|uso minha|uso meu|ativo minha|ativo meu|me curo|curar a mim)/.test(t);
+  // Pergunta pura sobre regra não conjura; mas conjuração explícita escrita
+  // com pergunta ou em texto composto ("conjuro Palavra Curativa em mim,
+  // pode?") acontece de verdade — era assim que a cura sumia.
+  if (isQuestion(raw) && !explicitCast) return null;
   if (/(não|nao|nunca|sem)\b[^.!?]{0,24}\b(conjuro|uso|usar|ativo|entro)/.test(t)) return null;
-  const npcHeal = npcHealerResult(room, char, raw);
+  const ownKnownSpell = catalogHit && knowsAbility(char, catalogHit.aliases);
+  const npcHeal = ownKnownSpell ? null : npcHealerResult(room, char, raw);
   if (npcHeal) return npcHeal;
   // Habilidades que potencializam o próximo golpe: arma o efeito e deixa
   // o ataque escrito resolver (dano extra entra no golpe de verdade).
@@ -5340,11 +5604,11 @@ function abilityResult(room, char, rawText, opts = {}) {
       return { text: `${char.name} usa Ataque Imprudente: se joga sem defesa nenhuma — o próximo ataque corpo a corpo tem VANTAGEM (2d20, fica o maior), mas os inimigos têm +2 para acertar ${char.name} até o próximo turno.`, advance: true, effectType: 'buff' };
     }
     case 'rage': {
-      const max = char.level >= 17 ? 6 : char.level >= 12 ? 5 : char.level >= 6 ? 4 : char.level >= 3 ? 3 : 2;
+      const max = rageUsesFor(char.level);
       const res = useAbilityResource(char, 'rage', max, 'Fúria');
       if (!res) return { text: `${char.name} já gastou todas as Fúrias de hoje (descanso longo recupera).`, advance: false };
       addCondition(char, 'Furioso');
-      return { text: `${char.name} entra em FÚRIA: olhos em brasa, músculos tensos — +2 de dano nos golpes corpo a corpo e metade do dano físico recebido enquanto durar. ${res}.`, advance: true, effectType: 'buff' };
+      return { text: `${char.name} entra em FÚRIA: olhos em brasa, músculos tensos — +${rageDamageBonusFor(char.level)} de dano nos golpes corpo a corpo e metade do dano físico recebido enquanto durar. ${res}.`, advance: true, effectType: 'buff' };
     }
     case 'wildShape': {
       const res = useAbilityResource(char, 'wildShape', 2, 'Forma Selvagem');
@@ -5406,7 +5670,7 @@ function damageEntity(entity, amount, physical = true) {
 // entram no golpe de verdade, com nota visível.
 function consumeAttackAbilityBonuses(room, ch, mon) {
   let dmg = 0; const notes = [];
-  if (hasCondition(ch, 'Furioso')) { dmg += 2; notes.push('Fúria +2'); }
+  if (hasCondition(ch, 'Furioso')) { const b = rageDamageBonusFor(ch.level || 1); dmg += b; notes.push(`Fúria +${b}`); }
   if (ch.hexArmed) { const x = d(6); dmg += x; notes.push(`Maldição +${x} necrótico`); }
   if (ch.hunterMarkArmed) { const x = d(6); dmg += x; notes.push(`Marca do Caçador +${x}`); }
   if (ch.smiteArmed) {
@@ -5857,6 +6121,178 @@ function resolvePetCompanionAttack(room, attacker, kind, targetId, nonlethal) {
   return { text: `${attacker.name} acerta ${name} com ${atk.name}: rolou ${roll} + ${atk.bonus} = ${total} contra CA ${ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${hitText} ${reaction}` };
 }
 
+
+// ---------- Troca de interlocutor e conversa social sem d20 em cadeia ----------
+// Print do Gabriel (2026-12-17): falando com a Marta, ele encerrava a
+// conversa e ia em direção ao caçador; o Mestre mandava jogar d20 e a
+// conversa com o caçador nunca acontecia. Depois, convidar o Élio para ir
+// matar os goblins ou dar informações virou outro d20 e a Marta o expulsou
+// com seguranças. Regra: encerrar conversa e andar até outro NPC PRESENTE é
+// cotidiano — sem rolagem, o interlocutor muda e a conversa acontece.
+// Informação pública o NPC conta; só informação-chave/favor com incerteza
+// real vira UM teste, com consequência proporcional.
+function isBenignSocialAction(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (/(intimid|ameaç|ameac|agarr|encurral|atac|agred|roub|furt|mentir|engan|blef|suborn|exig|grit|berr|anunci|discurso|violência sexual|violencia sexual|estupr|forçar.*sexo|forcar.*sexo)/.test(t)) return false;
+  return /(convers|falar|pergunt|informa|convida|convidar|chamo|chamar|acompanh|desped|agradeç|agradec|aproxim|vou até|vou ate|em direção|em direcao|chego (perto|junto|para)|encerr|termino a conversa|ajud)/.test(t);
+}
+// Consequência desproporcional inventada pela IA: conversa normal/convite
+// NÃO vira expulsão com seguranças, banimento nem dormir na rua.
+function disproportionateSocialNarration(action, narration) {
+  if (!isBenignSocialAction(action)) return false;
+  const n = String(narration || '').toLowerCase();
+  return /(expuls|coloc\w+ (ele|ela|vocês|voces|o grupo) para fora|põe (ele|ela|vocês|voces) para fora|poe (ele|ela|vocês|voces) para fora|seguranças? (arrast|expuls|coloc|tir|empurr)|arrast\w+ para fora|banid\w+|proibid\w+ de entrar|dormir na rua|jogad\w+ na rua)/.test(n);
+}
+function knownNpcs(room) {
+  return [...NPCS, ...(campaignOf(room).npcDefs || []),
+    ...ensureStory(room).customNpcs.map((n) => ({ ...n, short: n.name.split(' ')[0], pronoun: n.pronoun || 'ele' }))];
+}
+// NPCs mencionados na ordem em que aparecem na fala (Marta -> caçador).
+function mentionedNpcsInOrder(room, t) {
+  const found = [];
+  for (const npc of knownNpcs(room)) {
+    const idx = npc.match ? t.search(npc.match) : t.indexOf(String(npc.name).toLowerCase().split(' ')[0]);
+    if (idx >= 0 && !found.some((f) => f.npc.id === npc.id)) found.push({ npc, idx });
+  }
+  return found.sort((a, b) => a.idx - b.idx).map((f) => f.npc);
+}
+function publicNpcInfo(room, npc) {
+  const lines = {
+    elio: '[voz:Élio] "Conto o que sei: vi rastros e pegadas de goblin saindo da vila para a floresta, em bando e carregando peso. Atacam ao entardecer e temem fogo e lobo; quem manda é o Rak. O esconderijo exato eu mostro seguindo o rastro com vocês."',
+    marta: '[voz:Marta] "Conto o que a vila sabe: os goblins atacaram, levaram suprimentos, o Pipo da Bruna e um medalhão do cemitério. Quem viu os rastros foi o Élio. Traz o menino vivo que a primeira rodada é minha."',
+    bruna: '[voz:Bruna] "Meu Pipo é aprendiz na forja, loirinho e cheio de fuligem. Os goblins levaram ele e o medalhão — se vocês forem atrás, eu afio o que precisarem e não cobro nada de quem traz meu filho de volta."',
+    tomas: '[voz:Tomás] "A vila paga 150 peças de ouro para quem resgatar o Pipo, derrotar o chefe Rak e recuperar o medalhão. Isso eu anuncio para qualquer um: Pedra Alta precisa de heróis, não de segredo."',
+  };
+  if (lines[npc.id]) return lines[npc.id];
+  const short = npc.short || npc.name;
+  if (npc.info) return `[voz:${short}] "${npc.info}"`;
+  return `[voz:${short}] "O que eu sei e posso contar, conto sem rodeio: o perigo que ronda ${stageOf(room).place} não é boato, e quem vive aqui já perdeu sono por causa dele. Pergunta o que quer saber que eu respondo o que estiver ao meu alcance."`;
+}
+function socialSwitchPrefix(room, char, rawText, target) {
+  const t = String(rawText || '').toLowerCase();
+  if (!/(encerr|termino|desped|agradeç|agradec|deixo|saio de perto|me afasto)/.test(t)) return '';
+  const previous = mentionedNpcsInOrder(room, t).find((n) => n.id !== target.id && !deadNpcById(room, n.id));
+  if (!previous) return '';
+  return `${char.name} encerra a conversa com ${previous.short || previous.name} com educação — ${previous.pronoun === 'ela' ? 'ela' : 'ele'} acena e volta ao trabalho — e vai em direção a ${target.short || target.name}. `;
+}
+function isSocialSwitchText(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (!isBenignSocialAction(t)) return false;
+  // Aproximação precisa mirar num NPC (não no balcão/mesa/lareira): cena
+  // encenada "me aproximo do balcão... tento conversar com a Marta para
+  // reunir informações" continua sendo abordagem com teste.
+  const npcWord = '(caçador|cacador|élio|elio|marta|bruna|tomás|tomas|prefeito|ferreira|lenhador|velho|velha|mercador|druida|guarda|iara|breno|thrain|dagna|sefira|lirien|ele|ela)';
+  const approach = new RegExp(`(me aproximo|aproximo-me|chego (perto|junto)|vou (até|ate)|ando (até|ate|em direção|em direcao)|caminho (até|ate|em direção|em direcao)|em direção|em direcao|atravesso .{0,30}(até|ate|em direção|em direcao)) (do|da|ao|à|a|o|para|perto do|perto da|junto do|junto da)? ?${npcWord}`).test(t)
+    || new RegExp(`(chego para conversar|vou (falar|conversar)|chego (perto|junto) (para|pra) (falar|conversar)) com (o|a)? ?${npcWord}`).test(t);
+  const ending = /(encerr\w* (a )?conversa|termino (a )?conversa|me despeço|despeço|agradeç|agradec)/.test(t)
+    && /(vou|ando|caminho|aproxim|chego|direção|direcao|falar|conversar)/.test(t);
+  return approach || ending;
+}
+function socialSwitchResult(room, char, rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (!isSocialSwitchText(t)) return null;
+  if (/(convido|convidar|ir comigo|vir comigo|me acompanhar|acompanhar (a gente|o grupo))/.test(t)) return null; // convite é do motor de companheiros
+  const place = charPlace(room, char);
+  const present = presentConversationNpcs(room, place);
+  const mentioned = mentionedNpcsInOrder(room, t);
+  const target = [...mentioned].reverse().find((n) => present.some((x) => x.id === n.id))
+    || (/(caçador|cacador)/.test(t) ? present.find((n) => n.id === 'elio') : null);
+  if (!target) return null; // NPC ausente: fluxo normal explica onde ele está
+  const story = ensureStory(room);
+  const prefix = socialSwitchPrefix(room, char, rawText, target);
+  const keyInfo = /(onde (os goblins |eles )?(se escondem|ficam|moram|dormem)|esconderijo|localização exata|localizacao exata|onde fica a entrada|segredo)/.test(t);
+  const hostile = attitudeOf(room, target.id).score <= -4;
+  const lead = `${prefix}${char.name} chega para conversar com ${target.short || target.name}, sem pressa e sem plateia.`;
+  if (keyInfo || hostile) {
+    // UM teste só, anunciado, por incerteza real — e a conversa já começou.
+    return { kind: 'test', test: makeTest('persuade', 'Persuasão', socialDc(room, target.id, 12),
+      `${lead} ${target.short || target.name} mede ${char.name} antes de abrir a boca: informação dessa não sai de graça nem para qualquer um.`,
+      char, { npcId: target.id, npcName: target.name }) };
+  }
+  story.lastInterlocutor = target.id;
+  remember(room, `${char.name} encerrou a conversa anterior e foi conversar com ${target.name} em ${stageOf(room).place}; a conversa aconteceu sem rolagem.`);
+  const signaled = target.id === 'elio'
+    && /(caçador|cacador)/.test(recentNarrations(room).slice(-3).join(' '))
+    && /(sinal|discreto|porta dos fundos|longe da multidão|tosse no canto)/.test(recentNarrations(room).slice(-3).join(' '));
+  const greeting = signaled
+    ? '[voz:Élio] "Você viu meu sinal. Bom. Aqui dentro tem ouvido demais — chega mais e escuta."'
+    : publicNpcInfo(room, target);
+  const asksInfo = /(informa|pergunt|o que (você |voce )?sabe|me (conta|diz|fala)|sobre os goblins|ajud)/.test(t);
+  return { kind: 'narrate', advance: false, socialSwitch: true,
+    text: `${lead} ${greeting}${asksInfo && signaled ? ` ${publicNpcInfo(room, target)}` : ''} A conversa é com ${target.short || target.name} agora.` };
+}
+// Conversa pacífica direta com NPC presente (teste ao vivo do Slash,
+// Beta 1.2): perguntar à Marta o que aconteceu / por onde os goblins
+// fugiram virava sair da taverna, seguir rastros e combate com iniciativa,
+// sem a Marta responder. Pergunta/conversa pacífica é respondida pelo NPC
+// no lugar onde estão: sem viagem, sem combate e sem d20 indevido. Só
+// informação-chave exata/segredo ou NPC hostil vira UM teste anunciado.
+function peacefulConversationIntent(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (!t.trim()) return false;
+  if (/(intimid|ameaç|ameac|agarr|encurral|atac|agred|matar|mato|roub|furt|surrup|suborn|seduz|flert|galante|beij|abraç|abrac|grit|berr|anunci|discurso|mentir|engan|blef|exig|convido|convidar|vir comigo|ir comigo|me acompanhar|acompanhar (a gente|o grupo|nós|nos)|conjuro|conjurar|lanço|lanco|palavra curativa|curar ferimentos|zombaria|poção|pocao)/.test(t))
+    return false;
+  // Declaração para conquistar confiança ("só quero ajudar, vim acabar
+  // com o sofrimento") é Persuasão de verdade, não pergunta de informação
+  // pública — regra antiga do print do Gabriel, sem virar combate.
+  if (/(só quero ajudar|so quero ajudar|vim (para|pra) (ajudar|acabar|resolver|salvar)|vim acabar|quero acabar com (o sofrimento|a ameaça|a ameaca|o medo)|acabar com o sofrimento|confie em mim|prometo|persuad|convenc)/.test(t))
+    return false;
+  // Agradecer/despedir/sair é cotidiano (everyday), mesmo citando
+  // "informações": "agradeço Marta pelas informações e me retiro" sai
+  // para a praça, não reabre conversa de informação pública.
+  // "Reunir informações" é investigação social de verdade (teste), não
+  // pergunta pública direta ao NPC presente.
+  if (/(reunir|coletar|levantar|buscar) (informações|informacoes)/.test(t)) return false;
+  if (/(casar comigo|quer casar|pedido de casamento|namor|amo você|te amo|apaixon)/.test(t)) return false;
+  if (/(agradeç|agradec|obrigad|me despeço|despeço|desped|me retiro|retiro-me|vou embora|até logo|ate logo|adeus|tchau)/.test(t)
+      && !/(pergunt|o que aconteceu|por onde|o que (você|voce) sabe)/.test(t))
+    return false;
+  // Viagem/ação do próprio jogador continua sendo viagem: "sigo os
+  // rastros", "saio da taverna", "vou à floresta". Já "por onde fugiram"
+  // descreve a fuga DOS GOBLINS, não deslocamento do jogador.
+  if (/\b(eu\s+)?(vou|vamos|saio|sair|parto|partir|entro|entrar|atravesso|ando|caminho|sigo|seguir|persigo|perseguir|chego|chegar)\b[^.!?]{0,48}\b(floresta|trilha|mata|dungeon|encosta|esconderijo|vila|praça|praca|taverna|rastros|pegadas|rio|montanha|caverna)\b/.test(t)
+      && !/\b(pergunt|convers|falar|digo|respondo)\b/.test(t))
+    return false;
+  if (/\b(sigo|seguir|persigo|perseguir)\b[^.!?]{0,32}\b(rastros|pegadas|trilha|goblins)\b/.test(t)) return false;
+  return /(pergunt|convers|falar|digo|respondo|me (conta|diz|fala)|conta (o que|pra|para)|o que aconteceu|o que (você|voce) sabe|por onde|onde (eles|os goblins|fugiram)|quem (viu|fez|levou)|quando (foi|aconteceu|atacaram)|como (foi|aconteceu)|informa|sabe (de|sobre|algo)|aconteceu|fugiram)/.test(t)
+    || /["“][^"”]{3,}["”]/.test(t);
+}
+function peacefulNpcConversationResult(room, char, rawText) {
+  if (room.combat || !peacefulConversationIntent(rawText)) return null;
+  const t = String(rawText || '').toLowerCase();
+  const place = charPlace(room, char);
+  const present = presentConversationNpcs(room, place);
+  if (!present.length) return null;
+  const addressed = mentionedNpcsInOrder(room, cleanAddresseeText(t))
+    .find((n) => present.some((x) => x.id === n.id));
+  const story = ensureStory(room);
+  const last = story.lastInterlocutor
+    ? present.find((n) => n.id === story.lastInterlocutor) : null;
+  const npc = addressed || (/(pergunt|convers|falar|digo|respondo|["“])/.test(t) ? last : null);
+  if (!npc) return null;
+  const keyInfo = /(onde (os goblins |eles )?(se escondem|ficam|moram|dormem)|esconderijo exato|localização exata|localizacao exata|onde fica a entrada|entrada exata|segredo)/.test(t);
+  const hostile = attitudeOf(room, npc.id).score <= -4;
+  const lead = `${char.name} conversa com ${npc.short || npc.name} ali mesmo, sem sair do lugar.`;
+  if (keyInfo || hostile) {
+    return { kind: 'test', deterministic: true,
+      test: makeTest('persuade', 'Persuasão', socialDc(room, npc.id, 12),
+        `${lead} ${npc.short || npc.name} mede ${char.name} antes de abrir a boca: informação dessa não sai de graça nem para qualquer um.`,
+        char, { npcId: npc.id, npcName: npc.name }) };
+  }
+  story.lastInterlocutor = npc.id;
+  room.sceneActorId = char.id;
+  remember(room, `${char.name} conversou pacificamente com ${npc.name} em ${placeLabel(place)}; ${npc.short || npc.name} respondeu sem viagem, sem combate e sem rolagem indevida.`);
+  let answer = publicNpcInfo(room, npc);
+  if (npc.id === 'marta' && /(pipo|raptad|sequestrad|levado|aprendiz)/.test(t))
+    answer = '[voz:Marta] "Levaram o Pipo de madrugada, o aprendiz da Bruna, junto com suprimentos e o medalhão do cemitério. A vila acordou com a porta da forja arrombada e pegada de goblin na lama. Traz o menino vivo que a primeira rodada é minha."';
+  else if (npc.id === 'marta' && /(por onde|fugiram|rastros|pegadas|direção|direcao)/.test(t))
+    answer = '[voz:Marta] "Fugiram para fora da vila, rumo à floresta, carregando o Pipo e o que roubaram. Quem viu os rastros e as pegadas foi o Élio — ele sabe mostrar o caminho. Eu só sei o que a vila inteira viu: atacaram ao entardecer e sumiram na mata."';
+  else if (npc.id === 'elio' && /(por onde|fugiram|rastros|pegadas|direção|direcao)/.test(t))
+    answer = '[voz:Élio] "Fugiram da vila para a floresta, em bando e carregando peso. Vi rastros e pegadas de goblin na terra mole; o esconderijo exato eu mostro seguindo o rastro com vocês, sem pressa e sem cair em emboscada."';
+  return { kind: 'narrate', advance: false, deterministic: true, peacefulConversation: true,
+    text: `${lead} ${answer} A conversa continua com ${npc.short || npc.name}, no mesmo lugar.` };
+}
+
 // Cena encenada pelo jogador + ações cotidianas sem oposição (prints do
 // Gabriel): se ele descreve a entrada, o olhar, o silêncio da sala e o copo
 // de água, o Mestre narra ESSA cena e a reação dos NPCs antes de qualquer
@@ -6063,7 +6499,7 @@ const NAMED_SPELLS = [
   [/(fog cloud|névoa obscurecente|nevoa obscurecente)/, 'Névoa Obscurecente', ['nevoa obscurecente', 'fog cloud']],
   [/(thunderwave|onda trovejante)/, 'Onda Trovejante', ['onda trovejante', 'thunderwave']],
   [/(charm person|encantar pessoa)/, 'Encantar Pessoa', ['encantar pessoa', 'charm person']],
-  [/(vicious mockery|zombaria cruel)/, 'Zombaria Cruel', ['zombaria cruel', 'vicious mockery']],
+  [/(vicious mockery|zombaria (cruel|viciosa))/, 'Zombaria Viciosa', ['zombaria viciosa', 'zombaria cruel', 'vicious mockery']],
   [/(dancing lights|luzes dançantes|luzes dancantes)/, 'Luzes Dançantes', ['luzes dancantes', 'dancing lights']],
   [/(minor illusion|ilusão menor|ilusao menor)/, 'Ilusão Menor', ['ilusao menor', 'minor illusion']],
   [/(spare the dying|poupar os moribundos)/, 'Poupar os Moribundos', ['poupar os moribundos', 'spare the dying']],
@@ -6187,6 +6623,10 @@ function interpretActionInner(room, char, rawText) {
   story.actions += 1;
   const companionResult = companionActionResult(room, char, rawText);
   if (companionResult) return companionResult;
+  const socialSwitch = socialSwitchResult(room, char, rawText);
+  if (socialSwitch) return socialSwitch;
+  const peaceful = peacefulNpcConversationResult(room, char, rawText);
+  if (peaceful) return peaceful;
   const ability = abilityResult(room, char, rawText, { combat: !!room.combat });
   if (ability) return { kind: ability.advance ? 'narrate' : 'answer', advance: !!ability.advance, text: ability.text, effectType: ability.effectType };
   const consumable = consumableResult(room, char, rawText, { combat: !!room.combat });
@@ -6246,21 +6686,8 @@ function interpretActionInner(room, char, rawText) {
   if (/^(faço isso|fazer isso|ataco ele|falo com ele|falo com ela|vou lá|pego aquilo|uso aquilo|nele|nela)[.!]?$/.test(t)
       || (/\b(ele|ela|isso|aquilo|lá)\b/.test(t) && t.split(/\s+/).length <= 3 && !/(lobo|goblin|marta|tomás|bruna|élio|rak|pipo|floresta|vila|taverna|dungeon)/.test(t)))
     return { kind: 'answer', text: `Espera, ${char.name} — quero interpretar certo: quem ou o quê é o alvo, onde exatamente, e com que intenção? Me diga em uma frase e eu narro exatamente isso, sem inventar.` };
-  // 1b3) Aproximar-se do NPC que o Mestre apresentou como gancho (o velho
-  // caçador que fez sinal discreto): ele reage e FALA, a cena avança —
-  // nunca narração genérica de andar pela taverna.
-  if (/(me aproximo|aproximo-me|chego (perto|junto)|vou até|vou ate|vou falar com)/.test(t)
-      && /(caçador|cacador|élio|elio|lenhador|velho do canto|velho caçador)/.test(t)
-      && !/(atac|matar|agarr|intimid|ameaç|ameac)/.test(t)) {
-    const recentHook = recentNarrations(room).slice(-3).join(' ');
-    const signaled = /(caçador|cacador)/.test(recentHook) && /(sinal|discreto|porta dos fundos|longe da multidão|tosse no canto)/.test(recentHook);
-    const hunter = npcById('elio', room);
-    return { kind: 'test', test: makeTest('persuade', 'Persuasão', 11,
-      signaled
-        ? `${char.name} atravessa o salão sem fazer cena e para perto do velho caçador no canto. Ele nem levanta os olhos da caneca: "Você viu meu sinal. Bom. Aqui dentro tem ouvido demais — os goblins têm amigo nesta vila, e eu sei onde eles dormem. Chega mais e escuta."`
-        : `${char.name} se aproxima de ${hunter.name} e ele mede o recém-chegado de cima a baixo, mão perto do arco: "Se veio pelos rastros, senta. Eu vi pegada de goblin onde não devia ter — e não foi pouca."`,
-      char, { npcId: 'elio', npcName: hunter.name }) };
-  }
+  // 1b3) Aproximar-se de NPC presente para conversar é socialSwitchResult
+  // (acima): conversa acontece sem d20; só informação-chave vira um teste.
   // 1b4) Grupo próximo pagando moeda: conversa com AQUELE grupo, sem
   // escândalo para a taverna toda.
   if (isNearbyGroupApproach(t)) {
@@ -7216,7 +7643,7 @@ function resolveTest(room, char, pt, roll, total, ok) {
         if (derivedPet(char)) {
           body = `${char.name} já tem ${derivedPet(char).icon} ${derivedPet(char).name} como pet. Para trocar de companheiro, use a ficha (aba Personagens → pet → trocar/remover) — assim ninguém perde o amigo sem querer.`;
         } else {
-          char.pet = { speciesId: species.id, name: petName, photo: '', photoFocus: { x: 50, y: 35 },
+          char.pet = { speciesId: species.id, name: petName, photo: '', photoFocus: { x: 50, y: 42 },
             hp: petStatsFor(species, char.level).maxHp, specialUsed: false, conditions: [], levelSeen: char.level };
           remember(room, `${char.name} adotou ${species.name} chamado ${petName}, que agora acompanha o grupo como pet de verdade (ficha, PV e habilidades).`);
           body = `O animal cheira a mão de ${char.name} e decide: é da família agora. ${species.icon} ${petName} (${species.name}, nível ${char.level}) entra na ficha como pet de verdade — PV próprios, habilidades por nível e foto editável na aba Personagens. ${species.reaction}`;
@@ -7353,10 +7780,12 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'rooms.json');
 const LIBRARY_FILE = path.join(DATA_DIR, 'characters.json');
 const clone = (o) => JSON.parse(JSON.stringify(o));
-let rooms = {};
-try { rooms = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { rooms = {}; }
-let characterLibrary = {};
-try { characterLibrary = JSON.parse(fs.readFileSync(LIBRARY_FILE, 'utf8'))?.characters || {}; } catch { characterLibrary = {}; }
+persistenceStatus.freshDataDir = !fs.existsSync(path.join(DATA_DIR, 'server-state.json'))
+  && !fs.existsSync(path.join(DATA_DIR, 'accounts.json'));
+let rooms = readJsonWithBackup(DB_FILE, {});
+if (!rooms || typeof rooms !== 'object' || Array.isArray(rooms)) rooms = {};
+let characterLibrary = readJsonWithBackup(LIBRARY_FILE, {})?.characters || {};
+if (!characterLibrary || typeof characterLibrary !== 'object' || Array.isArray(characterLibrary)) characterLibrary = {};
 for (const c of Object.values(seedCharacters())) characterLibrary[c.id] ??= { ...c, ownerId: null, ownerName: null, savedAt: 0 };
 for (const r of Object.values(rooms)) { r.adultMode = !!r.adultMode; ensureStory(r); normalizePhotos(r); for (const c of Object.values(r.characters || {})) ensureCharacter(c); r.clients = new Set(); for (const p of Object.values(r.players)) p.connected = false; }
 // Salas antigas (antes da biblioteca) doam suas fichas com progresso para ela.
@@ -7375,7 +7804,7 @@ for (const c of Object.values(characterLibrary)) { ensureCharacter(c); c.ownerId
 // no código, no log nem na interface. Fichas importadas/criadas ganham conta
 // (nome de jogador + senha) salva junto em accounts.json, também só com hash.
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
-const sheetHash = (id, pin) => crypto.createHash('sha256').update(`mesa-rpg:${id}:${pin}`).digest('hex');
+const sheetHash = (id, pin) => crypto.createHash('sha256').update(`mesa-rpg:${id}:${normalizePassword(pin)}`).digest('hex');
 // Hashes iniciais das fichas do grupo (definidos pelo anfitrião). As variáveis
 // de ambiente permitem trocar os hashes sem tocar no código (e os testes
 // usam hashes próprios, sem nenhuma senha real).
@@ -7394,16 +7823,37 @@ const SEED_SHEET_OWNERS = {
   vayl: ['leo', 'leoyamanaka121', 'vayl'],
 };
 let sheetAccounts = {}; // characterId -> { playerName, passwordHash, saltId, createdAt }
-try { sheetAccounts = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))?.accounts || {}; } catch { sheetAccounts = {}; }
+sheetAccounts = readJsonWithBackup(ACCOUNTS_FILE, {})?.accounts || {};
 if (!sheetAccounts || typeof sheetAccounts !== 'object' || Array.isArray(sheetAccounts)) sheetAccounts = {};
+persistenceStatus.accountsAtBoot = Object.values(sheetAccounts)
+  .filter((a) => a?.playerName && a?.passwordHash).length;
+persistenceStatus.charactersAtBoot = Object.keys(characterLibrary).length;
+// Marcador de boot: distingue "servidor novo/disco apagado" de restart com
+// dados. Gravado atomicamente; se o disco sumir, o marcador some junto e a
+// tela avisa que pode ter havido reset, em vez de culpar a senha.
+try {
+  const stateFile = path.join(DATA_DIR, 'server-state.json');
+  const prevState = readJsonWithBackup(stateFile, {});
+  writeJsonAtomic(stateFile, { app: 'mesa-rpg-multiplayer', version: 1,
+    firstBootAt: prevState.firstBootAt || persistenceStatus.startedAt,
+    lastBootAt: persistenceStatus.startedAt,
+    bootCount: (Number(prevState.bootCount) || 0) + 1,
+    accountsAtBoot: persistenceStatus.accountsAtBoot,
+    charactersAtBoot: persistenceStatus.charactersAtBoot });
+} catch (e) { console.error('marcador de boot falhou', e.message); }
 function writeAccounts() {
-  try { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1, accounts: sheetAccounts }, null, 2)); }
+  try { writeJsonAtomic(ACCOUNTS_FILE, { app: 'mesa-rpg-multiplayer', version: 1, accounts: sheetAccounts }); }
   catch (e) { console.error('save contas falhou', e.message); }
 }
 const normalizePlayerName = (name) => String(name || '').trim().toLowerCase()
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
-const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && pw.length <= 64
-  && !/[\s\u0000-\u001f\u007f]/.test(pw);
+// Senha: aparar espaços das pontas (copiar/colar e teclado do celular) e
+// normalizar acentos para NFC — "Açúcar" digitado de dois jeitos no ABNT2/
+// celular gera os mesmos bytes. Maiúsculas continuam importando (senha é
+// senha), mas nome de jogador ignora caixa, acento e espaços extras.
+const normalizePassword = (pw) => String(pw ?? '').trim().normalize('NFC');
+const validPassword = (pw) => { const v = normalizePassword(pw);
+  return v.length >= 6 && v.length <= 64 && !/[\s\u0000-\u001f\u007f]/.test(v); };
 const PASSWORD_HINT = 'Crie uma senha de 6 a 64 caracteres: pode usar letras (com acento e ç), números e símbolos do teclado (@ # $ % & * ! ? etc.), sem espaços. Senhas antigas de 8 dígitos continuam valendo para entrar.';
 // Nome de login é único: conta existente, dono conhecido de ficha antiga
 // ou dono salvo na biblioteca bloqueiam o cadastro com esse nome.
@@ -7449,15 +7899,22 @@ function accountSheetSummaries(playerName) {
     const c = characterLibrary[id];
     return { id, name: c.name, species: c.species || '', cls: c.cls || '',
       subclass: c.subclass || '', level: c.level || 1, xp: c.xp || 0,
+      photo: typeof c.photo === 'string' && c.photo.length <= 950000 ? c.photo : '',
+      photoFocus: c.photoFocus || null,
       petName: c.pet?.name || null, petSpecies: c.pet?.speciesName || null,
+      petLevel: c.pet?.level || null,
       savedAt: c.savedAt || 0 };
   }).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
 }
+const accountNotFoundError = (playerName) => persistenceStatus.accountsAtBoot === 0
+  && !Object.values(sheetAccounts).some((a) => a?.playerName)
+  ? `Não encontrei nenhuma conta salva neste servidor (nem a de “${playerName}”). Se você já tinha conta, o servidor gratuito provavelmente reiniciou e apagou os dados — não é a sua senha. Crie a conta de novo em “Criar personagem” ou restaure sua ficha em “Importar ficha” com o arquivo salvo no computador; depois baixe o backup da ficha para não perder de novo.`
+  : `Não encontrei conta com o nome de jogador “${playerName}” neste servidor. Confira o nome (maiúsculas e acentos não importam) ou, se você já tinha conta e ela sumiu, o servidor pode ter reiniciado e apagado os dados: recrie em “Criar personagem” ou restaure a ficha em “Importar ficha”.`;
 function verifyAccountPassword(playerName, pin, origin) {
-  const given = String(pin || '');
+  const given = normalizePassword(pin);
   if (!given || given.length > 128) return { ok: false, error: 'Digite a senha da sua conta.' };
   const entries = accountEntries(playerName);
-  if (!entries.length) return { ok: false, error: 'Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e a senha; se é novo, use “Criar personagem” ou “Importar ficha”.' };
+  if (!entries.length) return { ok: false, accountNotFound: true, error: accountNotFoundError(playerName) };
   const key = `${origin || 'local'}:login:${normalizePlayerName(playerName)}`;
   const now = Date.now(); const att = passwordAttempts.get(key);
   if (att && att.until > now)
@@ -7468,9 +7925,9 @@ function verifyAccountPassword(playerName, pin, origin) {
   const fails = (att && now - att.first < 600000 ? att.fails : 0) + 1;
   passwordAttempts.set(key, { fails, first: att && now - att.first < 600000 ? att.first : now,
     until: fails >= 5 ? now + 600000 : 0 });
-  return { ok: false, error: fails >= 5
-    ? 'Nome ou senha não conferem. Muitas tentativas: aguarde 10 minutos.'
-    : 'Nome ou senha não conferem. Confira o nome de jogador e a senha da sua conta.' };
+  return { ok: false, wrongPassword: true, error: fails >= 5
+    ? 'Senha incorreta para esta conta. Muitas tentativas: aguarde 10 minutos.'
+    : 'Senha incorreta para esta conta. A conta existe — confira a senha (maiúsculas importam; espaços das pontas são ignorados) e tente de novo.' };
 }
 function deleteOwnSheet(playerName, pin, charId, confirmName, origin) {
   const check = verifyAccountPassword(playerName, pin, origin);
@@ -7519,7 +7976,7 @@ function verifySheetPassword(charId, pin, origin) {
   const att = passwordAttempts.get(key);
   if (att && att.until > now)
     return { ok: false, error: `Muitas tentativas de senha. Aguarde ${Math.ceil((att.until - now) / 60000)} minuto(s) e tente de novo.` };
-  const given = String(pin || '');
+  const given = normalizePassword(pin);
   const okPin = given.length >= 1 && given.length <= 128
     && crypto.timingSafeEqual(Buffer.from(sheetHash(record.saltId || charId, given)), Buffer.from(record.passwordHash));
   if (okPin) { passwordAttempts.delete(key); return { ok: true, record }; }
@@ -7555,7 +8012,7 @@ function bindingIsValid(charId, record) {
 // explícita (confirmBind) — nunca automaticamente pela senha, senão uma
 // senha igual à de outro jogador joga a pessoa na ficha dele.
 function resolveAccountLogin(playerName, pin, origin, confirmBind) {
-  const given = String(pin || '');
+  const given = normalizePassword(pin);
   if (!given || given.length > 128) return { ok: false, error: 'Digite a senha da sua conta.' };
   const byName = accountByPlayerName(playerName);
   if (accountSheetEntries(playerName).length
@@ -7601,9 +8058,9 @@ function resolveAccountLogin(playerName, pin, origin, confirmBind) {
   const fails = (att && now - att.first < 600000 ? att.fails : 0) + 1;
   passwordAttempts.set(key, { fails, first: att && now - att.first < 600000 ? att.first : now,
     until: fails >= 5 ? now + 600000 : 0 });
-  return { ok: false, error: fails >= 5
-    ? 'Nome ou senha não conferem. Muitas tentativas: aguarde 10 minutos.'
-    : 'Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e a senha; se é novo, use “Importar ficha nova”.' };
+  return { ok: false, accountNotFound: true, error: fails >= 5
+    ? 'Muitas tentativas de login. Aguarde 10 minutos e tente de novo.'
+    : accountNotFoundError(playerName) };
 }
 
 function libraryCopy(c, room) {
@@ -7632,8 +8089,8 @@ function syncLibraryFromRoom(room) {
 }
 function writeLibrary() {
   try {
-    fs.writeFileSync(LIBRARY_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1,
-      exportedAt: new Date().toISOString(), characters: characterLibrary }, null, 2));
+    writeJsonAtomic(LIBRARY_FILE, { app: 'mesa-rpg-multiplayer', version: 1,
+      exportedAt: new Date().toISOString(), characters: characterLibrary });
   } catch (e) { console.error('save biblioteca falhou', e.message); }
 }
 let saveTimer = null;
@@ -7644,9 +8101,9 @@ function save() {
     let libraryChanged = false;
     for (const [code, r] of Object.entries(rooms)) {
       if (syncLibraryFromRoom(r)) libraryChanged = true;
-      const { clients, _petWatchdog, ...rest } = r; out[code] = rest;
+      const { clients, _petWatchdog, _correctionSnapshot, _monsterTurnsRunning, _monsterTurnsAgain, ...rest } = r; out[code] = rest;
     }
-    try { fs.writeFileSync(DB_FILE, JSON.stringify(out)); } catch (e) { console.error('save falhou', e.message); }
+    try { writeJsonAtomic(DB_FILE, out, { mirror: false, fsync: false }); } catch (e) { console.error('save falhou', e.message); }
     if (libraryChanged || !fs.existsSync(LIBRARY_FILE)) writeLibrary();
   }, 300);
 }
@@ -7669,11 +8126,10 @@ const isTableAdminPlayer = (room, playerId) => {
       || TABLE_ADMIN_PLAYERS.includes(normalizePlayerName(player.name)));
 };
 const SNAPSHOTS_FILE = path.join(DATA_DIR, 'snapshots.json');
-let tableSnapshots = [];
-try { tableSnapshots = JSON.parse(fs.readFileSync(SNAPSHOTS_FILE, 'utf8'))?.snapshots || []; } catch { tableSnapshots = []; }
+let tableSnapshots = readJsonWithBackup(SNAPSHOTS_FILE, {})?.snapshots || [];
 if (!Array.isArray(tableSnapshots)) tableSnapshots = [];
 function writeSnapshots() {
-  try { fs.writeFileSync(SNAPSHOTS_FILE, JSON.stringify({ app: 'mesa-rpg-multiplayer', version: 1, snapshots: tableSnapshots }, null, 2)); }
+  try { writeJsonAtomic(SNAPSHOTS_FILE, { app: 'mesa-rpg-multiplayer', version: 1, snapshots: tableSnapshots }); }
   catch (e) { console.error('save snapshots falhou', e.message); }
 }
 // Save de campanha completo: campanha escolhida, cena/objetivo, descobertas,
@@ -8097,7 +8553,7 @@ function combatThreat(room) {
       : 'Sem inimigos por perto' };
 }
 function publicState(room, viewerPlayerId = null) {
-  const { clients, _petWatchdog, ...rest } = room;
+  const { clients, _petWatchdog, _correctionSnapshot, _monsterTurnsRunning, _monsterTurnsAgain, ...rest } = room;
   const viewerIsHost = !!viewerPlayerId && room.hostId === viewerPlayerId;
   rest.viewerIsHost = viewerIsHost;
   rest.viewerIsTableAdmin = isTableAdminPlayer(room, viewerPlayerId);
@@ -8123,8 +8579,11 @@ function publicState(room, viewerPlayerId = null) {
         note: 'Sua ficha fica salva na mesa e você retoma de onde parou ao voltar.' };
   rest.narrationQueue = narrationQueueInfo(room);
   const threat = combatThreat(room);
-  rest.combatAvailable = !room.combat && room.phase === 'playing' && threat.present;
-  rest.combatUnavailableReason = room.combat ? 'Combate em andamento' : threat.reason;
+  rest.combatAvailable = false; // sem botão genérico: avistar ou emboscada
+  rest.combatUnavailableReason = room.combat ? 'Combate em andamento'
+    : 'Combate só quando o grupo avista o inimigo (aba Combate) ou cai numa emboscada';
+  rest.encounterSpotted = !room.combat && ensureStory(room).spottedEncounter
+    ? ensureStory(room).spottedEncounter : null;
   const players = {};
   for (const [id, p] of Object.entries(room.players)) {
     if (!viewerIsHost && !p.connected && id !== viewerPlayerId) continue; // ausente não aparece para os jogadores
@@ -8193,10 +8652,22 @@ function shortenNarration(text, maxChars) {
   return `${cut.slice(0, Math.max(1, cut.lastIndexOf(' '))).trimEnd()}…`;
 }
 function withEnding(text, ending, maxChars) {
-  const sentences = splitSentences(text);
+  const norm = (x) => String(x || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const endingNorm = norm(ending);
+  let sentences = splitSentences(text)
+    .filter((sentence) => norm(sentence) !== endingNorm);
   while (sentences.length > 1 && /\?["”']?$/.test(sentences[sentences.length - 1])) sentences.pop();
   if (sentences.length === 1 && /\?["”']?$/.test(sentences[0])) sentences.pop();
+  // Frase de turno repetida (pet/jogador) entra uma vez só, como ending.
+  const seen = new Set();
+  sentences = sentences.filter((sentence) => {
+    const key = norm(sentence);
+    if (!key || seen.has(key)) return false;
+    seen.add(key); return true;
+  });
   let body = shortenNarration(sentences.join(' '), Math.max(80, maxChars - ending.length - 1));
+  if (body && norm(body).endsWith(endingNorm)) body = body.slice(0, Math.max(0, body.length - ending.length)).trim();
   if (body && !/[.!?…]["”']?$/.test(body)) body += '.';
   return body ? `${body} ${ending}` : ending;
 }
@@ -8680,7 +9151,7 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     `SAGA CONTÍNUA E INFINITA DE PEDRA ALTA — capítulo ${sagaChapterIndex(campaignOf(room).id) + 1}: "${campaignOf(room).title}" em ${campaignOf(room).region}, no mundo de Verkalis (D&D 2024, SEM teto de nível; tom: ${campaignOf(room).tone.join(', ')}). ${SAGA_CONTINUITY[campaignOf(room).id] || ''} Objetivo geral: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}. NPCs deste capítulo: ${campaignOf(room).npcs}. ISOLAMENTO DE CONTEXTO: NPCs e lugares de outros capítulos (Marta, Pipo, a taverna) NÃO estão nesta cena — só entram como lembrança, carta ou viagem narrada de verdade. Correção de jogador vale na hora e nunca volta atrás.`,
     socialSummary(room),
     story.sagaMemory ? `MEMÓRIA PERMANENTE DA SAGA (chat reseta a cada missão, isto NÃO): ${story.sagaMemory}` : '',
-    story.currentGeneratedMission ? `MISSÃO GERADA ATUAL (estrutura do motor, detalhe rico sem repetir texto): ${story.currentGeneratedMission.title} em ${story.currentGeneratedMission.place}, ${story.currentGeneratedMission.region}. Cheiro: ${story.currentGeneratedMission.senses.smell}; som: ${story.currentGeneratedMission.senses.sound}; clima: ${story.currentGeneratedMission.senses.weather}. Vilão: ${story.currentGeneratedMission.villain.name} — motivação: ${story.currentGeneratedMission.villain.motivation}. Puzzle: ${story.currentGeneratedMission.puzzle.name} (${story.currentGeneratedMission.puzzle.skill} CD ${story.currentGeneratedMission.puzzle.dc}). NPC novo: ${story.currentGeneratedMission.npc.name}, ${story.currentGeneratedMission.npc.appearance}; personalidade: ${story.currentGeneratedMission.npc.personality}; segredo só jogando: ${story.currentGeneratedMission.npc.secret}. Recompensa com história: ${story.currentGeneratedMission.reward.item}. Gancho futuro: ${story.currentGeneratedMission.hook}.` : '',
+    story.currentGeneratedMission ? `MISSÃO GERADA ATUAL (estrutura do motor, detalhe rico sem repetir texto): ${story.currentGeneratedMission.title} em ${story.currentGeneratedMission.place}, ${story.currentGeneratedMission.region}. Cheiro: ${story.currentGeneratedMission.senses.smell}; som: ${story.currentGeneratedMission.senses.sound}; clima: ${story.currentGeneratedMission.senses.weather}. Vilão: ${story.currentGeneratedMission.villain.name} — motivação: ${story.currentGeneratedMission.villain.motivation}. Puzzle: ${story.currentGeneratedMission.puzzle.name} (${story.currentGeneratedMission.puzzle.skill} CD ${story.currentGeneratedMission.puzzle.dc}). NPC novo: ${story.currentGeneratedMission.npc.name}, ${story.currentGeneratedMission.npc.appearance}; personalidade: ${story.currentGeneratedMission.npc.personality}; segredo só jogando: ${story.currentGeneratedMission.npc.secret}. Recompensa com história: ${story.currentGeneratedMission.reward.item}. Gancho futuro: ${story.currentGeneratedMission.hook}. ROTEIRO OBRIGATÓRIO (siga nesta ordem, improvisando dentro de cada passo): ${(story.currentGeneratedMission.roteiro || []).join(' ')}` : '',
     toneInstruction(room),
     WORLD_KNOWLEDGE.replace('A campanha começa em Pedra Alta, vila nas colinas verdes do sul de Mirendel (reino central de torres azuis, florestas e vilas de pedra; a capital fica a alguns dias de estrada ao norte).',
       `A campanha atual acontece em ${campaignOf(room).place}, em ${campaignOf(room).region}.`),
@@ -8835,7 +9306,7 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
 }
 // Briefing completo do papel do Mestre IA — vai no prompt de sistema de
 // TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
-const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de CADA fala direta, SEM EXCEÇÃO — inclusive na consequência de rolagem e mesmo se usar aspas simples ou travessão (prefira aspas duplas) — com [voz:Nome] imediatamente antes da fala — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração. PETS DOS JOGADORES: cada pet presente acompanha o dono e NÃO é inimigo nem criatura selvagem — lobo pet não é lobo inimigo, urso domesticado não é urso selvagem, mini dragão não é dragão antigo. Narre o pet junto do dono: ele reage, ajuda, faz graça e o MUNDO reage aos dois juntos — medo, admiração, comentários, criança querendo passar a mão, Marta pedindo para deixar urso/lobo na porta ou cobrando bagunça, papagaio repetindo frase CURTA e causando risada (e perigo se repetir segredo) — fala do papagaio sempre entre aspas e marcada [voz:NomeDoPapagaio], para a mesa falar com voz de papagaio sem sobrepor a narração. Consequência social leve conforme espécie e lugar: urso/lobo/mini dragão impõem respeito e ajudam Intimidação, mas assustam em conversa calma; cachorro/gato/sapo/cervo/papagaio quebram o gelo; cavalo normalmente fica fora ou no estábulo; serpente/aranha/morcego geram medo e superstição. O motor decide PV, dano, ataque, especial e bônus do pet — nunca invente número de pet além dos fatos; em combate, preserve o resultado mecânico do pet que o motor entregar. COMPANHEIROS NPC ALIADOS: a qualquer momento, em qualquer tamanho de grupo, um NPC presente e disposto pode ser convidado a entrar para o grupo (limite do motor: até 2, sem virar exército); ele pode recusar com motivo narrado, pedir pagamento ou favor, ou aceitar. Aliado no grupo acompanha entre cenas, aparece nas interações, fala com voz própria, ajuda sem resolver a aventura sozinho nem roubar protagonismo/turno dos jogadores, e em combate age no turno dele pelo motor. Se o grupo estiver pequeno/sozinho ou a história pedir, ofereça um aliado plausível na cena (Élio, Bruna, guarda, druida) como escolha — nunca imponha. Dispensar é decisão dos jogadores ou da história. ALVO ESCOLHIDO E BRIGA ENTRE JOGADORES: quem está na cena pode ser atacado clicando no seletor de alvo ou escrevendo (NPC presente vira combate mesmo em zona segura, com guarda/reputação/multidão reagindo; briga não letal só desmaia, ninguém morre). Jogador contra jogador é DESAFIO: o desafiado aceita ou recusa/foge, não letal é o padrão amigável e mortal só com aceite explícito — nunca narre dano em jogador sem o motor resolver. CHEFÃO MORTO COM LACAIO VIVO: narre o momento épico da queda do chefe, mas o combate CONTINUA com quem restou (ou os lacaios fogem/se rendem narrado pelo motor) — nunca pergunte de missão no meio da luta nem resolva medalhão/Pipo/XP antes do fim. COMBATE VARIADO: nunca repita a mesma descrição de ataque em sequência — varie por arma real da ficha (machado, arco, espada, cajado, punhos, magia por elemento), resultado (acerto, erro, crítico, morte), criatura e ambiente; dois lobos mortos pelo mesmo jogador têm mortes descritas de jeitos diferentes. ROMANCE NA SAGA: NPC que flerta tem relação forte e complexa na memória — estágios conhecido → interesse → flerte → caso → namoro → noivado → casamento, com ciúme, promessas, presentes, brigas e reconciliação, reação da cidade/família, tudo lembrado missão após missão. Romance consensual com sinais claros e fade to black, sem explícito; abraço, carinho e beijo NUNCA são cortados. REPUTAÇÃO E RELACIONAMENTOS: a saga é contínua e infinita — respeito/desrespeito na cidade, fama de heróis, namoro/ciúme/promessas/casamento e preços/ajuda/portas conforme a reputação persistem missão após missão e entram na reação de cada NPC. MEMÓRIA DE NPC: cada NPC lembra interações anteriores (cantada, abraço, promessa, ajuda, ofensa, pagamento, ameaça, presente, quem salvou quem) e reage a isso ao reaparecer, na mesma sessão ou em sessão futura; atitude muda com o histórico. NPC morto continua morto e lembrado como morto. SEM AUTO-AVANÇO: a história só anda com a ação enviada por quem é a vez — nunca avance cena, viagem, objetivo ou recompensa sozinho nem narre em cadeia sem ação; cada narração termina esperando a ação. NPC em turno próprio age uma vez e devolve a vez. NPC RESPONDE À ALTURA: quando o jogador pede algo a um NPC (informação, bebida, ajuda) e interpreta bem (cantada, promessa, humor, background), o NPC REAGE com personalidade a essa interpretação E responde ao que foi pedido com a informação que ele sabe e pode revelar — nunca só desvia com piada, serve a bebida e ignora a pergunta. Informação-chave continua só após sucesso/pagamento, mas informação pública (o que aconteceu na vila, quem viu os rastros) o NPC conta. BÔNUS DE INTERPRETAÇÃO: o motor concede Inspiração/XP por boa interpretação (limite por cena); reconheça a cena bem jogada na narração, sem prometer bônus que o motor não deu. MOMENTO ROMÂNTICO CORRESPONDIDO: beijo/abraço/dança em clima já estabelecido (festa da vitória, confiança construída, romance correspondido) NÃO pede rolagem — narre a reação e siga; teste de Persuasão só com incerteza real e consequência (convencer, pedir favor, informação). Penalidade/bônus de pet aparece uma vez só no texto. LUGARES E GRUPO DIVIDIDO: cada personagem/pet/companheiro está num lugar (taverna, praça, fora esperando); pet mandado esperar fora NÃO está na cena, não fala nem luta daqui; quem saiu para a praça está com Tomás e os pets que esperam fora, quem ficou está com Marta/Élio — nunca misture os lugares nem faça NPC de outro lugar aparecer sem chegar narrado. CONSUMÍVEIS, MOEDAS, CURA, MAGIAS E HABILIDADES SÃO DO MOTOR: nunca narre poção/comida/munição/item usado, moedas pagas/recebidas, cura, dano, condição, bônus ou recurso gasto sem o fato mecânico recebido (antes→depois na ficha, inclusive PV de pet e de NPC aliado); magia/habilidade fora da ficha ou sem recurso não acontece — explique as alternativas reais em vez de narrar efeito falso.';
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de CADA fala direta, SEM EXCEÇÃO — inclusive na consequência de rolagem e mesmo se usar aspas simples ou travessão (prefira aspas duplas) — com [voz:Nome] imediatamente antes da fala — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração. PETS DOS JOGADORES: cada pet presente acompanha o dono e NÃO é inimigo nem criatura selvagem — lobo pet não é lobo inimigo, urso domesticado não é urso selvagem, mini dragão não é dragão antigo. Narre o pet junto do dono: ele reage, ajuda, faz graça e o MUNDO reage aos dois juntos — medo, admiração, comentários, criança querendo passar a mão, Marta pedindo para deixar urso/lobo na porta ou cobrando bagunça, papagaio repetindo frase CURTA e causando risada (e perigo se repetir segredo) — fala do papagaio sempre entre aspas e marcada [voz:NomeDoPapagaio], para a mesa falar com voz de papagaio sem sobrepor a narração. Consequência social leve conforme espécie e lugar: urso/lobo/mini dragão impõem respeito e ajudam Intimidação, mas assustam em conversa calma; cachorro/gato/sapo/cervo/papagaio quebram o gelo; cavalo normalmente fica fora ou no estábulo; serpente/aranha/morcego geram medo e superstição. O motor decide PV, dano, ataque, especial e bônus do pet — nunca invente número de pet além dos fatos; em combate, preserve o resultado mecânico do pet que o motor entregar. COMPANHEIROS NPC ALIADOS: a qualquer momento, em qualquer tamanho de grupo, um NPC presente e disposto pode ser convidado a entrar para o grupo (limite do motor: até 2, sem virar exército); ele pode recusar com motivo narrado, pedir pagamento ou favor, ou aceitar. Aliado no grupo acompanha entre cenas, aparece nas interações, fala com voz própria, ajuda sem resolver a aventura sozinho nem roubar protagonismo/turno dos jogadores, e em combate age no turno dele pelo motor. Se o grupo estiver pequeno/sozinho ou a história pedir, ofereça um aliado plausível na cena (Élio, Bruna, guarda, druida) como escolha — nunca imponha. Dispensar é decisão dos jogadores ou da história. ALVO ESCOLHIDO E BRIGA ENTRE JOGADORES: quem está na cena pode ser atacado clicando no seletor de alvo ou escrevendo (NPC presente vira combate mesmo em zona segura, com guarda/reputação/multidão reagindo; briga não letal só desmaia, ninguém morre). Jogador contra jogador é DESAFIO: o desafiado aceita ou recusa/foge, não letal é o padrão amigável e mortal só com aceite explícito — nunca narre dano em jogador sem o motor resolver. CHEFÃO MORTO COM LACAIO VIVO: narre o momento épico da queda do chefe, mas o combate CONTINUA com quem restou (ou os lacaios fogem/se rendem narrado pelo motor) — nunca pergunte de missão no meio da luta nem resolva medalhão/Pipo/XP antes do fim. COMBATE VARIADO: nunca repita a mesma descrição de ataque em sequência — varie por arma real da ficha (machado, arco, espada, cajado, punhos, magia por elemento), resultado (acerto, erro, crítico, morte), criatura e ambiente; dois lobos mortos pelo mesmo jogador têm mortes descritas de jeitos diferentes. ROMANCE NA SAGA: NPC que flerta tem relação forte e complexa na memória — estágios conhecido → interesse → flerte → caso → namoro → noivado → casamento, com ciúme, promessas, presentes, brigas e reconciliação, reação da cidade/família, tudo lembrado missão após missão. Romance consensual com sinais claros e fade to black, sem explícito; abraço, carinho e beijo NUNCA são cortados. REPUTAÇÃO E RELACIONAMENTOS: a saga é contínua e infinita — respeito/desrespeito na cidade, fama de heróis, namoro/ciúme/promessas/casamento e preços/ajuda/portas conforme a reputação persistem missão após missão e entram na reação de cada NPC. MEMÓRIA DE NPC: cada NPC lembra interações anteriores (cantada, abraço, promessa, ajuda, ofensa, pagamento, ameaça, presente, quem salvou quem) e reage a isso ao reaparecer, na mesma sessão ou em sessão futura; atitude muda com o histórico. NPC morto continua morto e lembrado como morto. SEM AUTO-AVANÇO: a história só anda com a ação enviada por quem é a vez — nunca avance cena, viagem, objetivo ou recompensa sozinho nem narre em cadeia sem ação; cada narração termina esperando a ação. NPC em turno próprio age uma vez e devolve a vez. NPC RESPONDE À ALTURA: quando o jogador pede algo a um NPC (informação, bebida, ajuda) e interpreta bem (cantada, promessa, humor, background), o NPC REAGE com personalidade a essa interpretação E responde ao que foi pedido com a informação que ele sabe e pode revelar — nunca só desvia com piada, serve a bebida e ignora a pergunta. Informação-chave continua só após sucesso/pagamento, mas informação pública (o que aconteceu na vila, quem viu os rastros) o NPC conta. BÔNUS DE INTERPRETAÇÃO: o motor concede Inspiração/XP por boa interpretação (limite por cena); reconheça a cena bem jogada na narração, sem prometer bônus que o motor não deu. TROCA DE INTERLOCUTOR E CONVERSA SEM D20 EM CADEIA: encerrar a conversa com um NPC e andar até outro NPC presente (ex.: despedir-se da Marta e ir em direção ao caçador Élio para conversar) é ação cotidiana — NUNCA peça rolagem para andar/conversar, mude o interlocutor e faça a conversa acontecer de verdade, com o NPC respondendo. Convidar NPC aliado presente para acompanhar/matar os goblins ou pedir informações: o NPC responde à altura dentro do que sabe (informação pública ele conta); teste só com incerteza real (informação-chave, favor grande, NPC hostil), UM teste por ação no máximo, perícia/CD anunciados e consequência proporcional — falha nunca vira expulsão absurda. Marta (ou qualquer NPC) NÃO expulsa com seguranças por conversa normal ou convite a outro NPC, e não invente seguranças do nada: consequência social é proporcional ao ato e ao histórico/reputação. MOMENTO ROMÂNTICO CORRESPONDIDO: beijo/abraço/dança em clima já estabelecido (festa da vitória, confiança construída, romance correspondido) NÃO pede rolagem — narre a reação e siga; teste de Persuasão só com incerteza real e consequência (convencer, pedir favor, informação). Penalidade/bônus de pet aparece uma vez só no texto. LUGARES E GRUPO DIVIDIDO: cada personagem/pet/companheiro está num lugar (taverna, praça, fora esperando); pet mandado esperar fora NÃO está na cena, não fala nem luta daqui; quem saiu para a praça está com Tomás e os pets que esperam fora, quem ficou está com Marta/Élio — nunca misture os lugares nem faça NPC de outro lugar aparecer sem chegar narrado. CONSUMÍVEIS, MOEDAS, CURA, MAGIAS E HABILIDADES SÃO DO MOTOR: nunca narre poção/comida/munição/item usado, moedas pagas/recebidas, cura, dano, condição, bônus ou recurso gasto sem o fato mecânico recebido (antes→depois na ficha, inclusive PV de pet e de NPC aliado); magia/habilidade fora da ficha ou sem recurso não acontece — explique as alternativas reais em vez de narrar efeito falso.';
 // ABERTURA COMPLETA OBRIGATÓRIA: a primeira narração é a introdução da
 // campanha, não só a cena inicial. Sem isto a IA pula direto para a taverna
 // e o jogador não sabe quem é, por que está ali nem qual é o objetivo.
@@ -8932,12 +9403,14 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
     { temperature: 0.9, maxTokens: Math.max(maxTokens, 700) });
   if (!result.ok) { noteScriptedFallback(room); return finish(fallback); }
   const missingOf = (text) => (validate ? validate(text) : []);
-  if (narrationRevivesDead(room, result.text) || foreignContextInNarration(room, result.text, action) || missingOf(result.text).length) {
+  if (narrationRevivesDead(room, result.text) || foreignContextInNarration(room, result.text, action) || disproportionateSocialNarration(action, result.text) || missingOf(result.text).length) {
     // Problema na resposta: regenera com instrução de correção (outro
     // provedor, se houver) em vez de cair direto no roteirizado.
     const missing = missingOf(result.text);
     const problem = narrationRevivesDead(room, result.text)
       ? 'Você fez um NPC MORTO agir/falar como vivo. Reescreva: ele continua morto — só corpo, luto, guardas e consequências; quem reage são os vivos.'
+      : disproportionateSocialNarration(action, result.text)
+        ? 'CONSEQUÊNCIA DESPROPORCIONAL: conversa normal/convite a outro NPC NÃO vira expulsão com seguranças nem banimento. Reescreva com consequência proporcional ao ato e ao histórico: o NPC responde, recusa com educação ou cobra algo justo — ninguém é expulso por conversar.'
       : foreignContextInNarration(room, result.text, action)
         ? `CONTAMINAÇÃO DE CONTEXTO: você trouxe NPC/lugar de outro capítulo (Marta, Pipo, taverna) para ${campaignOf(room).place}. Reescreva só com quem está nesta cena (${campaignOf(room).npcs}); o passado de Pedra Alta só entra como lembrança/carta, nunca como cena presente.`
       : missing.length
@@ -8950,14 +9423,14 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
       { role: 'user', content: problem },
     ], { temperature: 1.0, maxTokens: Math.max(maxTokens, 700),
       exclude: aiProviders().length > 1 && result.provider ? [result.provider] : [] });
-    if (retry.ok && !narrationRevivesDead(room, retry.text)
+    if (retry.ok && !narrationRevivesDead(room, retry.text) && !disproportionateSocialNarration(action, retry.text)
         && (missingOf(retry.text).length < missingOf(result.text).length
           || (!missingOf(result.text).length
             && (narrationRevivesDead(room, result.text) || !tooSimilarToRecent(room, retry.text)
               || narrationSimilarity(retry.text, recentNarrations(room).at(-1) || '')
                 < narrationSimilarity(result.text, recentNarrations(room).at(-1) || ''))))) result = retry;
   }
-  if (narrationRevivesDead(room, result.text) || foreignContextInNarration(room, result.text, action)) { noteScriptedFallback(room); return finish(fallback); }
+  if (narrationRevivesDead(room, result.text) || foreignContextInNarration(room, result.text, action) || disproportionateSocialNarration(action, result.text)) { noteScriptedFallback(room); return finish(fallback); }
   // Itens obrigatórios (ex.: introdução completa da abertura) nunca faltam:
   // se a IA insistiu em pular, vale a narração completa do motor — a IA
   // continua ativa e assume já na próxima fala.
@@ -9006,6 +9479,7 @@ async function groqDecideAction(room, char, text) {
     'GRUPO PRÓXIMO NÃO É MULTIDÃO: "me aproximo do grupo mais perto de mim na taverna e pergunto quem pode me dar informações sobre os goblins, pago uma moeda" é conversa de perto com AQUELE grupo (Persuasão, moeda sobre a mesa) — NUNCA subir a voz para a taverna inteira, escândalo nem Marta franzindo a testa. Anúncio coletivo só quando o jogador gritar/anunciar para todos explicitamente. E aproximar-se de um NPC que você acabou de apresentar como gancho (o velho caçador que fez sinal discreto) faz esse NPC reagir e FALAR, avançando a cena — nunca narração genérica de andar pelo lugar.',
     'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira, perguntar "quem sabe...?" em voz alta ou intimidar/confrontar um GRUPO de frequentadores é cena com a MULTIDÃO/GRUPO — o grupo reage (silêncio, olhares cruzados, alguém responde ou não), NUNCA vira conversa privada com a Marta nem agarrar um NPC nomeado. Só agarra/encurrala alguém se o jogador disser explicitamente que agarra; intimidar com cara séria e poucas palavras é presença e ameaça velada, sem mão em ninguém. Conversa com NPC específico só quando o jogador mira nele.',
     'CENA ENCENADA PELO JOGADOR: se a fala encena a cena (ex.: entra na taverna com olhar calmo e concentrado, todos em volta ficam em silêncio, aproxima-se do balcão, pede um copo de água e tenta conversar com a Marta para reunir informações), a narration DEVE narrar essa entrada, o silêncio/olhares da sala, a aproximação e a Marta servindo a água reagindo a ele, incorporando os detalhes do jogador, ANTES de anunciar qualquer teste. Nunca resuma para "puxa conversa" nem pule direto para o teste.',
+    'TROCA DE INTERLOCUTOR = mode "narrate" com advance:false, NUNCA teste: encerrar a conversa com um NPC e ir até outro NPC presente para conversar (Marta -> caçador Élio) muda o interlocutor e a conversa acontece, com o NPC respondendo informação pública. Convidar aliado presente para acompanhar/matar goblins ou pedir informações também é conversa que acontece; teste só com incerteza real, um por ação. NUNCA expulse o jogador com seguranças por conversa normal/convite, nem invente seguranças do nada.',
     'AÇÃO COTIDIANA SEM OPOSIÇÃO = mode "narrate" com advance:false, NUNCA teste: agradecer (ex.: "Agradeço Marta pelas informações e me retiro da taverna"), se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida. Narre a reação dos NPCs e a transição de cena (sair da taverna leva à praça; moveTo só se realmente muda de local) e devolva a vez ao mesmo jogador. Teste só com oposição, risco ou incerteza real — agradecer e sair não é abordagem social.',
     'DESCANSAR/MEDITAR PARA SE RECUPERAR É DESCANSO, NUNCA MEDICINA: "Descansar para se recuperar dos ferimentos enquanto faço minha meditação" é descanso curto (dormir/passar a noite é descanso longo), sem teste, sem descoberta e sem XP; o motor recupera PV com Dado de Vida e recursos pelas regras. Medicina só quando o jogador tratar explicitamente o ferimento de alguém (ex.: "trato os ferimentos do Vayl", primeiros socorros, uso Medicina).',
     'EMBOSCADA CRIA VANTAGEM DE VERDADE: se o jogador emboscar/atacar de surpresa, use mode "combat" e narre a emboscada; o motor rola Furtividade contra Percepção passiva, quem não perceber perde o primeiro turno sem reação e o primeiro golpe do emboscador tem vantagem (2d20, fica o maior). Quando a cena tiver inimigos escondidos (floresta, trilha, entrada/interior de dungeon, ruínas, beco) e o grupo entrar/disparar a armadilha sem atacar primeiro, você pode decidir mode "combat" com narration dizendo claramente que é uma EMBOSCADA dos inimigos escondidos; o motor compara a Furtividade deles com a Percepção passiva do grupo e aplica surpresa/vantagem só em quem não perceber. Não invente emboscada em conversa pacífica nem contra quem já está alertado e atacando.',
@@ -9049,6 +9523,9 @@ async function groqDecideAction(room, char, text) {
     // persistir, o roteirizado assume — cotidiano virando teste, combate
     // sem ataque explícito, grito inventado em animal calmo, morto vivo.
     if (everyday && (parsed.mode === 'test' || parsed.mode === 'combat' || parsed.advance !== false)) continue;
+    if (isSocialSwitchText(text) && !/(onde (os goblins |eles )?(se escondem|ficam|moram|dormem)|esconderijo|segredo)/i.test(text)
+        && (parsed.mode === 'test' || parsed.mode === 'combat')) continue; // andar/conversar não é d20
+    if (disproportionateSocialNarration(text, narration)) continue; // expulsão absurda não entra
     if (resting && (parsed.mode === 'test' || parsed.mode === 'combat')) continue;
     const aiEnemyAmbush = parsed.mode === 'combat' && enemyAmbushNarration(narration)
       && sceneAmbushProne(room) && !declaresNoFight(text) && !isConditionalFightOnly(text.toLowerCase());
@@ -9138,6 +9615,7 @@ async function groqResolveOutcome(room, char, pt, roll, total, ok) {
     if (!narration) continue;
     if (narrationRevivesDead(room, narration)) continue; // dura: morto não volta
     if (foreignContextInNarration(room, narration, pt.action)) continue;
+    if (disproportionateSocialNarration(pt.action, narration)) continue; // falha social não expulsa com seguranças
     // Suaves: só regeneram na 1ª tentativa; na 2ª a IA vale.
     if (attempt === 0 && (!narrationFitsAction(pt.action || '', narration) || tooSimilarToRecent(room, narration))) continue;
     applyAiImprovisation(room, parsed, char.id);
@@ -9361,7 +9839,9 @@ function advanceTurn(room) {
       const monsterAlive = e.kind !== 'monster'
         || room.combat.monsters.find((m) => m.id === e.monsterId)?.hp > 0;
       const companionAlive = e.kind !== 'companion' || companionById(room, e.companionId)?.hp > 0;
-      if (monsterAlive && companionAlive && (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable && !room.characters[e.charId]?.dead))) {
+      const petAlive = e.kind !== 'pet'
+        || (isPresent(room, e.charId) && derivedPet(room.characters[e.charId])?.hp > 0);
+      if (monsterAlive && companionAlive && petAlive && (e.kind !== 'player' || (isPresent(room, e.charId) && !room.characters[e.charId]?.stable && !room.characters[e.charId]?.dead))) {
         expireIfTurnChanged(); return;
       }
     }
@@ -9432,6 +9912,85 @@ function damagePet(room, owner, amount, sourceName = 'o golpe') {
   return { dmg, before, after: pet.hp,
     text: `${species.icon} ${pet.name} recebe ${dmg} de dano de ${sourceName} (${before} → ${pet.hp} PV)${reduction ? ` — o corpo duro reduz ${reduction}` : ''}.${pet.hp <= 0 ? ` ${pet.name} cai inconsciente, respirando fraquinho: NÃO morreu. Descanso ou cura traz o pet de volta.` : ''}` };
 }
+// Comando pacífico ao pet em combate (teste ao vivo do Slash): "ficar
+// quieta no ombro" / "esperar num galho sem atacar" virava ataque ao
+// Goblin, com falha crítica derrubando a Tinta. Postura pacífica é ordem
+// válida: o pet espera/defende/observa, sem rolagem de ataque, e a postura
+// vale até o dono mandar atacar de verdade.
+function petPeacefulCommand(room, owner, rawText, { assumePetTurn = false } = {}) {
+  const pet = derivedPet(owner);
+  if (!pet) return null;
+  const t = String(rawText || '').toLowerCase();
+  const species = petSpecies(pet.speciesId);
+  const mentionsPet = assumePetTurn || t.includes(pet.name.toLowerCase())
+    || t.includes(species.name.toLowerCase())
+    || /(meu pet|minha pet|meu animal|companheir[oa])/.test(t);
+  if (!mentionsPet) return null;
+  const explicitAttack = /(ataca|atacar|ataque|morde|morder|bicada|garra|golpeia|golpear|avança|avanca|investida|especial)/.test(t)
+    && !/(não|nao|nunca|sem)\b[^.!?]{0,28}\b(ataca|atacar|ataque|morde|morder|golpeia|avança|avanca)\b/.test(t);
+  if (explicitAttack) return null;
+  let stance = null;
+  if (/(defende|defender|defesa|protege|proteger|fica perto|junto de mim|ao meu lado)/.test(t)) stance = 'defend';
+  else if (/(foge|fugir|recua|recuar|se esconde|esconder|longe do perigo)/.test(t)) stance = 'flee';
+  else if (/(quiet[oa]|espera|esperar|aguarda|aguardar|fica|ficar|sem atacar|não ataca|nao ataca|não atacar|nao atacar|no ombro|num galho|no galho|observa|observar|vigia|vigiar|calm[oa]|parad[oa])/.test(t)) stance = 'wait';
+  if (!stance) return null;
+  const story = ensureStory(room);
+  story.petStances[owner.id] = stance;
+  const where = /ombro/.test(t) ? `no ombro de ${owner.name}`
+    : /galho/.test(t) ? 'num galho seguro, fora do alcance'
+    : stance === 'defend' ? `perto de ${owner.name}, em guarda`
+    : stance === 'flee' ? 'longe do perigo, em segurança'
+    : `junto de ${owner.name}, quieto e atento`;
+  const verb = stance === 'defend' ? 'fica em defesa, sem atacar'
+    : stance === 'flee' ? 'recua e se mantém longe, sem atacar'
+    : 'espera quieto, sem atacar';
+  if (stance === 'defend') addCondition(owner, 'Protegido pelo pet');
+  return { stance,
+    text: `${species.icon} ${pet.name} obedece: ${verb} ${where}. Nenhum ataque, nenhuma rolagem — ${pet.name} continua com ${pet.hp}/${pet.maxHp} PV e só volta a atacar quando ${owner.name} mandar.` };
+}
+function clearPetStance(room, owner) {
+  const story = ensureStory(room);
+  if (story.petStances) delete story.petStances[owner.id];
+}
+// Rendição/trégua em combate: baixar armas e pedir para parar encerra a
+// luta com negociação — nunca vira ataque nem é ignorado no texto composto.
+function surrenderIntent(rawText) {
+  const t = String(rawText || '').toLowerCase();
+  return /(me rendo|rendição|rendicao|baixo as armas|baixamos as armas|largo a arma|guainho|embainho|mãos para cima|maos para cima|peço trégua|peco tregua|trégua|tregua|parem de lutar|chega de lutar|não quero lutar|nao quero lutar|sem lutar|conversar em vez de lutar)/.test(t)
+    && !/(não|nao|nunca)\b[^.!?]{0,24}\b(me rendo|baixo as armas|trégua|tregua)\b/.test(t);
+}
+function endCombatBySurrender(room, char, rawText) {
+  const foes = (room.combat?.monsters || []).filter((m) => m.hp > 0);
+  const foeNames = foes.map((m) => String(m.name).split(',')[0]).join(', ') || 'os inimigos';
+  room.combat = null;
+  ensureStory(room).encounter = null;
+  remember(room, `${char.name} baixou as armas e pediu trégua/rendição; o combate parou para negociação com ${foeNames}, sem ataque.`);
+  return `${char.name} baixa as armas, levanta as mãos e pede trégua em voz clara. ${foeNames} hesita — ninguém ataca neste turno. A luta para e vira negociação: dá para conversar, curar, fugir ou tentar um acordo, sem iniciativa correndo.`;
+}
+// Conversa com companheiro/NPC presente dentro do texto composto de
+// combate: resposta de verdade, não texto genérico nem ataque.
+function combatConversationText(room, char, rawText) {
+  const t = String(rawText || '').toLowerCase();
+  if (!/(convers|falo|digo|pergunt|grito|respondo|peço|peco)/.test(t)) return '';
+  const comp = companionsOf(room).find((c) => c.hp > 0
+    && (t.includes(String(c.short || '').toLowerCase().replace(/^o |^a /, ''))
+      || t.includes(String(c.name || '').toLowerCase().split(',')[0].replace(/^o |^a /, ''))));
+  if (comp) {
+    ensureStory(room).lastInterlocutor = comp.id;
+    ensureStory(room).companionPlaces[comp.id] = charPlace(room, char);
+    return comp.id === 'elio'
+      ? '[voz:Élio] "Estou aqui, ao seu lado. Fala comigo sem baixar a guarda — eu cubro você enquanto a gente decide o próximo passo."'
+      : `[voz:${comp.short}] "Estou aqui com você. Diz o plano que eu sigo — sem te deixar sozinho nisso."`;
+  }
+  const npc = presentSceneNpcs(room, charPlace(room, char))
+    .find((n) => mentionedNpcsInOrder(room, cleanAddresseeText(t)).some((x) => x.id === n.id));
+  if (npc) {
+    ensureStory(room).lastInterlocutor = npc.id;
+    return publicNpcInfo(room, npc);
+  }
+  return '';
+}
+
 function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
   const pet = derivedPet(owner);
   if (!petWithOwner(room, owner)) return ''; // pet esperando fora não luta daqui
@@ -9442,6 +10001,19 @@ function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
     return petWantsSpecial(owner, actionText) || actionText.toLowerCase().includes(pet.name.toLowerCase())
       ? `${species.icon} ${pet.name} está inconsciente a 0 PV e não consegue agir agora — mas está vivo. Descanso ou cura acorda o pet.`
       : '';
+  }
+  const peaceful = petPeacefulCommand(room, owner, actionText, { assumePetTurn: true });
+  if (peaceful) return peaceful.text;
+  const stance = ensureStory(room).petStances?.[owner.id];
+  const explicitAttack = /(ataca|atacar|ataque|morde|morder|bicada|garra|golpeia|golpear|avança|avanca|investida|especial)/i.test(actionText)
+    && !/(não|nao|nunca|sem)\b[^.!?]{0,28}\b(ataca|atacar|ataque|morde|morder|golpeia|avança|avanca)\b/i.test(actionText);
+  if (explicitAttack || opts.forceSpecial) clearPetStance(room, owner);
+  else if (stance) {
+    const held = petPeacefulCommand(room, owner,
+      stance === 'defend' ? `${pet.name}, defende e fica perto de mim sem atacar`
+        : stance === 'flee' ? `${pet.name}, foge e fica longe sem atacar`
+        : `${pet.name}, espera quieto sem atacar`, { assumePetTurn: true });
+    if (held) return held.text;
   }
   const alive = () => room.combat.monsters.filter((m) => m.hp > 0);
   let target = preferredTarget?.hp > 0 ? preferredTarget : alive()[0];
@@ -9617,8 +10189,12 @@ async function monsterTurnsInner(room) {
     }
   }
   skipDefeatedCombatTurn(room);
-  // Roda turnos de monstros (totalmente descritos) até voltar a um jogador ou o combate acabar.
-  while (room.combat) {
+  // Sem inimigo de pé, não anuncia turno de jogador/pet: cai direto no
+  // bloco de fim/vitória abaixo.
+  if (room.combat && room.combat.kind !== 'pvp'
+      && !room.combat.monsters.some((m) => m.hp > 0)) {
+    // segue para o fim do combate após o loop
+  } else while (room.combat) {
     const entry = room.combat.order[room.combat.idx];
     if (!entry) break;
     if (entry.kind === 'player' && entry.surprised) {
@@ -10091,6 +10667,16 @@ function startCombat(room, kind = 'goblins', opts = {}) {
     }
     ambush = { side: 'players', attackerId: actor.id, stealthRoll, stealthBonus, stealthTotal,
       surprisedIds, noticedIds, advantagePending: surprisedIds.length > 0, firstStrikeDone: false };
+  } else if (opts.spottedBy && players.some((c) => c.id === opts.spottedBy.charId)) {
+    const actor = players.find((c) => c.id === opts.spottedBy.charId);
+    const surprisedIds = [], noticedIds = [];
+    for (const m of monsters) {
+      m.surprised = true; m.noReaction = true;
+      addCondition(m, 'Surpreso'); surprisedIds.push(m.id);
+    }
+    ambush = { side: 'players', attackerId: actor.id, spotted: true,
+      stealthRoll: opts.spottedBy.total, stealthBonus: 0, stealthTotal: opts.spottedBy.total,
+      surprisedIds, noticedIds, advantagePending: true, firstStrikeDone: false };
   } else if (opts.enemyAmbush) {
     const stealthBonus = Math.max(...monsters.map((m) => m.stealth ?? monsterStealthBonus(kind, cfg)));
     const stealthRoll = d(20), stealthTotal = stealthRoll + stealthBonus;
@@ -10181,6 +10767,10 @@ function orderRollLabel(room, charId) {
 }
 async function beginOpening(room) {
   room.phase = 'playing'; room.turnIdx = 0;
+  const openingStory = ensureStory(room);
+  const openingRegion = campaignOf(room).regionId;
+  if (openingRegion && !openingStory.discoveredRegions.includes(openingRegion))
+    openingStory.discoveredRegions.push(openingRegion);
   normalizePresence(room); // turnos só de quem está presente/conectado
   ensureStory(room);
   const orderLine = room.orderRoll?.done && room.turnOrder.length > 1
@@ -10254,6 +10844,7 @@ function leaveRoom(client, intentional = false) {
   const p = stillHere ? null : room.players[playerId];
   if (!p) return { room, player: null, charName: null };
   p.connected = false; p.ready = false;
+  if (intentional) p.token = uid(16); // sair de propósito invalida a retomada automática
   syncLibraryFromRoom(room); writeLibrary(); // ficha salva ao sair
   const charName = room.characters[p.charId]?.name || 'seu personagem';
   log(room, intentional
@@ -10266,6 +10857,86 @@ function leaveRoom(client, intentional = false) {
   broadcastState(room);
   return { room, player: p, charName };
 }
+// Snapshot leve pré-ação para "Interromper e corrigir o Mestre" desfazer
+// ESTADO, não só texto (teste ao vivo do Slash): conversa pacífica que
+// virou floresta + Goblin + combate + turno do pet volta ao estado anterior
+// à ação. Fotos atuais, jogadores/host, log e correções são preservados.
+// Nunca vai para publicState nem para o save em disco.
+function captureCorrectionSnapshot(room, char, actionText) {
+  try {
+    const story = clone(ensureStory(room));
+    delete story.npcPhotos;
+    const characters = {};
+    for (const [id, c] of Object.entries(room.characters || {})) {
+      const copy = clone(c);
+      delete copy.photo; delete copy.passwordHash; delete copy.accountName;
+      if (copy.pet) delete copy.pet.photo;
+      characters[id] = copy;
+    }
+    room._correctionSnapshot = {
+      at: Date.now(), charId: char?.id || null, action: String(actionText || ''),
+      story, characters,
+      combat: room.combat ? clone(room.combat) : null,
+      pendingTest: room.pendingTest ? clone(room.pendingTest) : null,
+      phase: room.phase, turnOrder: [...(room.turnOrder || [])], turnIdx: room.turnIdx || 0,
+      sceneActorId: room.sceneActorId || null, lastActorId: room.lastActorId || null,
+      pvpChallenge: room.pvpChallenge ? clone(room.pvpChallenge) : null,
+      openingStarted: !!room.openingStarted,
+    };
+  } catch (e) { console.error('snapshot de correção falhou', e.message); }
+}
+function correctionWantsUndo(correction, snapshot, room) {
+  if (!snapshot) return false;
+  const t = String(correction || '').toLowerCase();
+  const diverged = (!snapshot.combat && !!room.combat)
+    || snapshot.story?.stage !== ensureStory(room).stage
+    || (!snapshot.pendingTest && !!room.pendingTest)
+    || JSON.stringify(snapshot.story?.charPlaces || {}) !== JSON.stringify(ensureStory(room).charPlaces || {})
+    || JSON.stringify(snapshot.story?.companions || []) !== JSON.stringify(ensureStory(room).companions || []);
+  const saysUndo = /(não|nao|nunca|errad|errou|engano|desfaz|desfazer|volta|voltar|não era|nao era|não foi|nao foi|só |so |apenas|quiet|sem atacar|convers|pergunt|tava|estava|continua|continuava)/.test(t);
+  const originalPeaceful = peacefulConversationIntent(snapshot.action)
+    || /(quiet|espera|sem atacar|no ombro|num galho)/.test(String(snapshot.action || '').toLowerCase());
+  return diverged && (saysUndo || originalPeaceful);
+}
+function restoreCorrectionSnapshot(room) {
+  const snap = room._correctionSnapshot;
+  if (!snap) return false;
+  const currentPhotos = {};
+  for (const [id, c] of Object.entries(room.characters || {}))
+    currentPhotos[id] = { photo: c.photo, photoFocus: c.photoFocus,
+      petPhoto: c.pet?.photo, petPhotoFocus: c.pet?.photoFocus,
+      ownerId: c.ownerId, ownerName: c.ownerName };
+  const npcPhotos = ensureStory(room).npcPhotos || {};
+  const corrections = ensureStory(room).corrections || [];
+  room.story = clone(snap.story);
+  room.story.npcPhotos = npcPhotos;
+  room.story.corrections = corrections;
+  for (const [id, saved] of Object.entries(snap.characters || {})) {
+    const restored = clone(saved);
+    const cur = currentPhotos[id] || {};
+    if (cur.photo !== undefined) restored.photo = cur.photo;
+    if (cur.photoFocus !== undefined) restored.photoFocus = cur.photoFocus;
+    if (restored.pet && cur.petPhoto !== undefined) restored.pet.photo = cur.petPhoto;
+    if (restored.pet && cur.petPhotoFocus !== undefined) restored.pet.photoFocus = cur.petPhotoFocus;
+    if (cur.ownerId !== undefined) restored.ownerId = cur.ownerId;
+    if (cur.ownerName !== undefined) restored.ownerName = cur.ownerName;
+    room.characters[id] = restored;
+    ensureCharacter(room.characters[id]);
+  }
+  room.combat = snap.combat ? clone(snap.combat) : null;
+  room.pendingTest = snap.pendingTest ? clone(snap.pendingTest) : null;
+  room.phase = snap.phase;
+  room.turnOrder = [...(snap.turnOrder || [])];
+  room.turnIdx = snap.turnIdx || 0;
+  room.sceneActorId = snap.sceneActorId;
+  room.lastActorId = snap.lastActorId;
+  room.pvpChallenge = snap.pvpChallenge ? clone(snap.pvpChallenge) : null;
+  room.openingStarted = snap.openingStarted;
+  ensureStory(room);
+  normalizePresence(room);
+  return true;
+}
+
 async function handle(client, raw) {
   const err = (text) => client.sendObj({ type: 'error', text });
   let m; try { m = JSON.parse(raw); } catch { return err('Mensagem inválida.'); }
@@ -10274,6 +10945,34 @@ async function handle(client, raw) {
   const isHost = room && room.hostId === client.playerId;
   const isTableAdmin = isTableAdminPlayer(room, client.playerId);
 
+  if (m.type === 'resume_session') {
+    // Recarregar a página retoma a MESMA sessão/sala (código + playerId +
+    // token de sessão guardados só na aba). Não é senha da conta e não
+    // entra na ficha de outro: token precisa conferir com o jogador.
+    const code = String(m.code || '').toUpperCase();
+    const r = rooms[code];
+    const playerId = String(m.playerId || '');
+    const player = r?.players?.[playerId];
+    if (!r || !player || !player.token || player.token !== String(m.token || '')
+        || !r.characters[player.charId]) {
+      return client.sendObj({ type: 'resume_failed',
+        text: 'Sua sessão anterior não foi encontrada (a sala pode ter reiniciado). Entre de novo com nome e senha — sua ficha continua salva na conta.' });
+    }
+    for (const c of [...r.clients]) if (c !== client && c.playerId === playerId) {
+      r.clients.delete(c); try { c.socket?.destroy(); } catch {}
+    }
+    player.connected = true;
+    if (r.phase !== 'lobby') player.ready = true;
+    const ch = r.characters[player.charId];
+    ch.ownerId = playerId; ch.ownerName = player.name;
+    if (!r.turnOrder.includes(player.charId)) r.turnOrder.push(player.charId);
+    client.room = r; client.playerId = playerId; r.clients.add(client);
+    log(r, `🔁 ${player.name} recarregou a página e retomou a sessão como ${ch.name}, sem deslogar.`);
+    client.sendObj({ type: 'joined', code: r.code, playerId, token: player.token,
+      isHost: r.hostId === playerId, resumed: true });
+    broadcastState(r);
+    return;
+  }
   if (m.type === 'create_room' || m.type === 'join_room') {
     const playerName = String(m.playerName || '').trim().slice(0, 40);
     if (!playerName) return err('Diga seu nome de jogador para entrar.');
@@ -10368,7 +11067,7 @@ async function handle(client, raw) {
         // Ficha antiga sem vínculo válido: só com nome correspondente +
         // confirmação — senha igual à de outro jogador nunca entra nela.
         if (!nameCorrespondsToSheet(charId, playerName))
-          return err('Nome ou senha não conferem. Se você já tem ficha salva, confira o nome de jogador e a senha; se é novo, use “Importar ficha nova”.');
+          return err(accountNotFoundError(playerName));
         if (m.confirmBind !== charId)
           return client.sendObj({ type: 'login_confirm', charId,
             charName: characterLibrary[charId]?.name || charId,
@@ -10485,7 +11184,15 @@ async function handle(client, raw) {
       remember(room, `✅ ${campaign.title} — finalizada pelo grupo (${names}).`);
       const xpText = awardXp(room, 100, 'missão finalizada');
       const nextM = nextMissionOf(room);
-      const closing = `🏁 MISSÃO FINALIZADA! ${names} cumpriram o objetivo: ${campaign.objective} A história fecha com o que vocês fizeram — cada escolha, cada rolagem e cada cicatriz fica registrada. Recompensa creditada de verdade nas fichas: ${rewardLines.join('; ') || campaign.reward}. ${xpText} ✅ ${campaign.title} — finalizada. Em Pedra Alta, vocês agora são ${reputationLabel(story.reputation.score)}: respeito, fama, namoros e promessas ficam salvos e lembrados. A saga continua infinita, sem teto de nível: o anfitrião pode clicar em ➡️ Próxima missão ("${nextM.title}"), aceitar uma missão paralela dos NPCs conhecidos, ou encerrar e salvar — personagens, pets e memória intactos.`;
+      const nextCampaign = CAMPAIGNS[sagaChapterIndex(campaign.id) + 1];
+      let unlockLine = '';
+      if (nextCampaign?.regionId && !story.discoveredRegions.includes(nextCampaign.regionId)) {
+        story.discoveredRegions.push(nextCampaign.regionId);
+        unlockLine = ` 🔓 Nova região desbloqueada no mapa: ${nextCampaign.region} coloriu na aba Mapa — a próxima missão (\"${nextCampaign.title}\") está liberada.`;
+      } else if (nextCampaign) {
+        unlockLine = ` 🔓 Próxima missão desbloqueada: \"${nextCampaign.title}\" em ${nextCampaign.region} (região já colorida no mapa).`;
+      }
+      const closing = `🏁 MISSÃO FINALIZADA! ${names} cumpriram o objetivo: ${campaign.objective} A história fecha com o que vocês fizeram — cada escolha, cada rolagem e cada cicatriz fica registrada. Recompensa creditada de verdade nas fichas: ${rewardLines.join('; ') || campaign.reward}. ${xpText} ✅ ${campaign.title} — finalizada. Em Pedra Alta, vocês agora são ${reputationLabel(story.reputation.score)}: respeito, fama, namoros e promessas ficam salvos e lembrados. A saga continua infinita, sem teto de nível: o anfitrião pode clicar em ➡️ Próxima missão ("${nextM.title}"), aceitar uma missão paralela dos NPCs conhecidos, ou encerrar e salvar — personagens, pets e memória intactos.${unlockLine}`;
       archiveChatAndReset(room, campaign.title); // memória fica, chat reseta
       preGenerateNextMission(room); // Groq tempera em segundo plano, sem travar
       broadcast(room, { type: 'control', action: 'mission_finished', campaignId: campaign.id });
@@ -10496,8 +11203,8 @@ async function handle(client, raw) {
     case 'next_mission': {
       if (!isHost) return err('Só o anfitrião avança para a próxima missão pelo botão.');
       const story = ensureStory(room);
-      if (!story.missionFinished && !m.confirm)
-        return err('Finalize a missão atual primeiro (🏁 Finalizar missão); depois a próxima missão abre mantendo personagens e memória.');
+      if (!story.missionFinished)
+        return err('🔒 Próxima missão bloqueada: finalize a missão atual primeiro (🏁 Finalizar missão). Só depois ela desbloqueia, liberando a próxima região do mapa.');
       const next = nextMissionOf(room);
       const campaign = switchCampaign(room, next.campaignId);
       ensureStory(room).sagaChapter = next.chapter;
@@ -10627,6 +11334,7 @@ async function handle(client, raw) {
       const text = String(m.text || '').trim().slice(0, 500);
       if (!text) return err('Escreva o que seu personagem faz.');
       const ch = room.characters[me.charId];
+      captureCorrectionSnapshot(room, ch, text);
       room.sceneActorId = me.charId; // foto do jogador no quadro da interação
       if (hasCondition(ch, 'Inconsciente (breve)')) {
         removeCondition(ch, 'Inconsciente (breve)'); removeCondition(ch, 'Caído');
@@ -10654,13 +11362,34 @@ async function handle(client, raw) {
         const entry = room.combat.order[room.combat.idx];
         if (entry.kind === 'pet' && entry.charId === me.charId) {
           // Vez do pet: o dono comanda escrevendo (atacar/especial/alvo).
+          // Texto composto não some: cura do dono (ação bônus), conversa e
+          // rendição escritas junto acontecem; comando pacífico ao pet
+          // nunca vira ataque.
           log(room, `✍️ ${ch.name} comanda ${entry.petName}: ${text}`);
+          const parts = [];
+          const abilityPetTurn = abilityResult(room, ch, text, { combat: true });
+          if (abilityPetTurn && !abilityPetTurn.advance) return err(abilityPetTurn.text);
+          if (abilityPetTurn) parts.push(abilityPetTurn.text);
+          const convoPetTurn = combatConversationText(room, ch, text);
+          if (convoPetTurn) parts.push(convoPetTurn);
+          if (surrenderIntent(text)) {
+            parts.push(endCombatBySurrender(room, ch, text));
+            await narrate(room, parts.join(' '), 'scene', turnQuestion(room, ch.id));
+            broadcastState(room); break;
+          }
           const monPet = room.combat.monsters.find((x) => x.hp > 0 && text.toLowerCase().includes(String(x.name).split(',')[0].toLowerCase()))
             || room.combat.monsters.find((x) => x.hp > 0);
-          if (!monPet) return err('Nenhum inimigo de pé.');
+          if (!monPet) {
+            if (parts.length) {
+              await narrate(room, parts.join(' '), 'scene', turnQuestion(room, ch.id));
+              broadcastState(room); break;
+            }
+            return err('Nenhum inimigo de pé.');
+          }
           const petText = petCombatTurn(room, ch, monPet, { actionText: text });
+          if (petText) parts.push(petText);
           advanceTurn(room);
-          await narrate(room, petText, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+          await narrate(room, parts.join(' '), 'combat', currentCombatQuestion(room));
           broadcastState(room); monsterTurns(room); break;
         }
         if (entry.kind !== 'player' || entry.charId !== me.charId)
@@ -10719,37 +11448,56 @@ async function handle(client, raw) {
           && lowText.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
         const endCombatAction = async (narrationText) => {
           expireAmbushFirstStrike(room, ch.id);
-          const petText = '';
-          const written = await aiRewriteEngineNarration(room, narrationText, ch, text);
           advanceTurn(room);
-          await narrate(room, petText ? `${written} ${petText}` : written, 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+          await narrate(room, narrationText, 'combat', currentCombatQuestion(room));
           broadcastState(room); monsterTurns(room);
         };
+        // Texto composto em combate: nenhuma parte some. Comando pacífico
+        // ao pet vira postura, conversa com aliado/NPC responde, cura
+        // acontece e rendição encerra — sem virar ataque físico.
+        const petPeacefulNote = petPeacefulCommand(room, ch, text)?.text || '';
+        const combatConvo = combatConversationText(room, ch, text);
+        if (surrenderIntent(text)) {
+          const abilitySurrender = abilityResult(room, ch, text, { combat: true });
+          if (abilitySurrender && !abilitySurrender.advance) return err(abilitySurrender.text);
+          const parts = [petPeacefulNote, combatConvo,
+            abilitySurrender?.text || '', endCombatBySurrender(room, ch, text)].filter(Boolean);
+          await narrate(room, parts.join(' '), 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
         // Levantar amigo caído/morto em combate: estabilizar, poção, cura
         // ou reviver — determinístico, sem virar ataque nem travar.
         const helpIntent = allyHelpFromText(room, ch, text);
         if (helpIntent) {
           const helped = performAllyHelp(room, ch, helpIntent.target, helpIntent.mode, text);
           if (helped.error) return err(helped.error);
-          await endCombatAction(helped.text);
+          await endCombatAction([petPeacefulNote, combatConvo, helped.text].filter(Boolean).join(' '));
           break;
         }
         const consumableCombat = consumableResult(room, ch, text, { combat: true });
         if (consumableCombat) {
           if (consumableCombat.kind === 'answer') return err(consumableCombat.text);
-          await endCombatAction(consumableCombat.text); break;
+          await endCombatAction([petPeacefulNote, combatConvo, consumableCombat.text].filter(Boolean).join(' ')); break;
         }
         const companionCombat = companionActionResult(room, ch, text);
-        if (companionCombat) { await endCombatAction(companionCombat.text); break; }
+        if (companionCombat) { await endCombatAction([petPeacefulNote, companionCombat.text].filter(Boolean).join(' ')); break; }
         const abilityCombat = abilityResult(room, ch, text, { combat: true });
         let abilityPrefix = '';
         if (abilityCombat) {
           if (!abilityCombat.advance) return err(abilityCombat.text);
           // Fúria (ação bônus) + ataque no mesmo turno: o ataque do dono
           // SEMPRE acontece; pet é extra, nunca substitui (print Gabriel).
-          if (/(ataco|atacar|golpe|machado|espada|bato|bater|dois golpes|ataque duplo)/.test(lowText))
-            abilityPrefix = abilityCombat.text + ' ';
-          else { await endCombatAction(abilityCombat.text); break; }
+          const explicitOwnerAttack = /(^|\b)(eu\s+)?(ataco|atacar|golpeio|golpear|bato|bater|desfiro|desferir|acerto|acertar)\b/.test(lowText);
+          const weaponOwnerAttack = abilityCombat.effectType === 'buff'
+            && /(fúria|furia|ataque imprudente|forma selvagem)/.test(lowText)
+            && /(machado|espada|cimitarra|rapieira|adaga|lança|lanca|martelo|clava|arco|besta|punho|soco|garra|mordida)/.test(lowText)
+            && /(goblin|inimigo|monstro|marta|élio|elio|rak|lobo|nele|nela|alvo|chefe)/.test(lowText);
+          const ownerAttacks = (explicitOwnerAttack || weaponOwnerAttack)
+            && !/(não|nao|nunca|sem)\b[^.!?]{0,28}\b(ataco|atacar|golpeio|golpear|bato|bater)\b/.test(lowText)
+            && !petPeacefulNote;
+          if (ownerAttacks)
+            abilityPrefix = [petPeacefulNote, combatConvo, abilityCombat.text].filter(Boolean).join(' ') + ' ';
+          else { await endCombatAction([petPeacefulNote, combatConvo, abilityCombat.text].filter(Boolean).join(' ')); break; }
         }
         // Beber poção em combate consome e cura (não vira ataque)
         if (/(bebo|beber|tomo|tomar|uso|usar).{0,30}poção/.test(lowText)) {
@@ -10761,10 +11509,13 @@ async function handle(client, raw) {
           await endCombatAction(`${ch.name} bebe a poção de cura no meio da luta: recupera ${healed} PV (${before} → ${ch.hp} PV). A poção sai da ficha.`);
           break;
         }
-        // Conversar/entregar item em combate não vira ataque
-        if (/^(converso|falo|digo|pergunto|entrego|dou meu|dou minha|jogo minha|jogo meu)\b/.test(lowText)
-            && !/(ataco|matar|golpe|conjuro)/.test(lowText)) {
-          await endCombatAction(`${ch.name} usa o turno para falar no meio do caos, sem atacar. A cena reage às palavras — mas os inimigos não esperam gentileza.`);
+        // Conversar/entregar item em combate não vira ataque; conversa com
+        // aliado/NPC presente responde de verdade.
+        if ((combatConvo || petPeacefulNote || /^(converso|falo|digo|pergunto|entrego|dou meu|dou minha|jogo minha|jogo meu)\b/.test(lowText))
+            && !/(^|\b)(eu\s+)?(ataco|matar|mato|golpeio)\b/.test(lowText)) {
+          await endCombatAction([petPeacefulNote, combatConvo
+            || `${ch.name} usa o turno para falar no meio do caos, sem atacar. A cena reage às palavras — mas os inimigos não esperam gentileza.`]
+            .filter(Boolean).join(' '));
           break;
         }
         // Manobras de combate: condição de verdade no motor, sem só narrar.
@@ -10803,7 +11554,7 @@ async function handle(client, raw) {
         if (maneuver) { await endCombatAction(maneuver); break; }
         // Magia escrita em combate: usa CD/dano da magia, não o ataque com arma.
         const SPELL_COMBAT = [
-          [/(zombaria cruel|vicious mockery)/, { name: 'Zombaria Cruel', save: 'SAB', dice: 6, note: 'dano psíquico e desvantagem no próximo ataque do alvo' }],
+          [/(zombaria (cruel|viciosa)|vicious mockery)/, { name: 'Zombaria Viciosa', aliases: ['Zombaria Viciosa', 'Zombaria Cruel', 'Vicious Mockery'], save: 'SAB', dice: 6, note: 'dano psíquico e desvantagem no próximo ataque do alvo' }],
           [/(sussurros dissonantes|dissonant whispers)/, { name: 'Sussurros Dissonantes', save: 'SAB', dice: 6, count: 3, note: 'dano psíquico e o alvo foge com a reação' }],
           [/(leque cromático|color spray)/, { name: 'Leque Cromático', save: 'CON', dice: 10, count: 6, note: 'dano radiante em cone de cores' }],
           [/(raio de fogo|fire bolt)/, { name: 'Raio de Fogo', attack: true, dice: 10, note: 'dano de fogo' }],
@@ -10826,8 +11577,8 @@ async function handle(client, raw) {
         if (spellHit) {
           const spell = spellHit[1];
           ensureCharacter(ch);
-          const known = knowsAbility(ch, [spell.name]) || sheetAbilityNames(ch).some((x) => normalizeText(x).includes(normalizeText(spell.name.split(' ')[0])));
-          const cantrip = ['Zombaria Cruel', 'Raio de Fogo', 'Explosão Mística', 'Raio de Gelo', 'Toque Chocante', 'Chama Sagrada', 'Produzir Chama', 'Chicote de Espinhos'].includes(spell.name);
+          const known = knowsAbility(ch, spell.aliases || [spell.name]) || sheetAbilityNames(ch).some((x) => normalizeText(x).includes(normalizeText(spell.name.split(' ')[0])));
+          const cantrip = ['Zombaria Viciosa', 'Raio de Fogo', 'Explosão Mística', 'Raio de Gelo', 'Toque Chocante', 'Chama Sagrada', 'Produzir Chama', 'Chicote de Espinhos'].includes(spell.name);
           if (!known)
             return err(`${ch.name} não conhece ${spell.name} (magias da ficha: ${(ch.spells || []).join(', ') || 'nenhuma'}). Escolha uma magia que conhece ou outra ação — o turno não foi gasto.`);
           if (!cantrip) {
@@ -10842,8 +11593,7 @@ async function handle(client, raw) {
             : ['Druida', 'Clérigo', 'Patrulheiro'].includes(ch.cls) ? 'SAB' : 'INT';
           const spellDc = 8 + profBonusFor(ch.level) + attrMod(ch.attrs[castAttr]);
           const spellAtk = profBonusFor(ch.level) + attrMod(ch.attrs[castAttr]);
-          const nextEntryS = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
-          const endingS = combatQuestion(room, nextEntryS);
+          const endingS = null; // recalculado depois de avançar o turno
           let narrationS;
           if (spell.heal) {
             const target = allyTarget || ch;
@@ -10881,7 +11631,7 @@ async function handle(client, raw) {
               narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e RESISTIU${dmg ? `, sofrendo só ${dmg} de dano (${before} → ${mon.hp} PV)` : ', sem sofrer dano'}.`;
             } else {
               const before = mon.hp; mon.hp = Math.max(0, mon.hp - dmg);
-              if (spell.name === 'Zombaria Cruel' || spell.name === 'Fogo das Fadas') addCondition(mon, 'Desequilibrado');
+              if (spell.name === 'Zombaria Viciosa' || spell.name === 'Fogo das Fadas') addCondition(mon, 'Desequilibrado');
               if (spell.name === 'Enredar') addCondition(mon, 'Preso');
               narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e FALHOU! ${dmg} de dano — ${spell.note} (${before} → ${mon.hp} PV).`;
             }
@@ -10889,7 +11639,7 @@ async function handle(client, raw) {
           const petSpellText = '';
           const writtenSpell = await aiRewriteEngineNarration(room, narrationS, ch, text);
           advanceTurn(room);
-          await narrate(room, petSpellText ? `${writtenSpell} ${petSpellText}` : writtenSpell, 'combat', endingS);
+          await narrate(room, petSpellText ? `${writtenSpell} ${petSpellText}` : writtenSpell, 'combat', currentCombatQuestion(room));
           broadcastState(room);
           monsterTurns(room);
           break;
@@ -10943,13 +11693,12 @@ async function handle(client, raw) {
             strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${attackRoll.note}${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
           }
         }
-        const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
-        const ending = combatQuestion(room, nextEntry);
+        const ending = null; // recalculado depois de avançar o turno
         const engineAttackText = `${abilityPrefix}${describeWrittenAttack(ch, text, mon, monkPlan)}!${ammoUsed.note}${monkPlan ? ` (${monkPlan.explain}.${monkPlan.focusNote ? ' ' + monkPlan.focusNote : ''})` : ''} ${strikeLines.join(' ')}${extraNote}${monkPlan && lastHitOut?.text ? ' ' + lastHitOut.text : ''}`;
         const petAttackText = '';
         const writtenAttack = await aiRewriteEngineNarration(room, engineAttackText, ch, text);
         advanceTurn(room);
-        await narrate(room, petAttackText ? `${writtenAttack} ${petAttackText}` : writtenAttack, 'combat', ending);
+        await narrate(room, petAttackText ? `${writtenAttack} ${petAttackText}` : writtenAttack, 'combat', currentCombatQuestion(room));
         broadcastState(room);
         monsterTurns(room);
         break;
@@ -11022,14 +11771,20 @@ async function handle(client, raw) {
         && hasExplicitCombatIntent(room, text);
       const restingAction = restIntent(text);
       const companionResult = presenceCommandResult(room, ch, text) || companionActionResult(room, ch, text);
-      const ability = companionResult ? null : abilityResult(room, ch, text);
-      const consumable = companionResult || ability ? null : consumableResult(room, ch, text);
+      const socialResult = companionResult ? null : socialSwitchResult(room, ch, text);
+      const peacefulResult = companionResult || socialResult ? null : peacefulNpcConversationResult(room, ch, text);
+      const ability = companionResult || socialResult || peacefulResult ? null : abilityResult(room, ch, text);
+      const consumable = companionResult || socialResult || peacefulResult || ability ? null : consumableResult(room, ch, text);
       const economyIntent = /(comprar|compro|adquirir|vendo|vender|vendendo|aposto|apostar|aposta)/i.test(text);
-      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack || ambushAttack || restingAction || companionResult || ability || consumable || economyIntent) ? null
+      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack || ambushAttack || restingAction || companionResult || socialResult || peacefulResult || ability || consumable || economyIntent) ? null
         : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
       let result;
       if (companionResult) {
         result = companionResult;
+      } else if (socialResult) {
+        result = socialResult;
+      } else if (peacefulResult) {
+        result = peacefulResult;
       } else if (ability) {
         result = { kind: ability.advance ? 'narrate' : 'answer', advance: !!ability.advance, text: ability.text, effectType: ability.effectType };
       } else if (consumable) {
@@ -11099,8 +11854,27 @@ async function handle(client, raw) {
       } else if (result.kind === 'combat') {
         ensureStory(room).encounter = null;
         const playerAmbush = ambushIntent(text);
-        const enemyAmbush = !playerAmbush && (result.enemyAmbush || enemyAmbushNarration(result.lead))
-          && sceneAmbushProne(room) && !hasExplicitCombatIntent(room, text);
+        const dangerEncounter = !playerAmbush && sceneAmbushProne(room)
+          && !hasExplicitCombatIntent(room, text)
+          && (result.enemyAmbush || enemyAmbushNarration(result.lead) || result.ai);
+        if (dangerEncounter) {
+          const kind = result.combatKind || 'goblins';
+          const per = rollEncounterPerception(room, kind);
+          if (per.spotted) {
+            const spotted = spotEncounter(room, kind, per);
+            await narrate(room, `${result.lead ? `${result.lead} ` : ''}${perceptionLine(per)} ${per.best.name} avistou primeiro: ${spotted.label}, ainda sem perceber vocês. 👀 INIMIGOS AVISTADOS — na aba Combate vocês escolhem o alvo e atacam com vantagem, abordam/observam ou fogem. Ninguém é puxado para a luta sem decidir.`, 'scene', turnQuestion(room, ch.id));
+            broadcastState(room);
+            break;
+          }
+          const order = startCombat(room, kind, { enemyAmbush: true });
+          const ambushText = ambushNarration(room);
+          const firstActing = order.find((o) => !o.surprised) || order[0];
+          await narrate(room, `${result.lead ? `${result.lead} ` : ''}${perceptionLine(per)} O inimigo avistou vocês primeiro! ${ambushText} A defesa de cada um (CA) continua valendo contra os golpes. Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+          broadcastState(room);
+          monsterTurns(room);
+          break;
+        }
+        const enemyAmbush = false;
         const order = startCombat(room, result.combatKind || 'goblins',
           playerAmbush ? { playerAmbush: { charId: me.charId } }
             : enemyAmbush ? { enemyAmbush: true } : {});
@@ -11117,7 +11891,7 @@ async function handle(client, raw) {
         const petReaction = result.rest ? '' : petReactionText(room, ch, text, result.text);
         const scriptedWithPet = petReaction && !result.text.includes(derivedPet(ch)?.name || '\u0000')
           ? `${result.text} ${petReaction}` : result.text;
-        let narrationText = (result.ai || result.rest) ? scriptedWithPet : await groqNarrate(room, {
+        let narrationText = (result.ai || result.rest || result.deterministic) ? scriptedWithPet : await groqNarrate(room, {
           event: 'ação livre do jogador transformada em ação no jogo, com consequência narrada e reação dos NPCs',
           fallback: scriptedWithPet, actor: ch, action: text, engine: scriptedWithPet,
           maxTokens: 220, maxChars: 700, ending });
@@ -11127,6 +11901,9 @@ async function handle(client, raw) {
           narrationText = `${narrationText.replace(ending, '').trim()} ${petReaction}`;
         if (!result.ai && everydayActionKind(text)
             && !/(desped|sai|retira|agradece|obrigad|entra|anda|caminha|água|agua|senta|acena|cumprimenta|praça|praca|porta)/i.test(narrationText))
+          narrationText = scriptedWithPet;
+        if (disproportionateSocialNarration(text, narrationText)
+            && !disproportionateSocialNarration(text, scriptedWithPet))
           narrationText = scriptedWithPet;
         noteNpcArrivals(room, ch, narrationText);
         if (result.advance) advanceTurn(room);
@@ -11147,7 +11924,7 @@ async function handle(client, raw) {
         }
         room.pendingTest = { charId: me.charId, action: text, ...test };
         const instruction = `Teste de ${test.skill}: ${test.advantage ? 'VANTAGEM (2d20, fica o maior) ' : ''}d20 ${test.bonus >= 0 ? '+' : ''}${test.bonus}, precisa de ${test.dc} ou mais.`;
-        let lead = result.ai ? test.lead : await groqNarrate(room, {
+        let lead = (result.ai || result.deterministic) ? test.lead : await groqNarrate(room, {
           event: `ação do jogador que exige teste de ${test.skill}: narre a tentativa e a reação do NPC/mundo, sem dizer o resultado`,
           fallback: test.lead, actor: ch, action: text, engine: test.lead, maxTokens: 180, maxChars: 420,
           brevity: '1 a 2 frases curtas, no máximo 45 palavras' });
@@ -11256,29 +12033,73 @@ async function handle(client, raw) {
       break;
     }
     case 'start_combat': {
+      // Sem botão genérico: cliente antigo que mandar start_combat não
+      // conjura inimigo. Com ameaça presente em área de perigo, vale o
+      // teste de Percepção do encontro; avistado, a escolha é na aba Combate.
       if (room.combat) return err('O combate já começou.');
       const storyNow = ensureStory(room);
+      if (storyNow.spottedEncounter) {
+        await narrate(room, `👀 Vocês já avistaram ${storyNow.spottedEncounter.label}. Na aba Combate, escolham o alvo e ataquem com vantagem, abordem/observem ou fujam — nada de puxar inimigo de qualquer lado.`, 'scene', turnQuestion(room));
+        broadcastState(room);
+        break;
+      }
       const { present: threatPresent, safeZone, stage: stageNow } = combatThreat(room);
-      if (!threatPresent) {
-        await narrate(room, safeZone
-          ? `Aqui em ${stageNow.place} é zona segura: nenhum inimigo surge do nada só porque vocês querem lutar. O Mestre olha ao redor — gente comum, conversa, cheiro de comida e nenhuma ameaça por perto. Caminhos: conversar e investigar aqui, procurar rastros, avançar para a floresta, ou — se for mesmo a intenção — atacar explicitamente alguém presente, com as consequências disso.`
-          : `O Mestre contextualiza: vocês estão em ${stageNow.place} e não há conflito, inimigo por perto nem ameaça apresentada agora — nenhum bicho é teleportado para a cena. Opções: procurar rastros e sinais de perigo, avançar para onde a história aponta, se esconder e observar, ou atacar explicitamente alguém presente.`,
-          'scene', turnQuestion(room));
+      if (!threatPresent || safeZone) {
+        await narrate(room, `Aqui em ${stageNow.place} não há inimigo avistado nem ameaça apresentada — nenhum bicho surge do nada. Combate começa de dois jeitos: vocês avistam o inimigo andando por área de perigo (teste de Percepção, escolha na aba Combate) ou caem numa emboscada. Também dá para atacar explicitamente alguém presente, com as consequências disso.`, 'scene', turnQuestion(room));
         broadcastState(room);
         break;
       }
       const kindByStage = { 2: 'wolves', 5: 'boss' };
-      const enemyAmbush = sceneAmbushProne(room);
-      const order = startCombat(room, campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+      const kind = campaignOf(room).id === DEFAULT_CAMPAIGN_ID
         ? (storyNow.encounter === 'wolves' ? 'wolves' : kindByStage[storyNow.stage] || 'goblins')
-        : (storyNow.stage >= stagesOf(room).length - 2 ? 'campaign-boss' : 'campaign'),
-        enemyAmbush ? { enemyAmbush: true } : {});
-      ensureStory(room).encounter = null;
+        : (storyNow.stage >= stagesOf(room).length - 2 ? 'campaign-boss' : 'campaign');
+      const per = rollEncounterPerception(room, kind);
+      if (per.spotted) {
+        const spotted = spotEncounter(room, kind, per);
+        storyNow.encounter = null;
+        await narrate(room, `${perceptionLine(per)} ${per.best.name} avistou primeiro: ${spotted.label}, ainda sem perceber vocês. 👀 INIMIGOS AVISTADOS — na aba Combate vocês escolhem o alvo e atacam com vantagem, abordam/observam ou fogem.`, 'scene', turnQuestion(room));
+        broadcastState(room);
+        break;
+      }
+      const order = startCombat(room, kind, { enemyAmbush: true });
+      storyNow.encounter = null;
       const ambushText = ambushNarration(room);
       const firstActing = order.find((o) => !o.surprised) || order[0];
-      await narrate(room, `${ambushText || 'Combate! Os inimigos avançam.'} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+      await narrate(room, `${perceptionLine(per)} O inimigo avistou vocês primeiro! ${ambushText} A defesa de cada um (CA) continua valendo contra os golpes. Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
       broadcastState(room);
       monsterTurns(room);
+      break;
+    }
+    case 'encounter_attack': {
+      if (room.combat) return err('O combate já começou.');
+      const story = ensureStory(room);
+      const spotted = story.spottedEncounter;
+      if (!spotted) return err('Nenhum inimigo avistado agora. Andando por área de perigo, o teste de Percepção decide quem avista primeiro.');
+      const order = startCombat(room, spotted.kind,
+        { spottedBy: { charId: spotted.perception.bestCharId || me.charId, total: spotted.perception.bestTotal } });
+      story.spottedEncounter = null; story.encounter = null;
+      const ambushText = ambushNarration(room);
+      const firstActing = order.find((o) => !o.surprised) || order[0];
+      await narrate(room, `⚔️ Vocês atacam os inimigos avistados (${spotted.label}) na hora escolhida! ${ambushText} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+      broadcastState(room);
+      monsterTurns(room);
+      break;
+    }
+    case 'encounter_flee': {
+      const story = ensureStory(room);
+      const spotted = story.spottedEncounter;
+      if (!spotted || room.combat) return err('Nenhum inimigo avistado para fugir agora.');
+      story.spottedEncounter = null;
+      await narrate(room, `🏃 O grupo recua em silêncio antes de ser visto: ${spotted.label} ficam para trás, sem combate e sem perseguição. Vocês seguem pelo caminho que escolherem — avistar primeiro também serve para NÃO lutar.`, 'scene', turnQuestion(room));
+      broadcastState(room);
+      break;
+    }
+    case 'encounter_approach': {
+      const story = ensureStory(room);
+      const spotted = story.spottedEncounter;
+      if (!spotted || room.combat) return err('Nenhum inimigo avistado para abordar agora.');
+      await narrate(room, `🔭 Vocês observam ${spotted.label} de longe, sem serem vistos: dá para contar quantos são, ver armas e humor, e decidir com calma na aba Combate — atacar com vantagem, fugir ou tentar conversar escrevendo a abordagem na caixa de ação.`, 'scene', turnQuestion(room));
+      broadcastState(room);
       break;
     }
     case 'help_ally': {
@@ -11702,6 +12523,13 @@ async function handle(client, raw) {
       skipNarration(room);
       broadcast(room, { type: 'control', action: 'interrupt_narration' });
       const wrong = room.narration?.text || recentNarrations(room).at(-1) || '';
+      // Desfazer ESTADO errado: objetivo/lugar, Goblin em cena, combate,
+      // teste e turno voltam ao snapshot anterior à ação corrigida.
+      const snap = room._correctionSnapshot;
+      const restoredState = correctionWantsUndo(correction, snap, room)
+        ? restoreCorrectionSnapshot(room) : false;
+      if (restoredState)
+        log(room, '✋ Estado restaurado pela correção: combate/lugar/turno errados foram desfeitos.');
       // Correção que anula o teste cancela o teste pendente relacionado:
       // nada de terminar a cena corrigida pedindo a rolagem anulada.
       const pending = room.pendingTest;
@@ -11713,20 +12541,28 @@ async function handle(client, raw) {
       }
       recordCorrection(room, { playerName: me.name, charName: ch.name, wrong, correction });
       log(room, `✋ ${me.name} (${ch.name}) corrigiu o Mestre: ${correction}`);
+      const restoredChar = room.characters[snap?.charId] || ch;
+      const deterministicCorrection = restoredState && snap
+        ? (peacefulNpcConversationResult(room, restoredChar, snap.action)?.text
+          || petPeacefulCommand(room, restoredChar, snap.action, { assumePetTurn: !!room.combat })?.text
+          || '')
+        : '';
       const ending = room.pendingTest
         ? rollQuestion(room, room.characters[room.pendingTest.charId])
         : room.combat
           ? combatQuestion(room, room.combat.order[room.combat.idx])
           : room.phase === 'lobby' ? '' : turnQuestion(room, pendingCharId || currentCharId(room));
-      const fallback = correctedSceneText(room, ch, correction, pending, annuls);
-      let redone = await groqNarrate(room, {
+      const fallback = deterministicCorrection
+        ? `Você tem razão — corrijo agora. ${deterministicCorrection}`
+        : correctedSceneText(room, ch, correction, pending, annuls);
+      let redone = deterministicCorrection ? fallback : await groqNarrate(room, {
         event: `o jogador INTERROMPEU e corrigiu o Mestre. Correção (é a verdade, incorpore): "${correction}". Narração errada anterior: "${trunc(wrong, 300)}". Reconheça o erro em meia frase, sem se defender, e REESCREVA a cena de verdade, narrando a ação correta acontecendo em terceira pessoa, com a reação dos NPCs (ex.: ele agradece, ela se despede, ele sai para a rua). NUNCA repita nem ecoe o texto da correção palavra por palavra, nem cite a correção como se fosse a cena.${annuls ? ' A correção ANULOU o teste: ele está cancelado — não peça rolagem, d20 nem habilidade nenhuma; termine devolvendo a decisão ao jogador.' : ''} A cena corrigida de referência é: "${fallback}" — narre nesse sentido, com suas palavras.`,
         fallback, actor: ch, action: correction, engine: fallback,
         maxTokens: 260, maxChars: 750, brevity: '2 a 4 frases curtas, no máximo 90 palavras', ending });
       // Guarda: eco da correção ou pedido da rolagem anulada = cena refeita
       // pelo motor, sem loop.
-      if (narrationEchoesCorrection(redone, correction)
-          || (annuls && /(você rola o d20|rola o d20 agora|teste de [a-zà-ÿ]+:)/i.test(redone))) {
+      if (!deterministicCorrection && (narrationEchoesCorrection(redone, correction)
+          || (annuls && /(você rola o d20|rola o d20 agora|teste de [a-zà-ÿ]+:)/i.test(redone)))) {
         const retry = await groqNarrate(room, {
           event: `o jogador corrigiu o Mestre e a primeira reescrita ecoou a correção. Reescreva a cena em terceira pessoa SEM repetir nenhuma frase da correção \"${correction}\" e sem pedir rolagem${annuls ? ' (o teste está cancelado)' : ''}. Cena de referência: \"${fallback}\"`,
           fallback, actor: ch, action: correction, engine: fallback,
@@ -11821,12 +12657,18 @@ async function handle(client, raw) {
         if (!f.pet) ch.pet = null;
         else {
           const oldPet = ch.pet;
+          const explicitPetHpAdjust = f.pet.hpAdjust === true || f.pet.explicitHp === true;
           const nextPet = sanitizePet({ ...oldPet, ...f.pet,
             photo: f.pet.photo !== undefined ? f.pet.photo : oldPet?.photo,
             photoFocus: f.pet.photoFocus !== undefined ? f.pet.photoFocus : oldPet?.photoFocus,
             hp: f.pet.hp !== undefined ? f.pet.hp : oldPet?.hp,
             specialUsed: f.pet.specialUsed !== undefined ? f.pet.specialUsed : oldPet?.specialUsed }, ch.level);
           if (!nextPet) return err('Pet inválido: escolha um animal do catálogo.');
+          // PV do pet só sobe por cura/descanso/level up ou ajuste explícito:
+          // salvar nome/foto/espécie com estado velho do cliente nunca
+          // restaura PV sem causa (bug 5 -> 7 sem cura narrada).
+          if (oldPet && oldPet.speciesId === nextPet.speciesId && !explicitPetHpAdjust)
+            nextPet.hp = Math.min(nextPet.hp, oldPet.hp);
           ch.pet = nextPet;
           if (!oldPet || oldPet.speciesId !== nextPet.speciesId) restorePetFull(ch);
           log(room, `🐾 ${me.name} ${oldPet ? 'atualizou o pet' : 'adotou um pet'} de ${ch.name}: ${nextPet.name} (${petSpecies(nextPet.speciesId).name}, nível ${ch.level}).`);
@@ -12246,11 +13088,18 @@ room.pendingTest = sanitizePendingTest(snap.pendingTest, room.characters);
       // Anfitrião marca a imagem como boa ou pede outra. Gerar outra GERA
       // de verdade antes de trocar: se o provedor falhar/limite diário, a
       // imagem boa guardada fica intacta e o erro aparece para o anfitrião.
-      if (!isHost) return err('Só o anfitrião marca imagem boa ou pede outra imagem.');
       const key = String(m.imageKey || generatedImageKeyFromUrl(m.url) || '');
       if (!/^[a-f0-9]{32}$/.test(key) || !generatedImageSpecs.has(key))
         return err('Imagem gerada não encontrada para aprovar/regenerar.');
       const spec = generatedImageSpecs.get(key);
+      // Dono pode regenerar o retrato do PRÓPRIO pet; cena/NPC continua
+      // do anfitrião. A spec precisa ser do pet daquele personagem.
+      const myPet = derivedPet(room.characters[me.charId]);
+      const ownPetSpec = !!myPet && String(spec.label || '').startsWith(`portrait:pet-${me.charId}-`);
+      if (!isHost && !(m.type === 'regenerate_image' && ownPetSpec))
+        return err('Só o anfitrião marca imagem boa ou pede outra imagem da cena/NPC. O dono pode gerar outra do próprio pet.');
+      if (m.type === 'approve_image' && !isHost)
+        return err('Só o anfitrião marca imagem boa.');
       if (m.type === 'approve_image') {
         if (imageLibrary[key]) { imageLibrary[key].approved = true; writeImageLibrary(); }
         log(room, `✅ O anfitrião marcou a imagem como boa — ela fica guardada e será reaproveitada sem gastar cota.`);
@@ -12269,7 +13118,7 @@ room.pendingTest = sanitizePendingTest(snap.pendingTest, room.characters);
         generatedImageSpecs.set(key, nextSpec);
         generatedImageCache.set(key, { ...result, at: Date.now() });
         persistGeneratedImage(key, result);
-        log(room, `🔄 O anfitrião gerou outra imagem (${result.provider}) — a nova entrou no quadro e ficou guardada no lugar.`);
+        log(room, `🔄 ${isHost ? 'O anfitrião' : me.name} gerou outra imagem (${result.provider}) — a nova entrou no quadro e ficou guardada no lugar.`);
         client.sendObj({ type: 'image_regenerated', imageKey: key, ok: true, provider: result.provider, variant });
         broadcastState(room);
       }
@@ -12901,7 +13750,7 @@ async function readJsonBody(req, limitBytes) {
 }
 
 // ---------- HTTP ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.md': 'text/markdown; charset=utf-8' };
 const lastVoiceTest = new Map();
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -12947,7 +13796,8 @@ const server = http.createServer(async (req, res) => {
     return json(200, { ok: true, source: 'parser', character: parsed,
       note: `Leitura automática básica (${ai.reason}). Confira e complete a prévia antes de salvar.` });
   }
-  if ((url.pathname === '/api/account/sheets' || url.pathname === '/api/account/delete-sheet')
+  if ((url.pathname === '/api/account/sheets' || url.pathname === '/api/account/delete-sheet'
+      || url.pathname === '/api/account/export-sheet')
       && req.method === 'POST') {
     let body;
     try { body = await readJsonBody(req, 64 * 1024); }
@@ -12962,6 +13812,18 @@ const server = http.createServer(async (req, res) => {
     }
     const check = verifyAccountPassword(playerName, body.password, origin);
     if (!check.ok) return json(403, { ok: false, error: check.error });
+    if (url.pathname === '/api/account/export-sheet') {
+      // Baixar a ficha direto da tela "Meus personagens", sem entrar na sala.
+      const charId = String(body.characterId || '');
+      if (!accountSheetEntries(playerName).some(([id]) => id === charId))
+        return json(403, { ok: false, error: 'Essa ficha não pertence à sua conta.' });
+      const c = characterLibrary[charId];
+      return json(200, { ok: true,
+        filename: `ficha-${String(c.name).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'personagem'}.json`,
+        data: { app: 'mesa-rpg-multiplayer', kind: 'character-sheet', version: 1,
+          exportedAt: new Date().toISOString(), playerName, character: libraryCopy(c) } });
+    }
     return json(200, { ok: true, playerName, sheets: accountSheetSummaries(playerName) });
   }
   if (url.pathname === '/api/pets') return json(200, { ok: true, pets: petPublicCatalog() });
@@ -12969,7 +13831,7 @@ const server = http.createServer(async (req, res) => {
     // Tela inicial aberta: nenhuma ficha é listada publicamente. As fichas
     // continuam salvas no servidor e só aparecem dentro da sala (anfitrião
     // vê todas no painel; cada jogador, a sua). Login é nome + senha.
-    return json(200, { ok: true, characters: [] });
+    return json(200, { ok: true, characters: [], persistence: persistencePublicStatus() });
   }
   if (url.pathname === '/health') return json(200, { ok: true, rooms: Object.keys(rooms).length,
     characters: Object.keys(characterLibrary).length, pets: PET_CATALOG.length,
@@ -12977,6 +13839,7 @@ const server = http.createServer(async (req, res) => {
     azureVoiceMaleNpc: AZURE_VOICE_MALE_NPC, azureRegion: AZURE_REGION,
     gemini: !!GEMINI_KEY, geminiModel: GEMINI_MODEL,
     groq: !!GROQ_KEY, groqModel: GROQ_MODEL, aiProvider: aiPublicStatus().provider, ai: aiPublicStatus(),
+    persistence: persistencePublicStatus(),
     ...imagePublicStatus() });
   // Teste da voz do servidor: só o anfitrião da sala (token), para ninguém gastar a cota de fora.
   if (url.pathname === '/api/voice/test' && req.method === 'POST') {
