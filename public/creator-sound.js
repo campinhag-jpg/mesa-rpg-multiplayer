@@ -331,97 +331,74 @@
     }
   }
 
-  // --- Vozes dos pets: síntese WebAudio, uma identidade por espécie ---
-  // Cada perfil descreve altura, timbre e gesto sonoro; o evento muda
-  // intensidade/duração (ataque curto, especial cheio, ajuda suave, dor
-  // descendente, queda apagando e despertar subindo). Sem arquivos externos.
+  // --- Vozes dos pets: gravações reais cortadas (public/sons/*.mp3) ---
+  // Gabriel pediu som realista pronto, nada de síntese pixelada: cada
+  // espécie toca o arquivo real dela (fontes/licenças em sons/CREDITOS.md).
+  // O evento muda volume e velocidade de reprodução do mesmo trecho limpo:
+  // presença/ajuda suaves, aviso/ataque fortes, dano/queda mais graves e
+  // lentos, despertar mais leve. Papagaio falando continua exceção: na
+  // entrada/ajuda ele fala na fila de voz, sem guincho por cima.
   const PET_SOUND_PROFILES = {
-    urso:        { label: 'rugido/patada de urso', kind: 'roar', base: 92, type: 'sawtooth', pulses: 2, dur: 0.62, vol: 0.20, noise: 420 },
-    lobo:        { label: 'uivo/rosnado de lobo', kind: 'howl', base: 520, type: 'sine', pulses: 1, dur: 0.95, vol: 0.14, noise: 0 },
-    aguia:       { label: 'grito de águia', kind: 'screech', base: 2100, type: 'sawtooth', pulses: 2, dur: 0.42, vol: 0.075, noise: 2600 },
-    gaviao:      { label: 'grito de gavião', kind: 'screech', base: 2650, type: 'triangle', pulses: 3, dur: 0.30, vol: 0.07, noise: 3200 },
-    cachorro:    { label: 'latido de cachorro', kind: 'bark', base: 360, type: 'square', pulses: 2, dur: 0.16, vol: 0.11, noise: 900 },
-    gato:        { label: 'miado de gato', kind: 'meow', base: 680, type: 'triangle', pulses: 1, dur: 0.48, vol: 0.10, noise: 0 },
-    coruja:      { label: 'piado de coruja', kind: 'hoot', base: 390, type: 'sine', pulses: 2, dur: 0.38, vol: 0.11, noise: 0 },
-    corvo:       { label: 'grasnado de corvo', kind: 'caw', base: 620, type: 'sawtooth', pulses: 2, dur: 0.24, vol: 0.10, noise: 1400 },
-    papagaio:    { label: 'guincho de papagaio', kind: 'squawk', base: 1450, type: 'square', pulses: 3, dur: 0.18, vol: 0.07, noise: 2400 },
-    cavalo:      { label: 'relincho de cavalo', kind: 'neigh', base: 880, type: 'sawtooth', pulses: 1, dur: 0.72, vol: 0.11, noise: 700 },
-    raposa:      { label: 'ganido de raposa', kind: 'yip', base: 980, type: 'triangle', pulses: 3, dur: 0.16, vol: 0.09, noise: 0 },
-    serpente:    { label: 'sibilo de serpente', kind: 'hiss', base: 0, type: 'sine', pulses: 1, dur: 0.72, vol: 0.12, noise: 6200 },
-    sapo:        { label: 'coaxo de sapo', kind: 'croak', base: 145, type: 'square', pulses: 3, dur: 0.20, vol: 0.11, noise: 380 },
-    morcego:     { label: 'guincho agudo de morcego', kind: 'bat', base: 5200, type: 'sine', pulses: 4, dur: 0.10, vol: 0.045, noise: 0 },
-    'mini-dragao': { label: 'rugidinho/sopro de mini dragão', kind: 'dragon', base: 150, type: 'sawtooth', pulses: 1, dur: 0.58, vol: 0.15, noise: 1100 },
-    javali:      { label: 'grunhido de javali', kind: 'grunt', base: 125, type: 'square', pulses: 3, dur: 0.18, vol: 0.13, noise: 520 },
-    cervo:       { label: 'bramido de cervo', kind: 'bugle', base: 440, type: 'triangle', pulses: 1, dur: 0.82, vol: 0.13, noise: 0 },
-    tartaruga:   { label: 'batida de casco de tartaruga', kind: 'shell', base: 210, type: 'sine', pulses: 2, dur: 0.22, vol: 0.16, noise: 650 },
-    aranha:      { label: 'cliques/teia de aranha', kind: 'clicks', base: 1900, type: 'square', pulses: 6, dur: 0.07, vol: 0.055, noise: 4800 },
-    texugo:      { label: 'rosnado de texugo', kind: 'growl', base: 190, type: 'sawtooth', pulses: 4, dur: 0.20, vol: 0.13, noise: 760 },
+    urso:        { label: 'rosnado real de urso-pardo', file: 'sons/urso.mp3', vol: 0.95 },
+    lobo:        { label: 'uivo real de lobos', file: 'sons/lobo.mp3', vol: 0.8 },
+    aguia:       { label: 'chamada real de águia-careca', file: 'sons/aguia.mp3', vol: 0.9 },
+    gaviao:      { label: 'grito real de gavião', file: 'sons/gaviao.mp3', vol: 0.85 },
+    cachorro:    { label: 'latido real de cachorro', file: 'sons/cachorro.mp3', vol: 0.9 },
+    gato:        { label: 'miado real de gato', file: 'sons/gato.mp3', vol: 0.85 },
+    coruja:      { label: 'piado real de coruja', file: 'sons/coruja.mp3', vol: 0.9 },
+    corvo:       { label: 'grasnado real de corvo', file: 'sons/corvo.mp3', vol: 0.9 },
+    papagaio:    { label: 'grito real de arara/papagaio', file: 'sons/papagaio.mp3', vol: 0.85 },
+    cavalo:      { label: 'relincho real de cavalo', file: 'sons/cavalo.mp3', vol: 0.9 },
+    raposa:      { label: 'latido real de raposa', file: 'sons/raposa.mp3', vol: 0.9 },
+    serpente:    { label: 'sibilo real de serpente', file: 'sons/serpente.mp3', vol: 0.9 },
+    sapo:        { label: 'coaxo real de sapo', file: 'sons/sapo.mp3', vol: 0.85 },
+    morcego:     { label: 'guinchos reais de morcego', file: 'sons/morcego.mp3', vol: 1 },
+    'mini-dragao': { label: 'rosnado real de jacaré grande (dragãozinho)', file: 'sons/mini-dragao.mp3', vol: 0.95 },
+    javali:      { label: 'grunhido real de javali', file: 'sons/javali.mp3', vol: 0.85 },
+    cervo:       { label: 'bramido real de cervo', file: 'sons/cervo.mp3', vol: 0.85 },
+    tartaruga:   { label: 'sopro defensivo real de réptil (tartaruga)', file: 'sons/tartaruga.mp3', vol: 0.8 },
+    aranha:      { label: 'estridulação real de artrópode (aranha)', file: 'sons/aranha.mp3', vol: 0.75 },
+    texugo:      { label: 'rosnado real de texugo', file: 'sons/texugo.mp3', vol: 0.95 },
   };
   const PET_SOUND_EVENTS = ['enter', 'attack', 'special', 'help', 'hurt', 'down', 'wake'];
+  const PET_EVENT_VOL = { enter: 0.75, attack: 0.95, special: 1, help: 0.6, hurt: 0.8, down: 0.7, wake: 0.55 };
+  const PET_EVENT_RATE = { enter: 1, attack: 1.02, special: 1.05, help: 0.96, hurt: 0.88, down: 0.78, wake: 1.08 };
   const petSoundLastAt = new Map();
+  const petAudioCache = new Map();
   let lastAnyPetSoundAt = 0;
+  // Volume final do pet: efeitos do aparelho × evento × espécie, abaixando
+  // sob a narração para nunca cobrir a voz do Mestre.
+  function petSoundVolume(speciesId, event = 'enter') {
+    const profile = PET_SOUND_PROFILES[speciesId];
+    if (!profile || !soundSettings.enabled) return 0;
+    const duckFactor = ducked ? 0.45 : 1;
+    return clamp(soundSettings.effects * (PET_EVENT_VOL[event] ?? 0.75) * profile.vol * duckFactor, 0, 1);
+  }
   function playPetSound(speciesId, event = 'enter', opts = {}) {
     const profile = PET_SOUND_PROFILES[speciesId];
-    if (!profile || !PET_SOUND_EVENTS.includes(event) || !ensureAudio()) return false;
+    if (!profile || !PET_SOUND_EVENTS.includes(event) || !soundSettings.enabled) return false;
     const now = Date.now();
     const key = `${speciesId}:${event}`;
     // Sem loop irritante: mesmo som só repete depois de uma pausa, e dois
     // pets não gritam exatamente juntos (o segundo espera o próximo evento).
     if (!opts.force && (now - (petSoundLastAt.get(key) || 0) < 2600 || now - lastAnyPetSoundAt < 650)) return false;
     petSoundLastAt.set(key, now); lastAnyPetSoundAt = now;
-    const duckFactor = ducked ? 0.8 : 1; // audível mesmo sob a narração (era 0.42: sumia)
-    const eventVol = { enter: 0.9, attack: 1, special: 1.18, help: 0.68, hurt: 0.82, down: 0.72, wake: 0.62 }[event];
-    const eventDur = { enter: 1, attack: 0.78, special: 1.22, help: 0.72, hurt: 0.8, down: 1.25, wake: 0.9 }[event];
-    const pitch = event === 'hurt' ? 0.82 : event === 'down' ? 0.68 : event === 'wake' ? 1.12 : event === 'special' ? 1.06 : 1;
-    const vol = Math.min(0.55, profile.vol * 2.6 * eventVol * duckFactor); // volume de verdade no quadro
-    const dur = profile.dur * eventDur;
-    const pulses = event === 'help' || event === 'wake' ? Math.min(2, profile.pulses)
-      : event === 'special' ? profile.pulses + 1 : profile.pulses;
-    const gap = Math.max(0.09, dur * 0.72);
-    for (let i = 0; i < pulses; i++) {
-      const delay = i * gap;
-      const base = profile.base * pitch * (1 + i * 0.035);
-      if (profile.kind === 'howl' || profile.kind === 'bugle') {
-        tone({ freq: base * 0.82, freqEnd: base * 1.55, type: profile.type, dur: dur * 0.55, vol, delay });
-        tone({ freq: base * 1.55, freqEnd: base * (event === 'down' ? 0.55 : 1.05), type: profile.type, dur: dur * 0.62, vol: vol * 0.92, delay: delay + dur * 0.48 });
-      } else if (profile.kind === 'meow' || profile.kind === 'neigh') {
-        tone({ freq: base * 0.72, freqEnd: base * 1.28, type: profile.type, dur: dur * 0.45, vol, delay });
-        tone({ freq: base * 1.28, freqEnd: base * (event === 'hurt' || event === 'down' ? 0.48 : 0.78), type: profile.type, dur: dur * 0.58, vol: vol * 0.9, delay: delay + dur * 0.4 });
-        if (profile.kind === 'neigh') for (let j = 0; j < 5; j++)
-          tone({ freq: base * (1.25 - j * 0.13), type: 'triangle', dur: 0.09, vol: vol * 0.55, delay: delay + 0.08 + j * 0.1 });
-      } else if (profile.kind === 'hiss') {
-        noise({ dur, vol, type: 'highpass', freq: profile.noise, freqEnd: 3800, q: 0.7, delay });
-        noise({ dur: dur * 0.7, vol: vol * 0.55, type: 'bandpass', freq: 5200, freqEnd: 7600, q: 2.2, delay: delay + 0.08 });
-      } else if (profile.kind === 'shell') {
-        tone({ freq: base, freqEnd: base * 0.55, type: 'sine', dur, vol, delay });
-        noise({ dur: 0.09, vol: vol * 0.9, type: 'bandpass', freq: 820, q: 3, delay });
-      } else if (profile.kind === 'clicks' || profile.kind === 'bat') {
-        tone({ freq: base * (1 + (i % 3) * 0.18), freqEnd: base * 0.72, type: profile.type, dur, vol, delay });
-        if (profile.noise) noise({ dur: 0.05, vol: vol * 0.7, type: 'highpass', freq: profile.noise, delay });
-      } else if (profile.base) {
-        const end = event === 'down' ? base * 0.45 : event === 'hurt' ? base * 0.62
-          : profile.kind === 'screech' || profile.kind === 'squawk' ? base * 0.58
-          : profile.kind === 'hoot' ? base * 0.86 : base * 0.74;
-        tone({ freq: base, freqEnd: end, type: profile.type, dur, vol, delay });
-        if (['roar', 'growl', 'dragon', 'grunt', 'croak'].includes(profile.kind))
-          tone({ freq: base * 1.5, freqEnd: end * 1.35, type: 'triangle', dur: dur * 0.82, vol: vol * 0.48, delay: delay + 0.025 });
+    try {
+      let audio = petAudioCache.get(speciesId);
+      if (!audio) {
+        audio = new Audio(profile.file);
+        audio.preload = 'auto';
+        petAudioCache.set(speciesId, audio);
       }
-      if (profile.noise && profile.kind !== 'hiss' && profile.kind !== 'clicks')
-        noise({ dur: Math.min(0.5, dur), vol: vol * 0.62, type: profile.noise > 1800 ? 'bandpass' : 'lowpass',
-          freq: profile.noise, freqEnd: Math.max(90, profile.noise * 0.42), q: 1.1, delay });
-    }
-    if (event === 'attack' || event === 'special') {
-      // Impacto corporal curto junto da voz (patada, mordida, mergulho...).
-      const at = event === 'special' ? 0.42 : 0.34; // aviso (rosnado/rugido) ANTES do impacto
-      noise({ dur: 0.16, vol: 0.20 * duckFactor, type: 'lowpass', freq: 780, freqEnd: 150, delay: at });
-      tone({ freq: 118, freqEnd: 58, type: 'sine', dur: 0.2, vol: 0.20 * duckFactor, delay: at });
-      if (speciesId === 'mini-dragao' && event === 'special')
-        noise({ dur: 0.62, vol: 0.20 * duckFactor, type: 'lowpass', freq: 1500, freqEnd: 280, delay: 0.4 });
-      if (speciesId === 'aranha' && event === 'special')
-        noise({ dur: 0.42, vol: 0.10 * duckFactor, type: 'bandpass', freq: 2600, freqEnd: 5200, q: 2.4, delay: 0.36 });
-    }
-    if (event === 'wake') tone({ freq: 659, freqEnd: 880, type: 'triangle', dur: 0.32, vol: 0.055 * duckFactor, delay: 0.22 });
-    return true;
+      audio.pause();
+      audio.currentTime = 0;
+      audio.volume = petSoundVolume(speciesId, event);
+      audio.playbackRate = PET_EVENT_RATE[event] ?? 1;
+      if ('preservesPitch' in audio) audio.preservesPitch = false;
+      const played = audio.play();
+      if (played && played.catch) played.catch(() => {});
+      return true;
+    } catch { return false; }
   }
   function petSnapshot(state) {
     const pets = {};
@@ -582,7 +559,7 @@
     duck: (on) => { ducked = !!on; applySoundLevels(); },
     bindSettings: bindSoundSettings,
     _test: { sceneKind, ambienceKind: () => ambienceKind, settings: soundSettings,
-      petSoundProfiles: PET_SOUND_PROFILES, petSoundEvents, petSnapshot },
+      petSoundProfiles: PET_SOUND_PROFILES, petSoundEvents, petSnapshot, petSoundVolume, playPetSound },
   };
 
   // ================= CRIADOR DE PERSONAGEM =================
@@ -825,7 +802,7 @@
   const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8];
   const creator = { edition: '2024', species: 'Humano', cls: 'Guerreiro', background: 'Soldado',
     attrs: { FOR: 15, DES: 13, CON: 14, INT: 10, SAB: 12, CAR: 8 },
-    bonus2: 'FOR', bonus1: 'CON', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '', explain: true, appliedMsg: '',
+    bonus2: 'FOR', bonus1: 'CON', originBonus: '', skills: [], spells: [], pack: 0, alignment: 'Neutro e Bom', subclass: '', explain: true, appliedMsg: '',
     appearance: { age: '', height: '', weight: '', eyes: '', hair: '', skin: '', build: '', marks: '' },
     details: { faith: '', gender: '', traits: '', ideals: '', bonds: '', flaws: '',
       allies: '', notes: '', extraInventory: '', languages: '', heroicInspiration: true },
@@ -863,7 +840,8 @@
           <label>Nome do pet <input id="crPetName" value="${esc(creator.pet.name)}" maxlength="40" placeholder="Ex.: Bento, Fang, Aurora..."></label>
           <label>Foto do pet (opcional) <input id="crPetPhoto" type="file" accept="image/*"></label>
         </div>
-        ${creator.pet.photo ? `<p class="pet-photo-preview"><img src="${creator.pet.photo}" alt="Foto do pet" style="object-position:${creator.pet.photoFocus?.x ?? 50}% ${creator.pet.photoFocus?.y ?? 35}%"> <button type="button" id="crPetPhotoRemove">📷 Remover foto do pet</button></p>`
+        <p class="pet-name-preview" id="crPetNamePreview">🐾 Prévia do pet: <strong>${esc(creator.pet.name.trim() || selected.name)}</strong> (${esc(selected.name)}) — o nome aparece aqui e na prévia da ficha enquanto você digita.</p>
+        ${creator.pet.photo ? `<p class="pet-photo-preview"><img src="${creator.pet.photo}" alt="Foto do pet" style="object-position:${creator.pet.photoFocus?.x ?? 50}% ${creator.pet.photoFocus?.y ?? 42}%"> <button type="button" id="crPetPhotoRemove">📷 Remover foto do pet</button></p>`
           : '<p class="muted small">Sem foto, a mesa gera uma imagem realista do animal no estilo da mesa quando ele aparecer em cena.</p>'}
       </div>` : '';
     return `<fieldset class="creator-step pet-step"><legend>${stepNum} · 🐾 Quer um pet?</legend>
@@ -1101,6 +1079,10 @@
     const attrs = {}; g.order.forEach((k, i) => { attrs[k] = STANDARD_ARRAY[i]; });
     const bonus2 = bg.abilities.includes(cls.primary) ? cls.primary : bg.abilities[0];
     const bonus1 = g.order.find((k) => k !== bonus2 && bg.abilities.includes(k)) || bg.abilities.find((k) => k !== bonus2);
+    // Regra da mesa: +1 livre de origem/história. Na recomendação ele só
+    // entra quando o antecedente não reforça o atributo principal — ex.:
+    // Bardo Criminoso chega a CAR 15 + 1 = 16 sem trocar a história.
+    const originBonus = bg.abilities.includes(cls.primary) ? '' : cls.primary;
     let path = g.path;
     if (creator.edition === 'xanathar' && cls.name === 'Bruxo') path = 'A Lâmina Maldita (Hexblade)';
     if (!subclassesFor(cls.name, creator.edition).some((x) => x.name === path)) path = '';
@@ -1108,7 +1090,7 @@
     const synergy = sg && sg[2].split(', ').includes(cls.name)
       ? `${sp.name} combina muito bem com ${cls.name}: ${sg[0]}`
       : `${sp.name} com ${cls.name} funciona normalmente — no D&D 2024 quem manda nos atributos é o antecedente, não a espécie.`;
-    return { cls, sp, g, bg, attrs, bonus2, bonus1, path,
+    return { cls, sp, g, bg, attrs, bonus2, bonus1, originBonus, path,
       skills: g.skills.filter((x) => cls.skills.includes(x)).slice(0, cls.skillCount),
       spells: g.spells.filter((x) => cls.spells.includes(x)),
       pack: Math.min(g.pack, cls.packages.length - 1), synergy };
@@ -1116,7 +1098,7 @@
   function applyRecommendation() {
     const r = recommendation();
     creator.background = r.bg.name; creator.attrs = { ...r.attrs };
-    creator.bonus2 = r.bonus2; creator.bonus1 = r.bonus1;
+    creator.bonus2 = r.bonus2; creator.bonus1 = r.bonus1; creator.originBonus = r.originBonus || '';
     creator.skills = [...r.skills]; creator.spells = [...r.spells];
     creator.pack = r.pack; creator.subclass = r.path;
     creator.appliedMsg = `✅ Recomendação aplicada para ${r.sp.name} ${r.cls.name}: antecedente ${r.bg.name}, atributos na ordem certa, perícias, magias e equipamento escolhidos. Você pode mudar qualquer coisa depois — nada aqui é obrigatório.`;
@@ -1149,6 +1131,10 @@
     const out = { ...creator.attrs };
     if (creator.bonus2) out[creator.bonus2] = Math.min(20, out[creator.bonus2] + 2);
     if (creator.bonus1 && creator.bonus1 !== creator.bonus2) out[creator.bonus1] = Math.min(20, out[creator.bonus1] + 1);
+    // +1 livre de origem/história (regra da mesa, opcional): reproduz a
+    // ficha/história quando o antecedente não reforça o atributo principal.
+    if (creator.originBonus && ATTRS.includes(creator.originBonus))
+      out[creator.originBonus] = Math.min(20, out[creator.originBonus] + 1);
     return out;
   }
   function armorClass(cls, pack, attrs) {
@@ -1244,6 +1230,8 @@
         { level: 1, name: `Espécie: ${sp.name}`, desc: sp.trait },
         ...cls.features.map(([n, d]) => ({ level: 1, name: n, desc: d })),
         { level: 1, name: `Antecedente: ${bg.name} — ${bg.featName}`, desc: bg.featDesc },
+        ...(creator.originBonus ? [{ level: 1, name: `Origem/história: +1 em ${creator.originBonus}`,
+          desc: 'Regra da mesa: +1 livre de origem/história, para a ficha combinar com a história mesmo quando o antecedente não reforça o atributo principal.' }] : []),
         { level: 1, name: 'Versão/livro', desc: editionName },
         ...(creator.subclass ? [{ level: 1, name: `Caminho escolhido: ${creator.subclass}`,
           desc: (SUBCLASSES[cls.name] || []).find((x) => x.name === creator.subclass)?.desc
@@ -1295,6 +1283,8 @@
     if (JSON.stringify(values) !== JSON.stringify(STANDARD_ARRAY))
       return 'Distribua os valores 15, 14, 13, 12, 10 e 8, um em cada atributo, sem repetir.';
     if (creator.bonus2 === creator.bonus1) return 'O bônus +2 e o +1 do antecedente vão em atributos diferentes.';
+    if (creator.originBonus && !ATTRS.includes(creator.originBonus))
+      return 'Escolha o +1 livre de origem/história num atributo válido, ou deixe sem bônus.';
     const cls = curClass();
     if (creator.skills.length > cls.skillCount)
       return `${cls.name} escolhe ${cls.skillCount} perícias da classe (o antecedente já dá as dele).`;
@@ -1341,7 +1331,7 @@
       <div class="creator-recommend">
         <h4>⭐ Recomendação para ${esc(sp.name)} ${esc(cls.name)}</h4>
         <p>${esc(rec.synergy)}</p>
-        <p><strong>Configuração sugerida:</strong> antecedente <strong>${esc(rec.bg.name)}</strong> · atributos ${rec.g.order.map((k) => `${k} ${rec.attrs[k]}`).join(', ')} (bônus +2 em ${rec.bonus2}, +1 em ${rec.bonus1}) · perícias ${esc(rec.skills.join(', ') || '—')}${rec.spells.length ? ` · magias ${esc(rec.spells.join(', '))}` : ''} · equipamento “${esc(cls.packages[rec.pack].name)}”${rec.path ? ` · caminho ${esc(rec.path)}` : ''}.</p>
+        <p><strong>Configuração sugerida:</strong> antecedente <strong>${esc(rec.bg.name)}</strong> · atributos ${rec.g.order.map((k) => `${k} ${rec.attrs[k]}`).join(', ')} (bônus +2 em ${rec.bonus2}, +1 em ${rec.bonus1}${rec.originBonus ? `, +1 livre de origem em ${rec.originBonus}` : ''}) · perícias ${esc(rec.skills.join(', ') || '—')}${rec.spells.length ? ` · magias ${esc(rec.spells.join(', '))}` : ''} · equipamento “${esc(cls.packages[rec.pack].name)}”${rec.path ? ` · caminho ${esc(rec.path)}` : ''}.</p>
         <p class="muted small">Por quê: ${esc(cls.primary)} é o atributo que faz o ${esc(cls.name)} acertar e funcionar; CON alta mantém você de pé. O antecedente ${esc(rec.bg.name)} reforça justamente esses atributos.</p>
         <button type="button" class="primary" id="crApplyRec">✨ Aplicar recomendação</button>
         ${creator.appliedMsg ? `<p class="applied-msg">${esc(creator.appliedMsg)}</p>` : ''}
@@ -1375,12 +1365,18 @@
         <p><strong>Talento ${esc(bg.featName)}:</strong> ${esc(bg.featDesc)}</p>
         <p><strong>Perícias que você já ganha:</strong> ${bg.skills.map((x) => `${esc(x)} (${esc(SKILL_INFO[x] || '')})`).join(' · ')}</p>
         <p><strong>Na prática:</strong> ${esc(bgg[2])}</p>
-        ${bg.abilities.includes(cls.primary) ? `<p>✅ Este antecedente reforça ${esc(cls.primary)}, o atributo principal do ${esc(cls.name)} — ótima escolha.</p>` : `<p>⚠️ Este antecedente <strong>não</strong> reforça ${esc(cls.primary)} (principal do ${esc(cls.name)}). Pode ser ótimo pela história, mas a recomendação acima usa ${esc(rec.bg.name)} para deixar a ficha mais forte.</p>`}
+        ${bg.abilities.includes(cls.primary) ? `<p>✅ Este antecedente reforça ${esc(cls.primary)}, o atributo principal do ${esc(cls.name)} — ótima escolha.</p>` : `<p>⚠️ Este antecedente <strong>não</strong> reforça ${esc(cls.primary)} (principal do ${esc(cls.name)}). Pode ser ótimo pela história: use o <strong>+1 livre de origem/história</strong> abaixo em ${esc(cls.primary)} para não ficar travado — ex.: Humano Bardo Criminoso com CAR 15 + 1 = <strong>16</strong>.</p>`}
       </div>` : ''}
       <div class="grid2">
         <label>Bônus +2 do antecedente${explain ? ' (coloque no atributo principal da classe)' : ''} <select id="crBonus2">${bg.abilities.map((a) => `<option ${creator.bonus2 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
         <label>Bônus +1 do antecedente${explain ? ' (coloque no segundo mais importante, geralmente CON)' : ''} <select id="crBonus1">${bg.abilities.map((a) => `<option ${creator.bonus1 === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>+1 livre de origem/história <span class="muted small">(regra da mesa, opcional)</span>
+          <select id="crOriginBonus">
+            <option value="" ${!creator.originBonus ? 'selected' : ''}>Sem bônus livre</option>
+            ${ATTRS.map((a) => `<option value="${a}" ${creator.originBonus === a ? 'selected' : ''}>+1 em ${a}${a === cls.primary ? ' ★ principal' : ''}</option>`).join('')}
+          </select></label>
       </div>
+      <p class="muted small">O +1 livre de origem/história é uma regra da mesa para reproduzir sua ficha/história: se o antecedente não reforça o atributo principal, coloque aqui. Ex.: Bardo Criminoso, CAR 15 + 1 = 16. Sem bônus livre também pode.</p>
       <p class="muted small">Ferramenta: ${esc(bg.tool)} · itens: ${esc(bg.items.join(', '))} · ${bg.gold} peças de ouro.</p>
     </fieldset>
     <fieldset class="creator-step"><legend>5 · Atributos (os 6 números do personagem)</legend>
@@ -1389,7 +1385,7 @@
         <div class="attr-card ${k === cls.primary ? 'primary' : ''}">
           <label><strong>${k} · ${esc(info[0])}</strong>${k === cls.primary ? ' ★ principal' : ''}${explain && rank < 3 ? ` <span class="rec-badge">recomendado nº ${rank + 1} (${rec.attrs[k]})</span>` : ''}
             <select data-cr-attr="${k}">${STANDARD_ARRAY.map((v) => `<option value="${v}" ${creator.attrs[k] === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-          <p class="attr-final">Final com antecedente: <strong>${attrs[k]} (${signed(mod(attrs[k]))} no dado)</strong></p>
+          <p class="attr-final">Final com antecedente + origem: <strong>${attrs[k]} (${signed(mod(attrs[k]))} no dado)</strong></p>
           ${explain ? `<p>${esc(info[1])} <strong>Serve para:</strong> ${esc(info[2])}</p><p class="muted small">Se ficar baixo: ${esc(info[3])}</p>` : ''}
         </div>`; }).join('')}</div>
       <p class="muted small">★ atributo principal da classe. O bônus do antecedente já está somado no valor final. <button type="button" id="crApplyRec2">✨ Aplicar recomendação completa</button></p>
@@ -1446,7 +1442,7 @@
       <p>Perícias: ${esc(built.skillsProficient.join(', ') || '—')}</p>
       ${appearanceLine(built.appearance) ? `<p>🧍 Características físicas: ${esc(appearanceLine(built.appearance))}</p>` : ''}
       ${built.spells.length ? `<p>Magias: ${esc(built.spells.join(', '))}</p>` : ''}
-      ${built.pet ? `<p>🐾 Pet: <strong>${esc(petCatalog.find((x) => x.id === built.pet.speciesId)?.icon || '🐾')} ${esc(built.pet.name)}</strong> (${esc(petCatalog.find((x) => x.id === built.pet.speciesId)?.name || built.pet.speciesId)}) — sobe de nível junto com você, com habilidades nível a nível.</p>` : '<p>🐾 Sem pet por agora (dá para adotar depois na ficha).</p>'}
+      ${built.pet ? `<p id="crPetPreviewLine">🐾 Pet: <strong>${esc(petCatalog.find((x) => x.id === built.pet.speciesId)?.icon || '🐾')} <span id="crPetPreviewName">${esc(built.pet.name)}</span></strong> (${esc(petCatalog.find((x) => x.id === built.pet.speciesId)?.name || built.pet.speciesId)}) — sobe de nível junto com você, com habilidades nível a nível.</p>` : '<p>🐾 Sem pet por agora (dá para adotar depois na ficha).</p>'}
       <p>Equipamento: ${esc(built.equipment.join(', '))}</p>
       <p>🎒 Inventário: ${esc(built.inventory.map((x) => `${x.name} ×${x.qty}${x.weight ? ` (${x.weight} lb)` : ''}${x.attuned ? ' ✨ sintonizado' : ''}`).join(' · '))}</p>
       <p>🪙 Moedas: CP ${built.coins.cp} · SP ${built.coins.sp} · EP ${built.coins.ep} · GP ${built.coins.gp} · PP ${built.coins.pp}</p>
@@ -1487,6 +1483,8 @@
     const b2 = $('#crBonus2', root), b1 = $('#crBonus1', root);
     if (b2) b2.onchange = () => { creator.bonus2 = b2.value; renderCreator(); };
     if (b1) b1.onchange = () => { creator.bonus1 = b1.value; renderCreator(); };
+    const originSel = $('#crOriginBonus', root);
+    if (originSel) originSel.onchange = () => { creator.originBonus = originSel.value; renderCreator(); };
     root.querySelectorAll('[data-cr-attr]').forEach((sel) => sel.onchange = () => {
       const key = sel.dataset.crAttr, value = +sel.value;
       const other = ATTRS.find((k) => k !== key && creator.attrs[k] === value);
@@ -1513,46 +1511,68 @@
       renderCreator();
     });
     const petNameInput = $('#crPetName', root);
-    if (petNameInput) petNameInput.oninput = () => { creator.pet.name = petNameInput.value; };
+    if (petNameInput) petNameInput.oninput = () => {
+      creator.pet.name = petNameInput.value;
+      const shown = petNameInput.value.trim()
+        || petCatalog.find((x) => x.id === creator.pet.speciesId)?.name || 'Companheiro';
+      const preview = $('#crPetNamePreview', root);
+      if (preview) preview.innerHTML = `🐾 Prévia do pet: <strong>${esc(shown)}</strong> (${esc(petCatalog.find((x) => x.id === creator.pet.speciesId)?.name || '')}) — o nome aparece aqui e na prévia da ficha enquanto você digita.`;
+      const previewName = $('#crPetPreviewName', root);
+      if (previewName) previewName.textContent = shown;
+    };
     const petPhotoInput = $('#crPetPhoto', root);
     if (petPhotoInput) petPhotoInput.onchange = () => {
       const file = petPhotoInput.files?.[0];
       if (!file) return;
       const img = new Image();
       img.onload = async () => {
-        const scale = Math.min(1, 1280 / Math.max(img.width, img.height)); // qualidade boa para o quadro, sem pixelar
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const pctx = canvas.getContext('2d'); pctx.imageSmoothingEnabled = true; pctx.imageSmoothingQuality = 'high';
-        pctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        creator.pet.photo = canvas.toDataURL('image/jpeg', 0.9);
-        // Enquadramento no rosto do animal, igual à foto do jogador:
-        // FaceDetector no navegador quando houver; senão topo/centro.
-        creator.pet.photoFocus = { x: 50, y: 50 }; // cabeça do animal centralizada
+        // Beta 1.5: recorte quadrado em alta qualidade centrado na cabeça
+        // do animal (até 1200px), igual à foto do pet na ficha — sem
+        // espremer a imagem inteira nem perder nitidez no quadro.
+        let cx = img.width / 2, cy = img.height * 0.42;
         try {
           if ('FaceDetector' in window) {
             const bitmap = await createImageBitmap(file);
             try {
               const faces = await new FaceDetector({ fastMode: true, maxDetectedFaces: 5 }).detect(bitmap);
               if (faces?.length) {
-                const face = faces.sort((a, b) =>
-                  (b.boundingBox.width * b.boundingBox.height) - (a.boundingBox.width * a.boundingBox.height))[0];
-                creator.pet.photoFocus = {
-                  x: Math.round(Math.min(90, Math.max(10, (face.boundingBox.x + face.boundingBox.width / 2) / bitmap.width * 100))),
-                  y: Math.round(Math.min(85, Math.max(8, (face.boundingBox.y + face.boundingBox.height / 2) / bitmap.height * 100))),
-                };
+                const b = faces.sort((a, b2) => (b2.boundingBox.width * b2.boundingBox.height)
+                  - (a.boundingBox.width * a.boundingBox.height))[0].boundingBox;
+                cx = b.x + b.width / 2; cy = b.y + b.height / 2;
               }
             } finally { bitmap.close?.(); }
           }
-        } catch { /* mantém o enquadramento padrão */ }
+        } catch { /* centro levemente acima do meio */ }
+        const side = Math.min(img.width, img.height);
+        const sx = Math.max(0, Math.min(img.width - side, cx - side / 2));
+        const sy = Math.max(0, Math.min(img.height - side, cy - side * 0.42));
+        let best = ''; let sizeLoopDone = false;
+        for (const size of [1200, 1080, 960, 900, 800, 720]) {
+          if (size > side && best) continue;
+          const out = Math.min(size, side);
+          const canvas = document.createElement('canvas');
+          canvas.width = out; canvas.height = out;
+          const pctx = canvas.getContext('2d'); pctx.imageSmoothingEnabled = true; pctx.imageSmoothingQuality = 'high';
+          pctx.drawImage(img, sx, sy, side, side, 0, 0, out, out);
+          for (const q of [0.92, 0.9, 0.88, 0.85]) {
+            const data = canvas.toDataURL('image/jpeg', q);
+            if (!best) best = data;
+            if (data.length <= 430000) { best = data; sizeLoopDone = true; break; }
+            if (data.length < best.length) best = data;
+          }
+          if (sizeLoopDone) break;
+        }
+        creator.pet.photo = best;
+        // Enquadramento no rosto do animal, igual à foto do jogador:
+        // FaceDetector no navegador quando houver; senão topo/centro.
+        creator.pet.photoFocus = { x: 50, y: 42 }; // recorte já centra a cabeça
         URL.revokeObjectURL(img.src);
         renderCreator();
       };
       img.src = URL.createObjectURL(file);
     };
     const petPhotoRemove = $('#crPetPhotoRemove', root);
-    if (petPhotoRemove) petPhotoRemove.onclick = () => { creator.pet.photo = ''; creator.pet.photoFocus = { x: 50, y: 50 }; renderCreator(); };
+    if (petPhotoRemove) petPhotoRemove.onclick = () => { creator.pet.photo = ''; creator.pet.photoFocus = { x: 50, y: 42 }; renderCreator(); };
     Object.keys(APPEARANCE_LABELS).forEach((k) => {
       const el = document.getElementById('crApp-' + k);
       if (el) el.oninput = () => { creator.appearance[k] = el.value; };
@@ -1570,7 +1590,7 @@
     render: renderCreator,
     build: creatorBuild,
     validate: creatorValidate,
-    _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor, ATTR_INFO, SKILL_INFO, SPELL_INFO, CLASS_GUIDE, SPECIES_GUIDE, BG_GUIDE, recommendation, applyRecommendation,
+    _test: { EDITIONS, SPECIES, CLASSES, BACKGROUNDS, SUBCLASSES, subclassesFor, creator, speciesFor, classesFor, ATTR_INFO, SKILL_INFO, SPELL_INFO, CLASS_GUIDE, SPECIES_GUIDE, BG_GUIDE, recommendation, applyRecommendation, finalAttrs,
       setEdition: (id) => { creator.edition = id; },
       setClass: (name) => { creator.cls = name; creator.skills = []; creator.spells = []; creator.pack = 0; creator.subclass = ''; },
       setSpecies: (name) => { creator.species = name; }, petCatalog: () => petCatalog, loadPetCatalog, APPEARANCE_OPTIONS, APPEARANCE_LABELS, appearanceLine, CLASS_PROFICIENCIES, SPECIES_DETAILS, parseCreatorItem },

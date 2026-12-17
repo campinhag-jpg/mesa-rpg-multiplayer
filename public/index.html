@@ -7,7 +7,7 @@
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
 <link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
 <link rel="preload" href="/mapa-verkalis.jpg" as="image" type="image/jpeg">
-<link rel="stylesheet" href="/style.css?v=7">
+<link rel="stylesheet" href="/style.css?v=12">
 </head>
 <body>
 <!-- TELA DE ENTRADA / LOGIN -->
@@ -32,7 +32,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.2</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.5</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -48,17 +48,22 @@
     <div id="accountForm">
       <label>🔐 Senha da ficha
         <input id="sheetPassword" type="password" autocomplete="current-password" maxlength="64" placeholder="Sua senha"></label>
-      <p class="muted small">Entre com seu <strong>nome de jogador + senha</strong> e sua ficha salva volta exatamente de onde parou — nível, XP, foto e edições. As fichas dos outros jogadores só aparecem dentro da sala.</p>
-      <div class="import-box" id="accountSheetsBox">
-        <h3>👥 Minhas fichas</h3>
-        <p class="muted small">Sua conta pode ter <strong>mais de uma ficha</strong>. Com o mesmo login e senha você continua com a ficha atual, cria ou importa outra, troca de personagem, substitui uma ficha sua ou apaga uma — sem criar login novo.</p>
-        <div class="row wrap">
-          <button id="accountSheetsBtn" class="btn gold" type="button">👥 Ver / trocar minhas fichas</button>
-          <button id="accountNewCreateBtn" class="btn dark" type="button">➕ Criar outra ficha nesta conta</button>
-          <button id="accountNewImportBtn" class="btn dark" type="button">📥 Importar outra ficha nesta conta</button>
-        </div>
-        <p class="muted small" id="accountSheetsStatus"></p>
-        <div id="accountSheetsList"></div>
+      <p class="muted small">Entre com seu <strong>nome de jogador + senha</strong>: o login abre a tela <strong>👥 Meus personagens</strong>, com as fichas salvas na sua conta — nível, XP, foto, pet e edições exatamente de onde parou. As fichas dos outros jogadores só aparecem dentro da sala.</p>
+      <div class="row wrap">
+        <button id="accountSheetsBtn" class="btn gold" type="button">🔐 Entrar e ver meus personagens</button>
+      </div>
+      <p class="muted small" id="accountLoginStatus"></p>
+    </div>
+    <div id="myCharactersScreen" hidden>
+      <h3 class="serif">👥 Meus personagens</h3>
+      <p class="muted small" id="myCharactersGreeting"></p>
+      <p class="muted small">Escolha com qual personagem quer continuar, baixe a ficha para guardar no computador, ou crie/importe outro personagem nesta mesma conta — sem login novo.</p>
+      <p class="muted small" id="accountSheetsStatus"></p>
+      <div id="accountSheetsList" class="my-characters-grid"></div>
+      <div class="row wrap">
+        <button id="accountNewCreateBtn" class="btn dark" type="button">➕ Criar outro personagem nesta conta</button>
+        <button id="accountNewImportBtn" class="btn dark" type="button">📥 Importar outra ficha nesta conta</button>
+        <button id="myCharactersBackBtn" class="btn dark" type="button">↩ Voltar</button>
       </div>
     </div>
     <div id="creatorForm" hidden>
@@ -195,6 +200,7 @@
       <input id="loginPhoto" type="file" accept="image/*" hidden>
     </div>
     <button id="enterBtn" class="btn gold big">▶ Entrar na mesa</button>
+    <p id="serverStatus" class="muted small" role="status"></p>
     <p id="loginError" class="error" role="alert"></p>
     <footer class="login-credits" aria-label="Créditos dos criadores">
       <p class="login-credits-title">✦ Criado por ✦</p>
@@ -203,19 +209,8 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.2</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.5</span></p>
     </footer>
-  </div>
-</section>
-
-<!-- ESCOLHER CAMPANHA (página separada, antes da mesa) -->
-<section id="campaignScreen" class="campaign-screen" hidden>
-  <div class="campaign-pick-wrap">
-    <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
-    <h1 class="serif">Escolher a campanha</h1>
-    <p class="muted">O anfitrião escolhe a história da mesa. Depois, todos vão para a área de jogo.</p>
-    <div id="campaignBox" class="card campaign-box"></div>
-    <button id="enterTableBtn" class="btn gold big" type="button">▶ Ir para a mesa</button>
   </div>
 </section>
 
@@ -288,7 +283,6 @@
       <div class="row wrap">
         <button id="micActionBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
         <button id="sendActionBtn" class="btn gold">Enviar ação</button>
-        <button id="startCombatBtn" class="btn dark">⚔️ Entrar em combate</button>
       </div>
       <p id="micActionStatus" class="muted small voice-status" aria-live="polite"></p>
       <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
@@ -387,7 +381,7 @@
         <div><strong>🎲 Motor de regras — quem decide</strong><p>Dados, PV, CA, XP, dano, moedas e dificuldade são do motor: nenhuma IA inventa número.</p></div>
       </div>
     </div>
-    <div id="configCampaignSlot"></div>
+    <div id="configCampaignSlot"><div id="campaignBox" class="card campaign-box"></div></div>
     <div id="libraryBox" class="card"></div>
     <div id="lobbyBox" class="card"></div>
     <div class="card">
@@ -436,13 +430,13 @@
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
-<script src="/creator-sound.js?v=5"></script>
-<script src="/app.js?v=7"></script>
+<script src="/creator-sound.js?v=7"></script>
+<script src="/app.js?v=12"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.2</span>
+    <span class="game-version" data-game-version>Beta 1.5</span>
   </footer>
 </body>
 </html>

@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.2';
+const GAME_VERSION = 'Beta 1.5';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -17,6 +17,17 @@ let audioEl = null, speaking = false, currentNarrationId = null, startRequested 
 let deviceSpeechSeq = 0; // invalida a fila de frases da voz do aparelho ao parar
 let leavingRoom = false, leaveRoomTimer = null; // saída intencional da sala
 let selectedTargetKey = null; // alvo clicado no seletor 🎯 (cancelar limpa, sem enviar nada)
+// Retomada de sessão ao recarregar: só código/playerId/token de sessão na
+// aba (sessionStorage). Senha da conta NUNCA fica salva no aparelho.
+const SESSION_KEY = 'mesaRpgSession';
+function saveSession(m) {
+  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(
+    { code: m.code, playerId: m.playerId, token: m.token })); } catch {}
+}
+function clearSession() { try { sessionStorage.removeItem(SESSION_KEY); } catch {} }
+function savedSession() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; }
+}
 
 // Artes padrão LOCAIS e realistas (public/*.jpg), com SVG antigo só como reserva.
 const DEFAULT_ART = {
@@ -160,8 +171,36 @@ $('#ncAttrs').innerHTML = ['FOR','DES','CON','INT','SAB','CAR'].map((k) =>
 $('#modeCreate').onclick = () => setMode('create');
 $('#modeJoin').onclick = () => setMode('join');
 function setMode(m) { mode = m; $('#modeCreate').classList.toggle('active', m==='create'); $('#modeJoin').classList.toggle('active', m==='join'); $('#codeWrap').hidden = m !== 'join'; }
+// Aviso honesto de persistência (Beta 1.5): se o servidor gratuito
+// reiniciou e apagou os dados, a tela inicial diz isso em vez de deixar o
+// jogador achar que errou a senha. E lembra do backup no computador.
+async function loadServerStatus() {
+  const box = document.getElementById('serverStatus');
+  if (!box) return;
+  try {
+    const j = await (await fetch('/api/characters')).json();
+    const st = j.persistence || {};
+    if (st.recoveredFiles?.length)
+      box.textContent = '🛟 O servidor recuperou os dados salvos de um backup interno após um reinício. Suas contas e fichas devem estar de volta — entre normalmente e, por segurança, baixe o backup da sua ficha em Configurações.';
+    else if (st.noSavedAccounts)
+      box.textContent = '⚠️ Este servidor está sem nenhuma conta salva. Se você já tinha conta/ficha aqui, a hospedagem gratuita provavelmente reiniciou e apagou os dados (não é a sua senha). Recrie a conta ou restaure sua ficha em “Importar ficha” com o arquivo salvo no computador. Depois de entrar, baixe o backup da ficha em Configurações → 💾 Salvar minha ficha no computador.';
+    else
+      box.textContent = '💾 Suas contas e fichas ficam salvas no servidor. Como a hospedagem é gratuita e um reinício pode apagar os dados, baixe de vez em quando o backup da sua ficha em Configurações → 💾 Salvar minha ficha no computador.';
+  } catch { box.textContent = ''; }
+}
+loadServerStatus();
 const params = new URLSearchParams(location.search);
 if (params.get('sala')) { setMode('join'); $('#roomCode').value = params.get('sala').toUpperCase(); }
+// Recarregou a página no meio do jogo: retoma sala/sessão sem deslogar.
+(function tryResumeSession() {
+  const saved = savedSession();
+  if (!saved?.code || !saved?.playerId || !saved?.token) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => send({ type: 'resume_session', ...saved });
+  ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
+  ws.onclose = () => { if (!leavingRoom && me) toast('Conexão caiu. Recarregue a página para retomar a sessão.'); };
+})();
 function setEntryMode(m) {
   entryMode = m;
   $('#entryAccount').classList.toggle('active', m === 'account');
@@ -170,6 +209,7 @@ function setEntryMode(m) {
   $('#accountForm').hidden = m !== 'account';
   $('#creatorForm').hidden = m !== 'create';
   $('#newCharForm').hidden = m !== 'import';
+  const mine = $('#myCharactersScreen'); if (mine) mine.hidden = true;
   if (m === 'create') window.MesaCreator?.render();
   $('#loginError').textContent = (m === 'create' && !window.MesaCreator)
     ? 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Dê Ctrl+F5; se continuar, use “Importar ficha nova” e preencha a prévia manualmente — você não fica travado.'
@@ -183,39 +223,71 @@ $('#entryImport').onclick = () => { accountSheetAction = null; replaceAccountCha
 function accountCredentials() {
   return { playerName: $('#playerName').value.trim(), password: $('#sheetPassword').value.trim() };
 }
+function showMyCharacters() {
+  // Login conferido: abre a tela "Meus personagens" com as fichas da conta.
+  $('#accountForm').hidden = true;
+  $('#creatorForm').hidden = true;
+  $('#newCharForm').hidden = true;
+  $('#myCharactersScreen').hidden = false;
+  $('#myCharactersGreeting').textContent =
+    `Login de ${$('#playerName').value.trim()} conferido ✅ Suas fichas estão salvas nesta conta.`;
+  renderAccountSheets();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 async function fetchAccountSheets() {
   const cred = accountCredentials();
-  if (!cred.playerName) { $('#accountSheetsStatus').textContent = 'Digite seu nome de jogador primeiro.'; return null; }
-  if (!cred.password) { $('#accountSheetsStatus').textContent = 'Digite a senha da sua conta para ver suas fichas.'; return null; }
-  $('#accountSheetsStatus').textContent = 'Conferindo sua conta…';
+  const status = $('#accountLoginStatus') || $('#accountSheetsStatus');
+  if (!cred.playerName) { status.textContent = 'Digite seu nome de jogador primeiro.'; return null; }
+  if (!cred.password) { status.textContent = 'Digite a senha da sua conta para ver seus personagens.'; return null; }
+  status.textContent = 'Conferindo seu login…';
   try {
     const res = await fetch('/api/account/sheets', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(cred) });
     const j = await res.json();
     if (!res.ok || !j.ok) throw new Error(j.error || 'Nome ou senha não conferem.');
     accountSheetsCache = j.sheets || [];
-    renderAccountSheets();
+    status.textContent = '';
+    showMyCharacters();
     return accountSheetsCache;
   } catch (e) {
-    $('#accountSheetsStatus').textContent = e.message;
-    $('#accountSheetsList').innerHTML = '';
+    status.textContent = e.message;
+    $('#loginError').textContent = e.message;
     return null;
   }
+}
+async function downloadAccountSheet(charId) {
+  try {
+    const res = await fetch('/api/account/export-sheet', { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...accountCredentials(), characterId: charId }) });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error(j.error || 'Não consegui baixar essa ficha.');
+    const blob = new Blob([JSON.stringify(j.data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = j.filename || 'ficha-mesa-rpg.json';
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('💾 Ficha baixada! Guarde o arquivo: ele restaura o personagem em “Importar ficha”.');
+  } catch (e) { $('#accountSheetsStatus').textContent = e.message; }
 }
 function renderAccountSheets() {
   const list = $('#accountSheetsList');
   if (!accountSheetsCache.length) {
-    $('#accountSheetsStatus').textContent = 'Sua conta existe, mas está sem ficha. Crie ou importe uma ficha nesta conta pelos botões acima.';
+    $('#accountSheetsStatus').textContent = 'Sua conta existe, mas está sem personagem ainda. Crie ou importe um pelos botões abaixo — ele fica salvo neste login.';
     list.innerHTML = ''; return;
   }
   $('#accountSheetsStatus').textContent = accountSheetsCache.length === 1
-    ? 'Você tem 1 ficha nesta conta. Toque em “Continuar com esta” e depois no botão de entrar, ou crie outra ficha.'
-    : `Você tem ${accountSheetsCache.length} fichas nesta conta. Escolha com qual quer entrar.`;
+    ? 'Você tem 1 personagem nesta conta. Toque em “Continuar com este” para entrar na mesa.'
+    : `Você tem ${accountSheetsCache.length} personagens nesta conta. Escolha com qual quer continuar.`;
   list.innerHTML = accountSheetsCache.map((c) => `
-    <div class="import-box">
-      <strong>${esc(c.name)}</strong> <span class="muted small">${esc([c.species, c.cls, c.subclass].filter(Boolean).join(' · '))} · nível ${c.level} · ${c.xp} XP${c.petName ? ` · 🐾 ${esc(c.petName)}` : ''}</span>
+    <div class="my-character-card">
+      <img src="${esc(c.photo || GENERIC_ART)}" alt="Foto de ${esc(c.name)}"
+        style="object-position:${c.photoFocus ? `${c.photoFocus.x}% ${c.photoFocus.y}%` : '50% 30%'}">
+      <h4>${esc(c.name)}</h4>
+      <p class="muted small">${esc([c.species, c.cls, c.subclass].filter(Boolean).join(' · '))}<br>
+      Nível ${c.level} · ${c.xp} XP${c.petName ? `<br>🐾 ${esc(c.petName)}${c.petSpecies ? ` (${esc(c.petSpecies)})` : ''}${c.petLevel ? ` · nível ${c.petLevel}` : ''}` : ''}</p>
       <div class="row wrap">
-        <button class="btn ${selectedAccountCharId === c.id ? 'gold' : 'dark'} small" type="button" data-account-choose="${esc(c.id)}">${selectedAccountCharId === c.id ? '✅ Ficha escolhida' : '▶ Continuar com esta'}</button>
+        <button class="btn gold small" type="button" data-account-choose="${esc(c.id)}">▶ Continuar com este</button>
+        <button class="btn dark small" type="button" data-account-download="${esc(c.id)}">💾 Baixar ficha</button>
         <button class="btn dark small" type="button" data-account-replace-create="${esc(c.id)}">✏️ Substituir criando</button>
         <button class="btn dark small" type="button" data-account-replace-import="${esc(c.id)}">📥 Substituir importando</button>
         <button class="btn dark small danger" type="button" data-account-delete="${esc(c.id)}">🗑️ Apagar esta ficha</button>
@@ -224,10 +296,9 @@ function renderAccountSheets() {
   list.querySelectorAll('[data-account-choose]').forEach((b) => b.onclick = () => {
     selectedAccountCharId = b.dataset.accountChoose;
     accountSheetAction = null; replaceAccountCharId = null;
-    renderAccountSheets();
-    const c = accountSheetsCache.find((x) => x.id === selectedAccountCharId);
-    $('#accountSheetsStatus').textContent = `✅ ${c?.name || 'Ficha'} escolhida. Agora toque no botão de entrar/criar sala abaixo.`;
+    $('#enterBtn').click(); // continua direto com o personagem escolhido
   });
+  list.querySelectorAll('[data-account-download]').forEach((b) => b.onclick = () => downloadAccountSheet(b.dataset.accountDownload));
   list.querySelectorAll('[data-account-replace-create]').forEach((b) => b.onclick = () => startAccountSheet('create', b.dataset.accountReplaceCreate));
   list.querySelectorAll('[data-account-replace-import]').forEach((b) => b.onclick = () => startAccountSheet('import', b.dataset.accountReplaceImport));
   list.querySelectorAll('[data-account-delete]').forEach((b) => b.onclick = () => deleteAccountSheet(b.dataset.accountDelete));
@@ -267,6 +338,7 @@ async function deleteAccountSheet(charId) {
   } catch (e) { $('#accountSheetsStatus').textContent = e.message; }
 }
 $('#accountSheetsBtn').onclick = fetchAccountSheets;
+$('#myCharactersBackBtn').onclick = () => { selectedAccountCharId = null; setEntryMode('account'); };
 $('#accountNewCreateBtn').onclick = () => startAccountSheet('create');
 $('#accountNewImportBtn').onclick = () => startAccountSheet('import');
 let importFileDataUrl = '';
@@ -398,6 +470,11 @@ $('#enterBtn').onclick = () => {
   } else if (!$('#sheetPassword').value.trim()) {
     $('#loginError').textContent = 'Digite a senha da sua conta.';
     return;
+  } else if (!selectedAccountCharId) {
+    // Login primeiro: confere nome+senha e abre "Meus personagens" para
+    // escolher/continuar — nunca entra numa ficha qualquer sem mostrar.
+    fetchAccountSheets();
+    return;
   }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws`);
@@ -476,18 +553,26 @@ function onMessage(m) {
   }
   if (m.type === 'account_sheets_choice') {
     accountSheetsCache = m.sheets || [];
-    setEntryMode('account');
-    renderAccountSheets();
-    $('#loginError').textContent = m.text;
+    entryMode = 'account';
+    showMyCharacters();
+    $('#accountSheetsStatus').textContent = m.text;
     return;
   }
   if (m.type === 'error') { $('#loginError').textContent = m.text; toast(m.text);
     if (state?.phase === 'lobby') { startRequested = false; const b = $('#startBtn'); b.disabled = false; b.textContent = '▶ Começar narração para todos'; } }
   if (m.type === 'left_room') { finishLeaveRoom(m.text); return; }
+  if (m.type === 'resume_failed') {
+    clearSession(); me = null;
+    $('#loginScreen').hidden = false; $('#tableScreen').hidden = true;
+    $('#loginError').textContent = m.text;
+    toast(m.text);
+    return;
+  }
   if (m.type === 'joined') {
     leavingRoom = false;
     me = m;
-    $('#loginScreen').hidden = true; $('#campaignScreen').hidden = false; $('#tableScreen').hidden = true;
+    saveSession(m);
+    $('#loginScreen').hidden = true; $('#tableScreen').hidden = false; // Beta 1.3: login/ficha -> direto na saga de Pedra Alta, sem tela de campanhas
     $('#roomCodeLabel').textContent = m.code;
     history.replaceState(null, '', `?sala=${m.code}`);
   }
@@ -908,15 +993,35 @@ if (sendCombatBtn) sendCombatBtn.onclick = () => { voiceCombat?.stop(); let t = 
   if (combatActorTab === 'pet' && myPet && entry?.kind !== 'pet' && !t.toLowerCase().includes(myPet.name.toLowerCase()))
     t = `${myPet.name}, ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
   send({ type:'action', text: t }); $('#combatActionText').value = ''; };
-$('#startCombatBtn').onclick = () => { if (confirm('Entrar em combate agora? Vocês também podem tentar conversar, intimidar, se esconder ou fugir pela caixa de ação.')) send({ type:'start_combat' }); };
+// Sugestão/cartão nunca apaga texto já digitado sem aviso: confirma antes
+// de substituir; cancelar mantém o texto do jogador intacto.
+function fillActionBox(box, text) {
+  if (!box) return;
+  const current = box.value.trim();
+  if (current && current !== String(text || '').trim()
+      && !confirm('Você já escreveu uma ação. Substituir pelo texto sugerido?\n\nCancelar mantém o que você digitou.')) {
+    box.focus(); return;
+  }
+  box.value = text; box.focus();
+}
+// Enter e Ctrl+Enter enviam; Shift+Enter quebra linha.
+function wireEnterToSend(boxId, btnId) {
+  const box = document.getElementById(boxId), btn = document.getElementById(btnId);
+  if (!box || !btn) return;
+  box.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.isComposing) return;
+    ev.preventDefault();
+    btn.click();
+  });
+}
+wireEnterToSend('actionText', 'sendActionBtn');
+wireEnterToSend('combatActionText', 'sendCombatActionBtn');
+wireEnterToSend('askText', 'askBtn');
 $('#copyInvite').onclick = async () => {
   const link = `${location.origin}${location.pathname}?sala=${me.code}`;
   try { await navigator.clipboard.writeText(`Entra na nossa mesa de RPG! Link: ${link} · Código da sala: ${me.code}`); toast('Convite copiado!'); }
   catch { toast(`Link: ${link} · Código: ${me.code}`); }
 };
-let enteredTable = false;
-const enterTableBtn = document.getElementById('enterTableBtn');
-if (enterTableBtn) enterTableBtn.onclick = () => { enteredTable = true; lastCampaignSig = ''; if (state) render(); };
 // 🚪 Sair da sala (Configurações): confirma, o servidor salva a ficha e
 // confirma de volta; aí o cliente limpa a sessão e volta à tela inicial
 // sem apagar personagem. Se a confirmação não vier, sai mesmo assim —
@@ -932,9 +1037,10 @@ function finishLeaveRoom(message) {
   window.MesaSound?.stop?.();
   const socket = ws; ws = null;
   if (socket) { socket.onclose = null; socket.onmessage = null; try { socket.close(); } catch {} }
+  clearSession();
   me = null; state = null; pendingJoin = null; hostSaves = null;
   selectedAccountCharId = null; accountSheetAction = null; replaceAccountCharId = null; accountSheetsCache = [];
-  enteredTable = false; startRequested = false;
+  startRequested = false;
   expandedChars = null; charFilter = ''; editingSheetId = null; lastCampaignSig = '';
   document.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
   document.querySelectorAll('.leave-room-btn').forEach((b) => {
@@ -943,7 +1049,7 @@ function finishLeaveRoom(message) {
   });
   setEntryMode('account');
   if (code) { setMode('join'); $('#roomCode').value = code; }
-  $('#loginScreen').hidden = false; $('#campaignScreen').hidden = true; $('#tableScreen').hidden = true;
+  $('#loginScreen').hidden = false; $('#tableScreen').hidden = true;
   history.replaceState(null, '', code ? `?sala=${code}` : location.pathname);
   window.scrollTo({ top: 0, behavior: 'smooth' });
   toast(message || 'Você saiu da sala. Sua ficha ficou salva — volte quando quiser com seu login e senha.');
@@ -1041,10 +1147,14 @@ function artImgAttrs(art, fallback, expectedRatio = 1) {
   return `src="${esc(fb)}" data-generated-src="${esc(art)}" data-art-fallback="${esc(fb)}" data-art-ratio="${expectedRatio}"`;
 }
 function hydrateGeneratedImages() {
+  document.querySelectorAll('img.pet-fallback-art').forEach((img) => {
+    if (/\/api\/generated-image\/|image\.pollinations\.ai/.test(img.getAttribute('src') || ''))
+      img.classList.remove('pet-fallback-art');
+  });
   document.querySelectorAll('img[data-generated-src]').forEach((img) => {
     const url = img.dataset.generatedSrc;
     if (!url || img.dataset.hydrating) return;
-    if (generatedImageCache.get(url) === true) { img.src = url; img.removeAttribute('data-generated-src'); return; }
+    if (generatedImageCache.get(url) === true) { img.src = url; img.classList.remove('pet-fallback-art'); img.removeAttribute('data-generated-src'); return; }
     if (generatedImageCache.get(url) === false) { img.removeAttribute('data-generated-src'); return; }
     img.dataset.hydrating = '1';
     const ratio = Number(img.dataset.artRatio) || 1;
@@ -1059,7 +1169,7 @@ function hydrateGeneratedImages() {
       generatedImageCache.set(url, valid);
       if (!valid) return; // placeholder/rate limit: nunca entra na tela
       document.querySelectorAll('img[data-generated-src]').forEach((el) => {
-        if (el.dataset.generatedSrc === url) { el.src = url; el.removeAttribute('data-generated-src'); }
+        if (el.dataset.generatedSrc === url) { el.src = url; el.classList.remove('pet-fallback-art'); el.removeAttribute('data-generated-src'); }
       });
     };
     preload.onerror = () => { clearTimeout(timer); generatedImageCache.set(url, false); };
@@ -1087,16 +1197,6 @@ function render() {
   const myChar = state.characters[myPlayer?.charId];
   $('#meLabel').textContent = `${myPlayer?.name} (${myChar?.name})${isHost() ? ' · anfitrião' : ''}`;
   $('#objective').textContent = state.scene?.objective || '—';
-  const combatBtn = $('#startCombatBtn');
-  if (combatBtn) {
-    const available = !!state.combatAvailable;
-    combatBtn.disabled = !available;
-    combatBtn.textContent = available ? '⚔️ Entrar em combate'
-      : `⚔️ ${state.combatUnavailableReason || 'Sem inimigos por perto'}`;
-    combatBtn.title = available
-      ? 'Ameaça presente na cena: entrar em combate agora'
-      : 'O botão só habilita quando o narrador apresentar ameaça/inimigo por perto. Atacar alguém presente por escrito continua possível, com consequências.';
-  }
   // Quadro de cena: imagem gerada pela IA do jogo (cache no servidor),
   // com fallback local se o serviço de imagem falhar/demorar.
   const sceneImg = $('#sceneImage');
@@ -1136,10 +1236,10 @@ function render() {
     sceneImg.hidden = showingPortraits;
     $('#sceneFigure')?.classList.toggle('has-npc-portrait', showingPortraits);
     portraitBox.innerHTML = showingPortraits ? scenePortraits.map((p) => `
-      <figure class="scene-portrait kind-${esc(p.kind || 'npc')}">
-        <img ${artImgAttrs(p.art, p.artFallback || '/cena-vila.jpg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
-          style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
-          onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}'">
+      <figure class="scene-portrait kind-${esc(p.kind || 'npc')}${p.kind === 'pet' ? ' pet-portrait' : ''}">
+        <img class="${p.kind === 'pet' && p.petFallback ? 'pet-fallback-art' : ''}" ${artImgAttrs(p.art, p.artFallback || '/cena-vila.jpg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
+          style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? (p.kind === 'pet' ? 42 : 18)}%"
+          onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}';${p.kind === 'pet' ? "this.classList.add('pet-fallback-art')" : ''}">
         <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}
         ${isHost() && (p.kind === 'npc' || p.kind === 'creature') && p.id && !String(p.id).startsWith('player-')
           ? `<button class="btn dark small" type="button" data-npc-photo="${esc(p.id)}" data-npc-name="${esc(p.name)}" title="Enviar foto manual deste NPC (enquadrada automaticamente)">📷 Foto manual</button>` : ''}
@@ -1148,17 +1248,19 @@ function render() {
   }
   const imgActions = $('#sceneImageActions');
   if (imgActions) {
-    const generated = isHost() ? [
-      ...(scenePortraits.filter((x) => x.generated && x.imageKey)
-        .map((x) => ({ key: x.imageKey, name: x.name }))),
-      ...(state.scene?.imageGeneratedKey
+    const myCharId = state.players[me.playerId]?.charId;
+    const generated = [
+      ...(scenePortraits.filter((x) => x.generated && x.imageKey
+        && (isHost() || (x.kind === 'pet' && x.charId === myCharId)))
+        .map((x) => ({ key: x.imageKey, name: x.name, ownPet: x.kind === 'pet' && x.charId === myCharId }))),
+      ...(isHost() && state.scene?.imageGeneratedKey
         ? [{ key: state.scene.imageGeneratedKey, name: `cenário (${state.scene.title || 'cena'})` }] : []),
-    ] : [];
+    ];
     imgActions.hidden = !generated.length;
     imgActions.innerHTML = generated.map((x) => `
       <span class="muted small">🖼️ ${esc(x.name)}:</span>
-      <button class="btn dark small" type="button" data-approve-image="${x.key}">✅ Imagem boa (guardar)</button>
-      <button class="btn dark small" type="button" data-regenerate-image="${x.key}">🔄 Gerar outra</button>`).join('');
+      ${isHost() ? `<button class="btn dark small" type="button" data-approve-image="${x.key}">✅ Imagem boa (guardar)</button>` : ''}
+      <button class="btn dark small" type="button" data-regenerate-image="${x.key}">🔄 Gerar outra${x.ownPet ? ' do meu pet' : ''}</button>`).join('');
     portraitBox.querySelectorAll('[data-npc-photo]').forEach((b) => b.onclick = () =>
       pickNpcPhoto(b.dataset.npcPhoto, b.dataset.npcName));
     imgActions.querySelectorAll('[data-approve-image]').forEach((b) => b.onclick = () => {
@@ -1198,7 +1300,7 @@ function render() {
         `<button class="btn dark small" data-suggestion="${esc(s)}" type="button">💡 ${esc(s)}</button>`).join('')
       : '';
     document.querySelectorAll('[data-suggestion]').forEach((b) => b.onclick = () => {
-      $('#actionText').value = b.dataset.suggestion; $('#actionText').focus();
+      fillActionBox($('#actionText'), b.dataset.suggestion);
     });
   }
   if ($('#sceneSuggestionsLabel'))
@@ -1258,21 +1360,11 @@ function render() {
   if ($('#mapIntro') && camp) $('#mapIntro').innerHTML =
     `Campanha <strong>${esc(camp.title)}</strong> em <strong>${esc(camp.place)}, ${esc(camp.region)}</strong>. Toque no mapa para ampliar.`;
   document.body.dataset.phase = state.phase || 'lobby';
-  // Fluxo: login -> página só de escolher a campanha -> mesa minimalista.
-  // Se a campanha já começou (reconexão), entra direto na mesa. Na mesa, o
-  // catálogo passa a viver em Configurações (trocar/salvar depois).
-  if (state.phase !== 'lobby') enteredTable = true;
-  $('#campaignScreen').hidden = enteredTable;
-  $('#tableScreen').hidden = !enteredTable;
-  const campaignBoxEl = $('#campaignBox'), configSlot = $('#configCampaignSlot');
-  if (campaignBoxEl && configSlot) {
-    const target = enteredTable ? configSlot : document.querySelector('.campaign-pick-wrap');
-    if (campaignBoxEl.parentElement !== target) {
-      if (enteredTable) target.appendChild(campaignBoxEl);
-      else target.insertBefore(campaignBoxEl, $('#enterTableBtn'));
-      lastCampaignSig = '';
-    }
-  }
+  // Beta 1.3: depois do login/escolha da ficha, entra DIRETO na mesa e na
+  // saga infinita de Pedra Alta. Não existe tela/grade de campanhas nem
+  // capítulos futuros selecionáveis; em Configurações ficam só a missão
+  // atual, o histórico de missões concluídas e os saves da saga.
+  $('#tableScreen').hidden = false;
   if ($('#gameCampaignLine') && camp) $('#gameCampaignLine').textContent = `Campanha de D&D · ${camp.title}`;
   if ($('#gameCampaignDesc') && camp) $('#gameCampaignDesc').textContent = camp.description;
   const startRow = $('#gameStartRow');
@@ -1391,7 +1483,7 @@ function render() {
   renderLevelCards(myPlayer);
   hydrateGeneratedImages(); // gerada só entra validada; placeholder fica na reserva
 }
-// ---------- Finalizar missão / próxima campanha ----------
+// ---------- Finalizar missão / próxima missão da saga ----------
 function renderMissionBox() {
   const box = $('#missionBox'); if (!box || !state) return;
   const mission = state.mission || {};
@@ -1465,39 +1557,49 @@ function renderMissionBox() {
   box.innerHTML = `${social}${seals}${genHtml}${npcHtml}${sideHtml}`;
   wireSide();
 }
-// ---------- Escolher campanha + salvar/continuar ----------
-// Depois do login/personagem: catálogo de histórias. O anfitrião escolhe,
-// salva e continua; os jogadores veem a campanha escolhida e as salvas.
+// ---------- Saga de Pedra Alta: missão atual + histórico + saves ----------
+// Beta 1.3: nada de grade de campanhas/capítulos selecionáveis. Depois do
+// login/ficha o grupo entra direto na saga infinita; aqui (Configurações)
+// aparecem só a missão atual do grupo, continuar/próxima missão quando
+// aplicável, o histórico de missões concluídas e os saves. Missões
+// seguintes são geradas pela saga — capítulos futuros não são cards.
 let lastCampaignSig = '';
 function renderCampaignBox() {
-  const box = $('#campaignBox'); if (!box || !state?.scene?.campaigns) return;
-  const selected = state.scene.campaign, host = isHost(), started = state.phase !== 'lobby';
+  const box = $('#campaignBox'); if (!box || !state?.scene?.campaign) return;
+  const current = state.scene.campaign, host = isHost();
+  const mission = state.mission || {};
   const snaps = host ? (hostSaves?.snapshots || []) : [];
-  const completedIds = (state.mission?.completedCampaigns || state.story?.completedCampaigns || []).map((x) => x.id).join(',');
-  const sig = [selected.id, state.phase, host, enteredTable, completedIds, state.mission?.finished, snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
+  const completed = mission.completedMissions || [];
+  const completedIds = completed.map((x) => x.id || x.title).join(',');
+  const sig = [current.id, state.phase, host, completedIds, mission.finished, mission.objectiveDone,
+    mission.generatedMission?.id || '', snaps.map((x) => x.id + ':' + x.createdAt).join(',')].join('|');
   if (sig === lastCampaignSig) return; // não apaga o que o anfitrião está digitando
   lastCampaignSig = sig;
-  const cards = state.scene.campaigns.map((c, chapterIdx) => `
-    <article class="campaign-card ${c.id === selected.id ? 'selected' : ''}">
-      <img src="${esc(c.cover)}" alt="Capa da campanha ${esc(c.title)}" loading="lazy">
-      <div class="campaign-card-body">
-        <h4>Capítulo ${chapterIdx + 1}: ${esc(c.title)} ${c.id === selected.id ? '<span class="badge-up">📖 capítulo atual da saga</span>' : ''} ${(state.mission?.completedCampaigns || []).some((x) => x.id === c.id) ? '<span class="badge-up">✅ finalizada</span>' : ''}</h4>
-        <p>${esc(c.description)}</p>
-        <p class="campaign-meta">🎭 ${esc(c.tone.join(' · '))}<br>📈 ${esc(c.levels)} · ⏳ ${esc(c.duration)}<br>
-        🗺️ ${esc(c.place)}, ${esc(c.region)}<br>🎯 <strong>Objetivo:</strong> ${esc(c.objective)}<br>🏆 ${esc(c.reward)}</p>
-        ${host
-          ? (c.id === selected.id
-            ? '<button class="btn dark small" type="button" disabled>✓ Escolhida</button>'
-            : `<button class="btn gold small" type="button" data-choose-campaign="${esc(c.id)}" data-title="${esc(c.title)}">${started ? 'Trocar para esta campanha' : '▶ Escolher esta campanha'}</button>`)
-          : `<p class="muted small">${c.id === selected.id ? 'É esta que vocês vão jogar.' : 'O anfitrião escolhe a campanha.'}</p>`}
-      </div>
-    </article>`).join('');
-  const savedHtml = !enteredTable ? '' : host ? `
-    <h4>💾 Campanhas salvas / em andamento</h4>
+  const status = mission.finished
+    ? '✅ Missão finalizada — a próxima nasce das consequências desta.'
+    : mission.objectiveDone
+      ? '🎯 Objetivo principal cumprido — finalize quando o grupo decidir.'
+      : state.phase === 'lobby'
+        ? '⏳ Aguardando todos ficarem prontos para começar/continuar.'
+        : '▶️ Missão em andamento.';
+  const actionHtml = host
+    ? (mission.finished
+      ? `<button class="btn gold" id="sagaNextMissionBtn" type="button">➡️ Próxima missão</button>`
+      : mission.objectiveDone
+        ? `<button class="btn gold" id="sagaFinishMissionBtn" type="button">🏁 Finalizar missão</button>`
+        : `<button class="btn gold" id="sagaContinueBtn" type="button">▶️ Continuar missão</button>`)
+    : `<button class="btn gold" id="sagaContinueBtn" type="button">▶️ Continuar missão</button>
+       <p class="muted small">Finalizar e avançar para a próxima missão é com o anfitrião, quando o grupo decidir.</p>`;
+  const historyHtml = completed.length
+    ? `<h4>🏆 Histórico de missões concluídas</h4>
+       <ul class="saga-history">${completed.map((x) => `<li>✅ ${esc(x.title)} — finalizada</li>`).join('')}</ul>`
+    : '<p class="muted small">🏆 Nenhuma missão concluída ainda — a primeira é a dos goblins de Pedra Alta.</p>';
+  const savedHtml = host ? `
+    <h4>💾 Saves da saga / em andamento</h4>
     <p class="muted small">Saiu no meio? Salve e continue depois exatamente de onde parou — cena, objetivo,
     descobertas, NPCs, correções aprendidas, fichas/XP e turno — <strong>mesmo em sala nova</strong>.
     ⚠️ Na hospedagem gratuita, um reinício/redeploy pode apagar os saves do servidor:
-    exporte o save em arquivo e guarde no seu computador para não perder a campanha.</p>
+    exporte o save em arquivo e guarde no seu computador para não perder a saga.</p>
     <div class="row wrap">
       <input id="campaignSaveName" placeholder="Nome do save (opcional — ex.: antes da dungeon)" maxlength="80">
       <button class="btn gold" id="saveCampaignBtn" type="button">💾 Salvar campanha</button>
@@ -1517,26 +1619,39 @@ function renderCampaignBox() {
           <button class="btn dark small" type="button" data-snap-export="${x.id}">⬇️ Exportar</button>
           <button class="btn dark small danger" type="button" data-snap-delete="${x.id}" data-name="${esc(x.name)}">🗑️ Apagar</button>
         </div></div>`).join('')
-      : '<p class="muted small">Nenhuma campanha salva ainda. Use “Salvar campanha” antes de sair.</p>'}`
-    : `<p class="muted small">💾 O anfitrião pode salvar a campanha e continuar depois de onde parou, mesmo em sala nova.</p>`;
-  box.innerHTML = `<h3>📚 Saga contínua de Pedra Alta — capítulos</h3>
-    <p class="muted">${host
-      ? (started ? 'A campanha já começou: trocar reinicia a história, mas mantém fichas e XP (pede confirmação).'
-                 : 'Uma saga só, contínua e infinita, sem teto de nível: cada capítulo nasce das consequências do anterior. O fluxo normal é 🏁 Finalizar missão → ➡️ Próxima missão; aqui o anfitrião só revisita capítulos.')
-      : `Campanha da mesa: <strong>${esc(selected.title)}</strong> (${esc(selected.region)}). O anfitrião escolhe e salva.`}</p>
-    <div class="campaign-grid">${cards}</div>${savedHtml}`;
-  box.querySelectorAll('[data-choose-campaign]').forEach((b) => b.onclick = () => {
-    if (started && !confirm(`Trocar para "${b.dataset.title}"? A história atual reinicia, mas fichas e XP são mantidos.`)) return;
-    lastCampaignSig = '';
-    send({ type: 'choose_campaign', campaignId: b.dataset.chooseCampaign, confirm: started });
-    toast(`📖 Capítulo "${b.dataset.title}" escolhido!`);
-  });
+      : '<p class="muted small">Nenhum save da saga ainda. Use “Salvar campanha” antes de sair.</p>'}`
+    : `<p class="muted small">💾 O anfitrião pode salvar a saga e continuar depois de onde parou, mesmo em sala nova.</p>`;
+  box.innerHTML = `<h3>📖 Saga infinita de Pedra Alta</h3>
+    <p class="muted">Uma história só, contínua e sem teto de nível. Não há campanhas para escolher:
+    a missão atual é a do grupo, e as seguintes são geradas das consequências, com os mesmos
+    personagens, pets, reputação, relacionamentos e memória.</p>
+    <div class="saga-current">
+      <img src="${esc(current.cover)}" alt="Cena da missão atual: ${esc(current.title)}" loading="lazy">
+      <div>
+        <h4>🎯 Missão atual: ${esc(mission.generatedMission?.title || current.title)}</h4>
+        <p>${esc(current.description)}</p>
+        <p class="campaign-meta">🗺️ ${esc(current.place)}, ${esc(current.region)}<br>
+        🎯 <strong>Objetivo:</strong> ${esc(mission.generatedMission?.objective || current.objective)}<br>
+        🏆 ${esc(current.reward)}<br>${esc(status)}</p>
+        <div class="row wrap">${actionHtml}</div>
+      </div>
+    </div>
+    ${historyHtml}${savedHtml}`;
+  const cont = $('#sagaContinueBtn');
+  if (cont) cont.onclick = () => {
+    document.querySelector('#tabs .tab[data-tab="campanha"]')?.click();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const fin = $('#sagaFinishMissionBtn');
+  if (fin) fin.onclick = () => { if (confirm('Finalizar a missão agora? O Mestre narra o encerramento e XP/recompensa entram nas fichas.')) send({ type: 'finish_mission' }); };
+  const next = $('#sagaNextMissionBtn');
+  if (next) next.onclick = () => { if (confirm('Ir para a próxima missão da saga? Personagens, pets, reputação e memória continuam.')) { lastCampaignSig = ''; send({ type: 'next_mission' }); } };
   const saveBtn = $('#saveCampaignBtn');
   if (saveBtn) saveBtn.onclick = () => {
     const name = $('#campaignSaveName')?.value.trim();
     lastCampaignSig = '';
     hostSave('snapshot_create', { name: name || undefined });
-    toast('💾 Salvando a campanha…');
+    toast('💾 Salvando a saga…');
   };
   const expBtn = $('#exportCampaignBtn');
   if (expBtn) expBtn.onclick = () => hostSave('snapshot_export', {});
@@ -1550,7 +1665,7 @@ function renderCampaignBox() {
         const data = JSON.parse(await f.text());
         lastCampaignSig = '';
         hostSave('snapshot_import', { data });
-        toast('📂 Importando save da campanha…');
+        toast('📂 Importando save da saga…');
       } catch { toast('Arquivo inválido: escolha o JSON exportado pela mesa.'); }
     };
   }
@@ -1771,10 +1886,23 @@ function xpBarHtml(c) {
     ${info.canLevelUp ? '<span class="badge-up">📈 JÁ PODE SUBIR DE NÍVEL</span>' : info.nextAt ? `<span class="muted">· faltam ${info.missing} XP</span>` : ''}</p>
     <div class="xpbar"><i style="width:${pct}%"></i></div>`;
 }
-function featuresHtml(features, title) {
+function featuresHtml(features, title, currentLevel = null) {
   if (!features?.length) return '';
-  return `<h4>${title}</h4>` + features.map((f) =>
-    `<details class="feature"><summary><strong>${esc(f.name)}</strong> <span class="muted small">nível ${f.level}</span></summary><p>${esc(f.desc)}</p></details>`).join('');
+  // Sem duplicar: mesma habilidade uma vez só (a mais antiga vale).
+  const seen = new Set(), unique = [];
+  for (const f of features) {
+    const key = `${String(f.name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()}|${f.level}`;
+    if (seen.has(key)) continue;
+    seen.add(key); unique.push(f);
+  }
+  const item = (f) => `<details class="feature"><summary><strong>${esc(f.name)}</strong> <span class="muted small">${currentLevel && f.level === currentLevel ? `ganhou no nível ${f.level}` : `desde o nível ${f.level}`}${currentLevel && f.level < currentLevel ? ' · continua valendo' : ''}</span></summary><p>${esc(f.desc)}</p></details>`;
+  if (!currentLevel || currentLevel <= 1)
+    return `<h4>${title}</h4>` + unique.map(item).join('');
+  const gained = unique.filter((f) => f.level === currentLevel);
+  const older = unique.filter((f) => f.level !== currentLevel);
+  return `<h4>${title}</h4>`
+    + (gained.length ? `<h5>✨ Ganhas neste nível (nível ${currentLevel})</h5>` + gained.map(item).join('') : '')
+    + (older.length ? `<h5>📚 De níveis anteriores — continuam valendo</h5>` + older.map(item).join('') : '');
 }
 
 // ---------- Lista compacta de fichas (organizada p/ muita gente) ----------
@@ -1931,7 +2059,7 @@ function petCardHtml(c, mine) {
   return `<div class="pet-box">
     <h4>🐾 Pet na mesma ficha — ${esc(pet.icon)} ${esc(pet.name)} <span class="muted small">${esc(pet.species)} · nível ${pet.level} (sobe junto com ${esc(c.name)}) · ${esc(pet.role)}</span></h4>
     <div class="pet-head">
-      <img class="pet-photo" src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" style="object-position:${pet.photoFocus?.x ?? 50}% ${pet.photoFocus?.y ?? 35}%" onerror="this.onerror=null;this.src='/pet.svg'">
+      <img class="pet-photo ${pet.photo?.startsWith('data:image/') ? '' : 'pet-fallback-art'}" src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" style="object-position:${pet.photoFocus?.x ?? 50}% ${pet.photoFocus?.y ?? 42}%" onerror="this.onerror=null;this.src='/pet.svg'">
       <div>
         <p><strong>${pet.hp}/${pet.maxHp} PV</strong>${pet.unconscious ? ' · 💤 <strong>inconsciente</strong> (não morreu — descanso/cura acorda)' : ''} · CA ${pet.ac} · Ataque ${esc(pet.attack.name)} ${signed(pet.attack.bonus)}, dano 1d${pet.attack.dice}+${pet.attack.dmgBonus}</p>
         <span class="hpbar pet-hpbar"><i style="width:${pet.maxHp ? Math.max(0, pet.hp / pet.maxHp * 100) : 0}%"></i></span>
@@ -1959,12 +2087,55 @@ function petCardHtml(c, mine) {
     </div>` : ''}
   </div>`;
 }
+async function compressPetPhoto(file) {
+  // Foto de pet (Beta 1.5): recorte QUADRADO em alta qualidade centrado na
+  // cabeça do animal. Antes a imagem inteira era espremida no teto de
+  // tamanho e exibida com corte — cabeça fora do centro e pouca nitidez.
+  // Agora: quadrado de até 1200px, cabeça no centro levemente acima do
+  // meio, JPEG de qualidade alta descendo só até caber no teto do servidor.
+  const bmp = await createImageBitmap(file);
+  try {
+    let cx = bmp.width / 2, cy = bmp.height * 0.42;
+    try {
+      if (window.FaceDetector) {
+        const faces = await new FaceDetector({ fastMode: true, maxDetectedFaces: 5 }).detect(bmp);
+        if (faces?.length) {
+          const b = faces.sort((a, b2) => (b2.boundingBox.width * b2.boundingBox.height)
+            - (a.boundingBox.width * a.boundingBox.height))[0].boundingBox;
+          cx = b.x + b.width / 2; cy = b.y + b.height / 2;
+        }
+      }
+    } catch {}
+    const side = Math.min(bmp.width, bmp.height);
+    const sx = Math.max(0, Math.min(bmp.width - side, cx - side / 2));
+    const sy = Math.max(0, Math.min(bmp.height - side, cy - side * 0.42));
+    const MAX_CHARS = 430000; // teto do servidor: 450000
+    let best = '';
+    for (const size of [1200, 1080, 960, 900, 800, 720]) {
+      if (size > side && best) continue;
+      const out = Math.min(size, side);
+      const canvas = document.createElement('canvas');
+      canvas.width = out; canvas.height = out;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, sx, sy, side, side, 0, 0, out, out);
+      for (const q of [0.92, 0.9, 0.88, 0.85]) {
+        const data = canvas.toDataURL('image/jpeg', q);
+        if (!best) best = data;
+        if (data.length <= MAX_CHARS) return data;
+        if (data.length < best.length) best = data;
+      }
+    }
+    return best;
+  } finally { bmp.close?.(); }
+}
 function readPetPhoto(input, done) {
   const file = input?.files?.[0];
   if (!file) { done('', null); return; }
-  // Mesmo fluxo da foto do jogador: comprime e detecta o rosto do animal
-  // no navegador para enquadrar o círculo no focinho/rosto.
-  pickPhoto(file, (photo, focus) => done(photo, focus));
+  if (!file.type.startsWith('image/')) { toast('Escolha um arquivo de imagem para a foto do pet.'); done('', null); return; }
+  compressPetPhoto(file)
+    .then((photo) => done(photo, { x: 50, y: 42 }))
+    .catch(() => pickPhoto(file, (photo) => done(photo, { x: 50, y: 42 })));
 }
 function bindPetButtons() {
   document.querySelectorAll('[data-adopt-pet]').forEach((b) => {
@@ -2048,7 +2219,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
     <h4>Perícias</h4>
     <div class="skill-list">${(c.skills || []).map((s) =>
       `<span class="${s.proficient ? 'skill-prof' : 'muted'}">${s.proficient ? '●' : '○'} ${esc(s.name)} ${signed(s.bonus)}</span>`).join('')}</div>
-    ${featuresHtml(c.features, 'Habilidades')}
+    ${featuresHtml(c.features, 'Todas as habilidades', c.level)}
     ${c.spellDetails?.length ? `<h4>✨ Magias${c.spellcastingDerived?.class ? ` — ${esc(c.spellcastingDerived.class)}` : ''}${c.spellcastingDerived?.saveDc != null ? ` · CD ${c.spellcastingDerived.saveDc} · ataque ${signed(c.spellcastingDerived.attackBonus)}` : ''}</h4>
       <ul class="sheet-list">${c.spellDetails.map((x) => `<li><strong>${esc(x.name)}</strong>${x.prepared === false ? ' <span class="muted small">(não preparada)</span>' : ''}${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).length
         ? `<br><span class="muted small">${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).map(esc).join(' · ')}</span>` : ''}</li>`).join('')}</ul>`
@@ -2229,7 +2400,7 @@ function renderLevelCards(myPlayer) {
   $('#levelCards').innerHTML = levelChars.map((c) => {
     const p = c.nextLevelPreview, mine = c.ownerId === me.playerId;
     if (!p) return `<div class="card char-card">${avatar(c, 'char-portrait')}<h3>${esc(c.name)} — nível ${c.level}</h3>
-      ${xpBarHtml(c)}<p>♾️ A saga não tem teto de nível: continue ganhando XP.</p>${featuresHtml(c.features, 'Habilidades')}</div>`;
+      ${xpBarHtml(c)}<p>♾️ A saga não tem teto de nível: continue ganhando XP.</p>${featuresHtml(c.features, 'Todas as habilidades', c.level)}</div>`;
     const choices = p.choices?.length ? `<h4>Escolha do nível ${p.level}</h4>` + p.choices.map((ch) =>
       `<label class="choice-card"><input type="radio" name="choice-${c.id}" value="${esc(ch.id)}" ${ch.recommended ? 'checked' : ''}>
         <span><strong>${esc(ch.name)}</strong>${ch.recommended ? ' <span class="badge-up">⭐ recomendado</span>' : ''}<br>
@@ -2245,9 +2416,9 @@ function renderLevelCards(myPlayer) {
       <p>PV ${c.hp}/${c.maxHp} → <strong>${c.maxHp + p.hpGain}/${c.maxHp + p.hpGain} (PV cheio — subir cura automaticamente)</strong> · Proficiência +${c.profBonus} → +${p.profBonus}
       ${p.resources?.length ? `<br>Recursos: ${p.resources.map((r) => `${esc(r.name)} ${esc(r.value)}`).join(' · ')}` : ''}</p>
       ${p.pet ? `<p>🐾 <strong>${esc(p.pet.icon)} ${esc(p.pet.name)}</strong> sobe junto para o nível ${p.pet.level}: PV máximo ${p.pet.maxHp}${p.pet.ability ? ` e libera <strong>${esc(p.pet.ability.name)}</strong> — ${esc(p.pet.ability.desc)}` : ''}</p>` : ''}
-      ${featuresHtml(p.features, `Habilidades novas no nível ${p.level}`)}
+      ${featuresHtml(p.features, `Habilidades novas no nível ${p.level}`, p.level)}
       ${choices}
-      ${featuresHtml(c.features, 'Habilidades atuais')}
+      ${featuresHtml(c.features, 'Todas as habilidades atuais', c.level)}
       <div class="row wrap">
         ${mine && p.canLevelUp ? `<button class="btn gold" data-levelup="${c.id}">📈 Subir para o nível ${p.level}</button>` : ''}
         ${mine && !p.canLevelUp ? `<button class="btn dark" disabled>📈 Subir (faltam ${p.missing} XP)</button>` : ''}
@@ -2478,7 +2649,7 @@ function renderCombatActorTabs(myPlayer) {
     ❤️ ${myChar.hp}/${myChar.maxHp} PV · 🛡️ CA ${myChar.effectiveAc ?? myChar.ac}<br>
     <span class="muted small">Ataques: ${esc((myChar.attacks || []).map((a) => `${a.name} ${a.hit || ''} ${a.damage || ''}`).join(' · ') || myChar.attack?.name || '—')}<br>
     Habilidades: ${esc((myChar.features || []).slice(-4).map((f) => f.name).join(' · ') || '—')}</span></div></div>`;
-  const petPanel = pet ? `<div class="actor-tab-panel"><img src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" onerror="this.onerror=null;this.src='/pet.svg'">
+  const petPanel = pet ? `<div class="actor-tab-panel"><img class="${pet.photo?.startsWith('data:image/') ? '' : 'pet-fallback-art'}" src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" style="object-position:${pet.photoFocus?.x ?? 50}% ${pet.photoFocus?.y ?? 42}%" onerror="this.onerror=null;this.src='/pet.svg'">
     <div><strong>🐾 ${esc(pet.name)}</strong> · ${esc(pet.species)} nível ${pet.level}<br>
     ❤️ ${pet.hp}/${pet.maxHp} PV · 🛡️ CA ${pet.ac}<br>
     <span class="muted small">Ataque: ${esc(pet.attack?.name || '')} +${pet.attack?.bonus ?? ''} (d${pet.attack?.dice ?? ''}) · Especial: ${esc(pet.special?.name || '')}${pet.special?.available ? ' (pronto)' : ' (usado)'}<br>
@@ -2494,8 +2665,7 @@ function renderCombatActorTabs(myPlayer) {
     <p class="muted small">${combatActorTab === 'pet' ? `A ação abaixo comanda ${esc(pet?.name || 'o pet')}.` : 'A ação abaixo é do seu personagem.'} A aba abre sozinha na vez de cada um.</p>`;
   box.querySelectorAll('[data-actor-tab]').forEach((b) => b.onclick = () => { combatActorTab = b.dataset.actorTab; renderCombatActorTabs(myPlayer); });
   box.querySelectorAll('[data-pet-action]').forEach((b) => b.onclick = () => {
-    const t = document.getElementById('combatActionText');
-    if (t) { t.value = b.dataset.petAction; t.focus(); }
+    fillActionBox(document.getElementById('combatActionText'), b.dataset.petAction);
   });
   const sendBtn = document.getElementById('sendCombatActionBtn');
   if (sendBtn) sendBtn.textContent = combatActorTab === 'pet' && pet ? `Enviar ação do pet (${pet.name})` : 'Enviar ação do personagem';
@@ -2520,14 +2690,30 @@ function renderCombatGuide(myPlayer) {
     + (showTurn ? section(turnChar, '🎯 Vez agora de') : '');
   box.querySelectorAll('[data-guide-text]').forEach((b) => b.onclick = () => {
     const t = document.getElementById('combatActionText');
-    if (t) { t.value = b.dataset.guideText; t.focus(); t.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-    const a = document.getElementById('actionText'); if (a) a.value = b.dataset.guideText;
+    if (t) { fillActionBox(t, b.dataset.guideText); t.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    const a = document.getElementById('actionText');
+    if (a && !a.value.trim()) a.value = b.dataset.guideText;
   });
 }
 function renderCombat(myPlayer) {
   renderCombatActorTabs(myPlayer);
   const box = $('#combatBox');
-  if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">🤝 Quer ajuda? A qualquer momento, convide um NPC presente pelo nome na caixa de ação (ex.: “convido o Élio para vir conosco”) — ele pode aceitar, recusar ou cobrar pagamento/favor, entra no grupo e luta no turno dele. Limite de aliados para não virar exército.</p><p class="muted">Sem combate agora. Para brigar com alguém presente — NPC, jogador, pet ou aliado — clique no retrato dele no seletor de alvo 🎯 acima (ou escreva “ataco o Élio”). O botão “Entrar em combate” continua só com ameaça narrada pelo Mestre.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
+  if (!state.combat && state.encounterSpotted) {
+    const sp = state.encounterSpotted;
+    box.innerHTML = `<h3>👀 Inimigos avistados</h3>
+      <p class="notice">Vocês avistaram <strong>${esc(sp.label)}</strong> em ${esc(sp.place || 'área de perigo')} antes de serem vistos (Percepção ${sp.perception?.bestTotal} contra Furtividade ${sp.perception?.enemyTotal}). Vocês escolhem: atacar com vantagem (inimigos surpresos), observar/abordar ou fugir sem lutar.</p>
+      <div class="row wrap">
+        <button class="btn gold" id="encounterAttackBtn" type="button">⚔️ Atacar os avistados (vantagem)</button>
+        <button class="btn dark" id="encounterApproachBtn" type="button">🔭 Observar / abordar</button>
+        <button class="btn dark" id="encounterFleeBtn" type="button">🏃 Fugir sem lutar</button>
+      </div>
+      <p class="muted small">Para mirar num NPC presente, o seletor de alvo 🎯 continua valendo. Sem inimigo avistado, nenhum botão puxa bicho de qualquer lado: andando por mato/floresta/dungeon, o teste de Percepção decide quem avista primeiro — se o inimigo vencer, é emboscada e a CA de vocês vale na defesa.</p>`;
+    const ea = $('#encounterAttackBtn'); if (ea) ea.onclick = () => send({ type: 'encounter_attack' });
+    const ep = $('#encounterApproachBtn'); if (ep) ep.onclick = () => send({ type: 'encounter_approach' });
+    const ef = $('#encounterFleeBtn'); if (ef) ef.onclick = () => send({ type: 'encounter_flee' });
+    return;
+  }
+  if (!state.combat) { box.innerHTML = '<h3>⚔️ Combate</h3><p class="muted">🤝 Quer ajuda? A qualquer momento, convide um NPC presente pelo nome na caixa de ação (ex.: “convido o Élio para vir conosco”) — ele pode aceitar, recusar ou cobrar pagamento/favor, entra no grupo e luta no turno dele. Limite de aliados para não virar exército.</p><p class="muted">Sem combate agora. Para brigar com alguém presente — NPC, jogador, pet ou aliado — clique no retrato dele no seletor de alvo 🎯 acima (ou escreva “ataco o Élio”). Combate só começa de dois jeitos: vocês avistam o inimigo andando por área de perigo (👀 inimigos avistados aqui nesta aba, com teste de Percepção) ou caem numa emboscada — sem botão que puxe inimigo de qualquer lado.</p><p class="muted small">🎲 Sistema escalonado da mesa: quanto maior o d20, mais extravagante o feito e mais detalhes você percebe — 1 natural pune (tropeço, arma cai, tapa e desmaio no flerte errado), falha por pouco só erra, sucesso raspando custa, sucesso alto impressiona com vantagem narrativa e 20 é momento lendário com gore proporcional ao dano.</p>'; return; }
   const entry = state.combat.order[state.combat.idx];
   const myTurn = entry.kind === 'player' && entry.charId === myPlayer.charId && !entry.surprised;
   const ambush = state.combat.ambush;

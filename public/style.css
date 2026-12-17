@@ -217,18 +217,15 @@ legend{color:var(--gold2);font-family:Georgia,serif;padding:0 .4rem}
 #diceShape{background:linear-gradient(145deg,#e8bd63,#a97a2c);color:#241505}
 @media(max-width:640px){.narration{font-size:1.08rem}.card{padding:.95rem}}
 
-/* Catálogo de campanhas: cartões rústicos de madeira/couro/pergaminho */
+/* Saga de Pedra Alta (Beta 1.3): só missão atual + histórico, sem cards */
 .campaign-box h3{margin-top:.2rem}
-.campaign-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1rem;margin:.8rem 0}
-.campaign-card{border:1px solid #6b4a26;border-radius:14px;overflow:hidden;background:linear-gradient(165deg,#2c1e11,#20140b 70%);
-  box-shadow:inset 0 1px 0 rgba(232,189,99,.18),0 10px 28px rgba(0,0,0,.45);display:flex;flex-direction:column}
-.campaign-card.selected{border:2px solid var(--gold);box-shadow:0 0 0 4px rgba(201,151,63,.18),0 14px 36px rgba(0,0,0,.5)}
-.campaign-card img{width:100%;height:150px;object-fit:cover;display:block;border-bottom:2px solid #6b4a26}
-.campaign-card-body{padding:.85rem 1rem 1rem;display:flex;flex-direction:column;gap:.45rem;flex:1}
-.campaign-card-body h4{margin:.1rem 0;color:var(--gold2);font-family:Georgia,serif;font-size:1.12rem}
-.campaign-card-body p{margin:0;line-height:1.45}
+.saga-current{display:grid;grid-template-columns:minmax(180px,300px) 1fr;gap:1rem;align-items:start;margin:.8rem 0}
+.saga-current img{width:100%;height:190px;object-fit:cover;display:block;border:1px solid #b08d4f;border-radius:8px}
+.saga-current h4{margin:.1rem 0;color:#4a2f10;font-family:Georgia,serif;font-size:1.15rem}
+.saga-current p{margin:.35rem 0;line-height:1.45}
 .campaign-meta{color:var(--muted);font-size:.9rem;line-height:1.55}
-.campaign-card-body .btn{margin-top:auto;align-self:flex-start}
+.saga-history{margin:.4rem 0 1rem;padding-left:1.2rem;line-height:1.6}
+@media(max-width:640px){.saga-current{grid-template-columns:1fr}.saga-current img{height:160px}}
 #campaignSaveName{flex:1;min-width:230px}
 
 /* Entrada por voz: botão de microfone com estado "ouvindo" bem visível */
@@ -292,8 +289,6 @@ h1,h2,h3,h4,.serif{font-family:Georgia,"Palatino Linotype","Book Antiqua",serif;
 .login-card input,.login-card textarea,.login-card select{background:#fbf3dd;color:var(--ink);border:1px solid #8a6d3b}
 .char-choice{background:#fbf3dd;color:var(--ink);border-color:#8a6d3b}
 .char-choice.selected{background:#e9d9ae;border-color:#7a4a12}
-.campaign-card{background:#fbf3dd;color:var(--ink);border:1px solid #8a6d3b;border-radius:6px}
-.campaign-card .muted{color:var(--ink-soft)}
 
 /* ===== Aba de JOGO imersiva: cena + ação lado a lado, registro perto ===== */
 .game-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr);gap:1rem;align-items:start}
@@ -302,8 +297,8 @@ h1,h2,h3,h4,.serif{font-family:Georgia,"Palatino Linotype","Book Antiqua",serif;
 .game-side .card{margin:0 0 1rem}
 .game-log{margin-top:0}
 .scene-board{position:sticky;top:76px}
-/* Depois que a campanha começa, some a poluição: hero grande e catálogo
-   saem da aba de jogo (catálogo/saves vivem em Configurações). */
+/* Depois que a missão começa, some a poluição da aba de jogo
+   (missão atual/histórico/saves vivem em Configurações). */
 body[data-phase="playing"] #heroBox .seal,
 body[data-phase="playing"] #heroBox #sceneIntro,
 body[data-phase="playing"] #heroBox .pill-note,
@@ -318,7 +313,6 @@ body[data-phase="playing"] #heroBox h1,body[data-phase="order"] #heroBox h1{font
   .scene-figure img{max-height:34vh;object-fit:cover}
 }
 .card .narration,.card p,.card li{color:var(--ink)}
-.campaign-card h4{color:#4a2f10}
 .card .dm-answer{color:var(--ink)}
 
 /* ===== Fundo claro de manuscrito iluminado (pedido do Gabriel) =====
@@ -410,9 +404,6 @@ legend{color:#7a4a12}
 .badge-up,.badge-present{background:#e6efdb;border-color:#7fae4c;color:#3d6122}
 .badge-absent{background:#f1e3c2;border-color:#b08d4f;color:var(--ink-soft)}
 .import-box,.sheet-form,#correctBox{border-color:#b98a2f;background:rgba(185,138,47,.08);color:var(--ink)}
-.campaign-card{background:linear-gradient(180deg,#fdf8ea,#f6ead0);color:var(--ink);border-color:#b08d4f}
-.campaign-card.selected{border-color:var(--ultramarine);box-shadow:0 0 0 3px rgba(39,75,122,.25),0 12px 28px rgba(122,74,18,.20)}
-.campaign-card h4{color:#4a2f10}
 .campaign-meta{color:var(--ink-soft)}
 .login-wrap{background:
   linear-gradient(180deg,rgba(248,239,219,.72),rgba(241,226,194,.90)),
@@ -459,9 +450,6 @@ legend{color:#7a4a12}
   url('/cena-taverna.jpg') center 38%/cover no-repeat,url('/hero-floresta.jpg') center 38%/cover no-repeat,#efe0bd}
 
 /* Fluxo: página só de escolher campanha + cabeçalho pequeno do jogo */
-.campaign-screen{max-width:1180px;margin:0 auto;padding:1.2rem 1rem 2rem}
-.campaign-pick-wrap{text-align:center}
-.campaign-pick-wrap .campaign-box{text-align:left;margin:1rem 0}
 .game-header{padding:.7rem 1rem;margin-bottom:1rem}
 .game-header .seal{margin:0}
 .game-header p{margin:.25rem 0}
@@ -597,7 +585,13 @@ legend{color:#7a4a12}
    corpo (print ao vivo: javali cortado na lateral). Retrato gerado é
    quadrado e a coluna é alta/estreita — contain + centro mostra tudo. */
 .scene-portrait.kind-pet{background:radial-gradient(120% 90% at 50% 35%,#3a2a16,#1c1206)}
-.scene-portrait.kind-pet img{object-fit:cover;object-position:center 42%}
+.scene-portrait.kind-pet img{object-fit:cover;object-position:center 42%;image-rendering:auto}
+/* Pet sem foto: patinha de reserva pequena/contida, nunca gigante cobrindo
+   o nome na legenda. */
+.scene-portrait.kind-pet img.pet-fallback-art,.pet-photo.pet-fallback-art,.actor-tab-panel img.pet-fallback-art{
+  object-fit:contain!important;object-position:center 38%!important;
+  padding:12% 18% 24%;box-sizing:border-box;background:radial-gradient(120% 90% at 50% 35%,#f7ecd2,#e8d5ae)}
+.scene-portrait.kind-pet figcaption{z-index:2}
 .scene-npc-chip img,.target-chip img{object-position:center center}
 .scene-portrait figcaption{position:absolute;left:0;right:0;bottom:0;display:grid;gap:.1rem;
   padding:1.6rem .9rem .7rem;color:#fff8e6;background:linear-gradient(180deg,transparent,rgba(20,12,4,.88))}
@@ -641,7 +635,7 @@ legend{color:#7a4a12}
 .pet-box{margin:.8rem 0;padding:.8rem;border:1px solid #b08d4f;border-radius:10px;
   background:linear-gradient(180deg,rgba(255,250,232,.95),rgba(247,234,208,.9))}
 .pet-head{display:flex;gap:.9rem;align-items:flex-start}
-.pet-photo{width:104px;height:104px;object-fit:cover;border-radius:50%;
+.pet-photo{width:104px;height:104px;object-fit:cover;object-position:center 42%;border-radius:50%;
   border:3px solid #b8860b;background:#efe0bd;flex:0 0 auto}
 .pet-hpbar{display:block;max-width:320px;margin:.25rem 0}
 .pet-abilities{margin:.3rem 0 .3rem 1.2rem;padding:0}
@@ -701,7 +695,7 @@ legend{color:#7a4a12}
 .actor-tab{flex:1;min-width:140px;padding:.55rem .7rem;border-radius:12px;border:2px solid var(--border,#c9a86a);background:rgba(255,250,235,.5);font-weight:800;cursor:pointer}
 .actor-tab.active{background:var(--gold2,#e8c766);color:#241a05}
 .actor-tab-panel{display:flex;gap:.8rem;align-items:flex-start;margin-top:.5rem;background:rgba(255,250,235,.45);border:1px solid var(--border,#c9a86a);border-radius:12px;padding:.6rem .8rem}
-.actor-tab-panel img{width:74px;height:74px;object-fit:cover;object-position:center 25%;border-radius:12px;border:2px solid var(--gold)}
+.actor-tab-panel img{width:74px;height:74px;object-fit:cover;object-position:center 42%;border-radius:12px;border:2px solid var(--gold)}
 .actor-tab-panel .guide-grid{margin-top:.4rem}
 
 /* Mapa interno da dungeon: névoa de guerra por cômodo */
@@ -715,5 +709,16 @@ legend{color:#7a4a12}
 /* Faixa dos criadores em todas as telas */
 .creators-strip{position:fixed;left:0;right:0;bottom:0;z-index:40;display:flex;flex-wrap:wrap;gap:6px 18px;justify-content:center;align-items:center;padding:6px 12px;background:linear-gradient(180deg,#f7ecd2,#e8d5ae);border-top:2px solid #b08d4f;color:#4a3517;font-size:12px;box-shadow:0 -2px 10px rgba(74,53,23,.25)}
 .creators-strip strong{color:#6b1f1f}
-body{padding-bottom:44px}
-@media(max-width:640px){.creators-strip{font-size:10px;gap:2px 10px}body{padding-bottom:58px}}
+body{padding-bottom:76px}
+.creators-strip{pointer-events:none}
+.creators-strip a,.creators-strip button{pointer-events:auto}
+#actionText,#combatActionText,#sendActionBtn,#sendCombatActionBtn{scroll-margin-bottom:96px}
+.card:has(#actionText),.card:has(#combatActionText){scroll-margin-bottom:96px}
+@media(max-width:640px){.creators-strip{font-size:10px;gap:2px 10px}body{padding-bottom:92px}}
+
+/* Tela "Meus personagens" depois do login (Beta 1.5) */
+.my-characters-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0}
+.my-character-card{border:1px solid var(--gold);border-radius:14px;padding:12px;background:rgba(201,151,63,.07);text-align:center}
+.my-character-card img{width:110px;height:110px;object-fit:cover;border-radius:50%;border:2px solid var(--gold);display:block;margin:0 auto 8px}
+.my-character-card h4{margin:.2rem 0;font-size:1.05rem}
+.my-character-card .row{justify-content:center}
