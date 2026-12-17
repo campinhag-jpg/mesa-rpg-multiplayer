@@ -21,6 +21,152 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 // avisa na tela e o backup da ficha no computador é o caminho garantido.
 const persistenceStatus = { startedAt: new Date().toISOString(), recoveredFiles: [],
   freshDataDir: false, accountsAtBoot: 0, charactersAtBoot: 0 };
+// ---------- Banco externo opcional (Beta 1.9) ----------
+// Com DATABASE_URL configurada no Render (Postgres da Neon recomendado —
+// gratuito sem prazo; ver README), contas/fichas/salas/saves/imagens são
+// espelhados numa tabela de documentos JSON e RESTAURADOS no boot, antes
+// de o estado carregar: restart/redeploy do Render free não apaga mais a
+// mesa. Sem DATABASE_URL (ou se o banco cair), tudo continua nos arquivos
+// JSON locais exatamente como antes — o jogo nunca trava por causa do
+// banco. A URL é segredo: só variável de ambiente, nunca no código/tela.
+const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
+const DB_DOC_FILES = { accounts: 'accounts.json', characters: 'characters.json',
+  rooms: 'rooms.json', snapshots: 'snapshots.json',
+  'image-library': 'image-library.json', 'server-state': 'server-state.json' };
+const dbProviderName = () => {
+  try {
+    const host = new URL(DATABASE_URL).hostname;
+    if (/(^|\.)neon\.tech$/.test(host)) return 'Neon';
+    if (/(^|\.)supabase\.(co|com)$/.test(host)) return 'Supabase';
+    if (/(^|\.)render\.com$/.test(host)) return 'Render Postgres';
+  } catch {}
+  return 'Postgres';
+};
+const databaseStatus = { configured: !!DATABASE_URL,
+  provider: DATABASE_URL ? dbProviderName() : null, connected: false,
+  restoredDocuments: 0, restoredImages: 0, seededDocuments: 0,
+  lastSyncAt: null, lastError: null };
+let dbPool = null;
+let dbRestoring = false;
+const dbPending = new Map(); // chave -> valor aguardando espelhamento
+let dbFlushTimer = null;
+let dbFlushing = null;
+const dbErrorText = (e) => String(e?.message || e || 'erro desconhecido')
+  .split(DATABASE_URL).join('[DATABASE_URL]').slice(0, 240);
+function queueDatabaseWrite(key, value) {
+  if (!DATABASE_URL || dbRestoring || !key) return;
+  try { dbPending.set(key, JSON.parse(JSON.stringify(value))); } catch { return; }
+  clearTimeout(dbFlushTimer);
+  dbFlushTimer = setTimeout(() => { flushDatabaseWrites().catch(() => {}); }, 250);
+  dbFlushTimer.unref?.();
+}
+async function flushDatabaseWrites() {
+  if (!dbPool || !dbPending.size) return dbFlushing;
+  if (dbFlushing) return dbFlushing;
+  dbFlushing = (async () => {
+    while (dbPending.size) {
+      const [key, value] = dbPending.entries().next().value;
+      try {
+        await dbPool.query(
+          'INSERT INTO mesa_documents (key, value, updated_at) VALUES ($1, $2::jsonb, now()) '
+          + 'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
+          [key, JSON.stringify(value)]);
+        if (dbPending.get(key) === value) dbPending.delete(key);
+        databaseStatus.connected = true;
+        databaseStatus.lastSyncAt = new Date().toISOString();
+        databaseStatus.lastError = null;
+      } catch (e) {
+        databaseStatus.connected = false;
+        databaseStatus.lastError = dbErrorText(e);
+        console.error('banco externo: espelhamento falhou (segue nos arquivos):', databaseStatus.lastError);
+        clearTimeout(dbFlushTimer);
+        dbFlushTimer = setTimeout(() => { flushDatabaseWrites().catch(() => {}); }, 15000);
+        dbFlushTimer.unref?.();
+        break;
+      }
+    }
+  })().finally(() => { dbFlushing = null; });
+  return dbFlushing;
+}
+async function initDatabasePersistence() {
+  if (!DATABASE_URL) return;
+  try {
+    // Driver pg é a única dependência do projeto e só é carregado quando
+    // há DATABASE_URL: sem banco, o servidor roda como sempre rodou.
+    // DATABASE_DRIVER_MODULE existe para os testes usarem um Postgres
+    // simulado local (mesmo espírito dos *_BASE_URL de mock).
+    const mod = await import(process.env.DATABASE_DRIVER_MODULE || 'pg');
+    const Pool = mod.Pool || mod.default?.Pool;
+    if (!Pool) throw new Error('driver pg sem Pool');
+    let ssl = { rejectUnauthorized: false };
+    try {
+      const u = new URL(DATABASE_URL);
+      if (['localhost', '127.0.0.1', '::1'].includes(u.hostname)
+        || u.searchParams.get('sslmode') === 'disable') ssl = false;
+    } catch { throw new Error('DATABASE_URL inválida (não é uma URL de Postgres)'); }
+    dbPool = new Pool({ connectionString: DATABASE_URL, ssl, max: 2,
+      connectionTimeoutMillis: 6000, idleTimeoutMillis: 30000 });
+    dbPool.on?.('error', (e) => { databaseStatus.lastError = dbErrorText(e); });
+    await dbPool.query('CREATE TABLE IF NOT EXISTS mesa_documents '
+      + '(key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
+    const { rows } = await dbPool.query('SELECT key, value FROM mesa_documents');
+    const inDb = new Map((rows || []).map((r) => [r.key, r.value]));
+    dbRestoring = true;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      for (const [key, file] of Object.entries(DB_DOC_FILES)) {
+        if (inDb.has(key) && inDb.get(key) && typeof inDb.get(key) === 'object') {
+          writeJsonAtomic(path.join(DATA_DIR, file), inDb.get(key));
+          databaseStatus.restoredDocuments++;
+        }
+      }
+      // Imagens boas geradas voltam como arquivo (base64 no banco).
+      for (const [key, value] of inDb) {
+        if (!key.startsWith('image:') || typeof value?.data !== 'string') continue;
+        const name = path.basename(key.slice(6));
+        if (!name || value.data.length > 12 * 1024 * 1024) continue;
+        const buf = Buffer.from(value.data, 'base64');
+        if (!buf.length) continue;
+        fs.mkdirSync(path.join(DATA_DIR, 'images'), { recursive: true });
+        fs.writeFileSync(path.join(DATA_DIR, 'images', name), buf);
+        databaseStatus.restoredImages++;
+      }
+    } finally { dbRestoring = false; }
+    // Migração: documento que só existe no arquivo local (primeira vez com
+    // banco, ou dado criado antes dele) é semeado no banco na hora.
+    for (const [key, file] of Object.entries(DB_DOC_FILES)) {
+      if (inDb.has(key)) continue;
+      const local = readJsonWithBackup(path.join(DATA_DIR, file), null);
+      if (local && typeof local === 'object') {
+        queueDatabaseWrite(key, local);
+        databaseStatus.seededDocuments++;
+      }
+    }
+    try {
+      const imgDir = path.join(DATA_DIR, 'images');
+      for (const name of fs.existsSync(imgDir) ? fs.readdirSync(imgDir).slice(0, 200) : []) {
+        if (inDb.has(`image:${name}`)) continue;
+        const full = path.join(imgDir, name);
+        const st = fs.statSync(full);
+        if (!st.isFile() || st.size > 4 * 1024 * 1024) continue;
+        queueDatabaseWrite(`image:${name}`,
+          { data: fs.readFileSync(full).toString('base64') });
+      }
+    } catch {}
+    databaseStatus.connected = true;
+    databaseStatus.lastSyncAt = new Date().toISOString();
+    console.log(`[Banco externo] ${databaseStatus.provider} conectado: `
+      + `${databaseStatus.restoredDocuments} documento(s) e ${databaseStatus.restoredImages} imagem(ns) restaurados, `
+      + `${databaseStatus.seededDocuments} documento(s) locais semeados.`);
+    flushDatabaseWrites().catch(() => {});
+  } catch (e) {
+    databaseStatus.connected = false;
+    databaseStatus.lastError = dbErrorText(e);
+    console.error('[Banco externo] não conectou — seguindo só com arquivos locais:', databaseStatus.lastError);
+    try { await dbPool?.end?.(); } catch {}
+    dbPool = null;
+  }
+}
 function writeJsonAtomic(file, value, opts = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const text = JSON.stringify(value, null, 2);
@@ -31,12 +177,18 @@ function writeJsonAtomic(file, value, opts = {}) {
   fs.renameSync(tmp, file);
   // .bak espelha a versão válida mais recente (também via temporário):
   // se o principal corromper depois, a conta recém-criada não se perde.
-  if (opts.mirror === false) return true;
-  try {
-    const bakTmp = `${file}.bak.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(bakTmp, text);
-    fs.renameSync(bakTmp, `${file}.bak`);
-  } catch {}
+  if (opts.mirror !== false) {
+    try {
+      const bakTmp = `${file}.bak.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(bakTmp, text);
+      fs.renameSync(bakTmp, `${file}.bak`);
+    } catch {}
+  }
+  // Espelha no banco externo (se houver): contas/fichas/salas/saves
+  // sobrevivem ao restart do Render free. Assíncrono e com retry — nunca
+  // atrasa nem quebra a gravação local.
+  const dbKey = Object.keys(DB_DOC_FILES).find((k) => DB_DOC_FILES[k] === path.basename(file));
+  if (dbKey && path.dirname(file) === DATA_DIR) queueDatabaseWrite(dbKey, value);
   return true;
 }
 function readJsonWithBackup(file, fallback) {
@@ -53,7 +205,13 @@ function readJsonWithBackup(file, fallback) {
   }
   return fallback;
 }
+// Restaura do banco ANTES de qualquer estado carregar (contas, fichas,
+// salas, saves, imagens): o restante do servidor lê os arquivos já
+// restaurados, sem saber se vieram do disco ou do banco. Sem
+// DATABASE_URL isto é instantâneo e nada muda.
+await initDatabasePersistence();
 const persistencePublicStatus = () => ({ startedAt: persistenceStatus.startedAt,
+  database: { ...databaseStatus, pendingWrites: dbPending.size },
   recoveredFiles: [...persistenceStatus.recoveredFiles],
   freshDataDir: persistenceStatus.freshDataDir,
   accountsAtBoot: persistenceStatus.accountsAtBoot,
@@ -154,8 +312,9 @@ function setAiStatus(source, reason) {
 function aiPublicStatus() {
   const configured = aiProviders();
   const available = configured.filter((p) => Date.now() >= p.cooldownUntil);
-  const activeProvider = ['gemini', 'groq', 'cloudflare'].includes(aiStatus.source)
-    && available.some((p) => p.id === aiStatus.source) ? aiProviderById(aiStatus.source) : null;
+  const activeProvider = (['gemini', 'groq', 'cloudflare'].includes(aiStatus.source)
+    && available.some((p) => p.id === aiStatus.source) ? aiProviderById(aiStatus.source) : null)
+    || available[0] || null;
   const cooling = configured.length > 0 && available.length === 0;
   return { gemini: !!GEMINI_KEY, geminiModel: GEMINI_MODEL,
     groq: !!GROQ_KEY, groqModel: GROQ_MODEL,
@@ -163,7 +322,10 @@ function aiPublicStatus() {
     model: (activeProvider || available[0] || configured[0])?.model || GROQ_MODEL,
     provider: activeProvider ? activeProvider.id : (available[0]?.id || 'scripted'),
     active: !!activeProvider,
-    source: aiStatus.source, reason: aiStatus.reason,
+    source: activeProvider ? activeProvider.id : aiStatus.source,
+    reason: aiStatus.source === 'scripted' && activeProvider
+      ? `${activeProvider.label} pronto e no comando na próxima decisão (a última resposta foi roteirizada: ${aiStatus.reason})`
+      : aiStatus.reason,
     lastError: configured.map((p) => p.lastError).filter(Boolean).join('; ') || null,
     coolingDown: cooling,
     cooldownSeconds: cooling ? Math.ceil(Math.min(...configured.map((p) => p.cooldownUntil - Date.now())) / 1000) : 0 };
@@ -1339,14 +1501,20 @@ const hitDieFor = (c) => ({ Bárbaro: 12, Guerreiro: 10, Paladino: 10, Patrulhei
   Feiticeiro: 6, Mago: 6 })[c.cls] || 8;
 const hpGainFor = (c) => Math.max(1, hitDieFor(c) / 2 + 1 + attrMod(c.attrs.CON));
 function xpInfo(c) {
-  const level = Math.max(1, Math.round(Number(c.level) || 1)), xp = c.xp || 0;
+  const level = Math.max(1, Math.round(Number(c.level) || 1));
+  // XP efetivo coerente com o nível (print: nível 3 com 50 XP e
+  // "faltam 2650"): marco de nível conta o mínimo da tabela.
+  const xp = Math.max(c.xp || 0, xpThresholdFor(level));
   const nextAt = xpThresholdFor(level + 1);
   return { xp, level, currentAt: xpThresholdFor(level), nextAt,
     missing: Math.max(0, nextAt - xp), canLevelUp: xp >= nextAt };
 }
 function ensureCharacter(c) {
   const seed = SEED_SHEETS[c.id] || {};
-  c.xp ??= 0; c.gold = c.gold == null || !Number.isFinite(Number(c.gold)) ? 15 : clamp(Math.round(Number(c.gold)), 0, 1000000); c.speed ??= seed.speed ?? 9; c.subclass ??= seed.subclass ?? '';
+  c.xp ??= 0;
+  // XP acumulado coerente com o nível (print: nível 3 com 50 XP e
+  // "faltam 2650" — marco de nível não pode deixar o XP para trás).
+  c.level = Math.max(1, Math.round(Number(c.level) || 1)); c.gold = c.gold == null || !Number.isFinite(Number(c.gold)) ? 15 : clamp(Math.round(Number(c.gold)), 0, 1000000); c.speed ??= seed.speed ?? 9; c.subclass ??= seed.subclass ?? '';
   c.species ??= ({ daichi: 'Humano', destruidor: 'Dragonborn verde', vayl: 'Elfo drow' })[c.id] || '';
   c.skillsProficient ??= [...(seed.skillsProficient || [])];
   c.equipment ??= [...(seed.equipment || [])];
@@ -2479,7 +2647,13 @@ function narrationRevivesDead(room, text) {
 // Correções da mesa: quando um jogador interrompe e corrige o Mestre, a
 // correção vira aprendizado permanente da campanha (entra no contexto da IA
 // com prioridade máxima) para o erro não se repetir.
+function normalizeMisheardNpcNames(text) {
+  return String(text || '')
+    .replace(/\bMárcia\b/gi, 'Marta').replace(/\bMarcia\b/gi, 'Marta')
+    .replace(/\bHélio\b/gi, 'Élio').replace(/\bHelio\b/gi, 'Élio');
+}
 function recordCorrection(room, { playerName, charName, wrong, correction }) {
+  correction = normalizeMisheardNpcNames(correction);
   const story = ensureStory(room);
   const entry = { at: Date.now(), playerName, charName,
     wrong: String(wrong || '').slice(0, 400), correction: String(correction || '').slice(0, 500) };
@@ -2617,7 +2791,7 @@ function recordSocial(room, npcId, approach, ok, delta) {
   remember(room, `Atitude de ${npc.name} agora: ${attitudeLabel(att, npc.pronoun)} (placar ${att.score}) depois de ${approach} ${ok ? 'funcionar' : 'falhar'}.`);
   updateRelationships(room);
   if (/(ajuda|salv|resgat|presente|pagamento)/.test(approach) && ok) addReputation(room, 2, `${approach} com ${npc.short}`);
-  if (/intimidação/.test(approach) && !ok) addReputation(room, -2, `intimidação que pegou mal com ${npc.short}`);
+  if (/intimidação/.test(approach) && !ok && !['rak'].includes(npc.id)) addReputation(room, -2, `intimidação que pegou mal com ${npc.short}`); // inimigo da missão/monstro hostil nunca derruba reputação
   return att;
 }
 // ---------- Segurança: violência sexual NUNCA entra (nem no modo +18) ----------
@@ -3407,6 +3581,8 @@ function persistGeneratedImage(key, result) {
   try {
     fs.mkdirSync(IMAGE_LIBRARY_DIR, { recursive: true });
     fs.writeFileSync(path.join(IMAGE_LIBRARY_DIR, file), result.buf);
+    if (result.buf.length <= 4 * 1024 * 1024)
+      queueDatabaseWrite(`image:${file}`, { type: result.type, data: result.buf.toString('base64') });
     const prev = imageLibrary[key] || {};
     imageLibrary[key] = { label: spec.label || prev.label || key, kind: spec.kind,
       spec, provider: result.provider, type: result.type, file,
@@ -4136,12 +4312,12 @@ function mentionedNpcPortraits(room) {
     }
   }
   const accepted = [], usedIds = new Set(), spans = [];
-  for (const item of found.sort((a, b) => a.at - b.at || b.specificity - a.specificity)) {
-    const key = item.candidate.id || portraitSlug(item.candidate.name);
+  for (const item of found.sort((a, b) => (b.speaking - a.speaking) || a.at - b.at || b.specificity - a.specificity)) { // quem fala nunca fica fora do limite de 4
+    const key = canonicalNpcIdentity(item.candidate.name || item.candidate.id);
     if (usedIds.has(key)) continue;
     if (!item.speaking && spans.some(([start, end]) => item.at < end && item.at + item.span > start)) continue;
     usedIds.add(key); spans.push([item.at, item.at + item.span]);
-    accepted.push(item.candidate.playerChar ? playerPortrait(room, item.candidate.playerChar) : entityPortrait({ ...item.candidate, manualPhoto: room.story.npcPhotos?.[item.candidate.id] }, campaign.id));
+    accepted.push({ ...(item.candidate.playerChar ? playerPortrait(room, item.candidate.playerChar) : entityPortrait({ ...item.candidate, manualPhoto: room.story.npcPhotos?.[item.candidate.id] }, campaign.id)), speaking: !!item.speaking });
     if (accepted.length >= 4) break;
   }
   // Interação: a foto do personagem do jogador que está agindo entra no
@@ -4170,8 +4346,8 @@ function mentionedNpcPortraits(room) {
           || (presenceHere.npcIds || []).includes(x.id))
       : others;
     const interlocutorFirst = [...presentOthers].sort((a, b) =>
-      ((b.id === story.lastInterlocutor || b.companionId === story.lastInterlocutor) ? 1 : 0)
-      - ((a.id === story.lastInterlocutor || a.companionId === story.lastInterlocutor) ? 1 : 0));
+      ((b.speaking ? 2 : 0) + ((b.id === story.lastInterlocutor || b.companionId === story.lastInterlocutor) ? 1 : 0))
+      - ((a.speaking ? 2 : 0) + ((a.id === story.lastInterlocutor || a.companionId === story.lastInterlocutor) ? 1 : 0)));
     const seen = new Set();
     return [playerPortrait(room, owner),
       petWithOwner(room, owner) && petPortrait(room, owner) && { ...petPortrait(room, owner), petMentioned },
@@ -4389,9 +4565,16 @@ function detectSceneTravel(room, actor, text) {
   if (!arrival && !hint) return null;
   const region = WORLD.regions.find((r) => new RegExp(`(?<![A-Za-zÀ-ÿ])${escapeRegExp(r.name)}(?![A-Za-zÀ-ÿ])`, 'i').test(t)
     && r.id !== campaignOf(room).regionId)
-    || (hint?.region ? WORLD.regions.find((r) => r.name.toLowerCase() === String(hint.region).toLowerCase()) : null);
+    || (hint?.region ? WORLD.regions.find((r) => r.name.toLowerCase() === String(hint.region).toLowerCase()
+      && r.id !== campaignOf(room).regionId) : null);
   const side = story.activeSideMission;
-  if (region || hint?.title || hint?.place) {
+  // Dica de cena da IA na MESMA região/cena atual não é viagem: sem isso,
+  // NPC novo saindo da taverna movia o jogador para um lugar fantasma e
+  // Marta/Élio sumiam de Na cena/seletor (QA Beta 1.9).
+  const hintIsCurrentScene = hint && !region
+    && (!hint.region || String(hint.region).toLowerCase()
+      === String(WORLD.regions.find((r) => r.id === campaignOf(room).regionId)?.name || '').toLowerCase());
+  if (region || (arrival && !hintIsCurrentScene && (hint?.title || hint?.place))) {
     const inSquare = /praça|praca|assentamento|vila|aldeia|cidade|mercado/i.test(t + ' ' + (hint?.place || ''));
     const title = hint?.title || (inSquare ? `A Praça de ${region.name}` : `Em ${region.name}`);
     const place = hint?.place || (inSquare
@@ -4590,15 +4773,28 @@ function maybeRoleplayAward(room, char, rawText) {
   remember(room, note);
   return note;
 }
+// Identidade canônica: "Rak" e "Rak, o chefe goblin" são a MESMA pessoa
+// (print do Gabriel: card duplicado com imagem errada de aldeões).
+function canonicalNpcIdentity(nameOrId) {
+  const raw = String(nameOrId || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const first = raw.replace(/^npc-/, '').split(/[\s,\-]+/)[0];
+  return ['rak', 'marta', 'elio', 'bruna', 'tomas', 'pipo', 'dagna'].includes(first) ? first : raw;
+}
 function presentNpcPortraits(room, viewerPlace = null) {
   const campaign = campaignOf(room);
   const place = viewerPlace || stageOf(room).id;
   const byId = new Map();
   const portraitKey = (portrait) => portrait.pet ? `pet:${portrait.charId}`
     : portrait.kind === 'player' ? `player:${portrait.charId || portrait.id}`
-    : `person:${portrait.npcId || portrait.companionId || String(portrait.id || '').replace(/^companion-/, '')}`;
+    : `person:${canonicalNpcIdentity(portrait.npcId || portrait.companionId || portrait.name || portrait.id)}`;
+  const officialArt = (portrait) => /\/npc-[a-z]+\.jpg/.test(String(portrait.art || ''))
+    || String(portrait.art || '').startsWith('data:image/');
   const addPortrait = (portrait) => { if (!portrait) return; const key = portraitKey(portrait);
-    if (!byId.has(key) || portrait.companion) byId.set(key, portrait); };
+    const prev = byId.get(key);
+    // Foto oficial/manual sempre vence imagem gerada/cena; nome completo vence curto.
+    if (!prev || portrait.companion || (officialArt(portrait) && !officialArt(prev))
+        || String(portrait.name || '').length > String(prev.name || '').length)
+      byId.set(key, portrait); };
   const presence = scenePresenceEntry(room, place);
   for (const portrait of mentionedNpcPortraits(room)) {
     if (portrait.kind === 'npc' && !portrait.companion) {
@@ -4652,7 +4848,9 @@ function presentNpcPortraits(room, viewerPlace = null) {
 function presentSceneNpcs(room, viewerPlace = null) {
   const out = [], seen = new Set();
   const add = (npc) => {
-    if (!npc || seen.has(npc.id) || deadNpcById(room, npc.id)) return;
+    if (!npc || seen.has(npc.id) || seen.has(canonicalNpcIdentity(npc.name || npc.id))
+        || deadNpcById(room, npc.id)) return;
+    seen.add(canonicalNpcIdentity(npc.name || npc.id));
     if (companionById(room, npc.id)) return; // aliado aparece como companheiro
     if ((room.combat?.monsters || []).some((m) => m.npcId === npc.id)) return; // já é o inimigo da luta
     seen.add(npc.id); out.push(npc);
@@ -4703,6 +4901,8 @@ function sceneTargets(room, viewerPlace = null) {
       hp: spec.hp, maxHp: spec.hp, ac: spec.ac, down: false });
   }
   for (const m of room.combat?.monsters || []) {
+    if (targets.some((t) => t.kind === 'npc'
+        && canonicalNpcIdentity(t.name) === canonicalNpcIdentity(m.name))) continue;
     targets.push({ key: `monster:${m.id}`, kind: 'monster', id: m.id,
       name: m.name, short: m.short || m.name,
       role: m.hp <= 0 ? 'Derrotado' : `Inimigo em combate · ${m.hp}/${m.maxHp} PV · CA ${m.ac}`,
@@ -4803,7 +5003,7 @@ function sceneOf(room, viewerCharId = null) {
     }
     return true;
   });
-  return { id: s.id, placeId: viewerPlace, title: s.title, place: s.place, objective: soloText(room, (s.goal || missionStage.goal) + '.'), text: soloText(room, s.desc[0]),
+  return { id: s.id, placeId: viewerPlace, title: s.title, place: s.place, objective: soloText(room, (story.flags.bossDefeated && campaign.id === DEFAULT_CAMPAIGN_ID ? 'Rak derrotado ✅ — resgatar Pipo da jaula, pegar o medalhão de Myrkul e voltar à vila pela recompensa' : (s.goal || missionStage.goal)) + '.'), text: soloText(room, s.desc[0]),
     description: soloText(room, s.desc[0]), suggestions,
     npcs: presentNpcPortraits(room, viewerPlace), portraits: mentionedPortraits,
     targets: sceneTargets(room, viewerPlace),
@@ -5384,6 +5584,7 @@ const NPC_COMBAT_STATS = {
   tomas: { hp: 6, ac: 10, bonus: 1, dice: 4, dmgBonus: 0, attackName: 'tentar empurrar', art: '/npc-tomas.jpg', artFocus: { x: 52, y: 16 } },
   bruna: { hp: 16, ac: 13, bonus: 4, dice: 8, dmgBonus: 2, attackName: 'golpear com o martelo de forja', art: '/npc-bruna.jpg', artFocus: { x: 57, y: 15 } },
   elio: { hp: 16, ac: 14, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'atirar com o arco', art: '/npc-elio.jpg', artFocus: { x: 57, y: 20 } },
+  rak: { hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', art: '/npc-rak.jpg', artFocus: { x: 55, y: 18 } },
   pipo: { hp: 5, ac: 11, bonus: 2, dice: 4, dmgBonus: 0, attackName: 'tentar fugir e se defender', art: '/npc-pipo.jpg', artFocus: { x: 57, y: 21 } },
   mercador: { hp: 9, ac: 11, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a adaga', art: '' },
   cliente: { hp: 7, ac: 10, bonus: 2, dice: 4, dmgBonus: 1, attackName: 'atacar com a garrafa', art: '' },
@@ -5406,7 +5607,15 @@ function npcCombatSpec(room, npc) {
     || { hp: 12, ac: 12, bonus: 3, dice: 6, dmgBonus: 2, attackName: 'se defender e contra-atacar', art: '' };
   const populated = ['taverna', 'vila', 'tronco-alto', 'portao-ferro', 'salao-cla', 'oasis', 'portoes-notoria', 'mercado-sombras', 'porto-alandor'].includes(stageOf(room).id);
   const portrait = entityPortrait({ ...npc, kind: 'npc', art: base.art, artFocus: base.artFocus, manualPhoto: room.story.npcPhotos?.[npc.id] }, campaignOf(room).id);
-  return { ...base, art: portrait.art, artFallback: portrait.artFallback, artFocus: portrait.artFocus,
+  // Chefe escala pelo nível do grupo + pets/companheiros presentes
+  // (Rak com 12 PV contra grupo nível 3 + urso era pouco; antes 18).
+  const scaled = npc.id === 'rak'
+    ? scaledEnemy(base, [...presentCharacters(room),
+        ...companionsOf(room).map(() => ({ level: 2 })),
+        ...presentCharacters(room).filter((c) => derivedPet(c)?.hp > 0 && petWithOwner(room, c))
+          .map((c) => ({ level: Math.max(1, (c.level || 1) * 0.7) }))], true)
+    : base;
+  return { ...scaled, art: portrait.art, artFallback: portrait.artFallback, artFocus: portrait.artFocus,
     generatedArt: portrait.generated, officialArt: portrait.official,
     name: npc.name, short: npc.short || npc.name, pronoun: npc.pronoun || entityPronoun(npc), gender: npc.gender || (npc.pronoun === 'ela' ? 'f' : 'm'), npcId: npc.id, guardJoins: populated && !['rak', 'pipo'].includes(npc.id) };
 }
@@ -5531,7 +5740,8 @@ function companionActionResult(room, char, rawText) {
     // para ir comigo matar os goblins, ou que ele me dê informações" —
     // convite de verdade, nunca teste social em cadeia nem expulsão.
     || /(chamo|chamar|convido|convidar|peço|peco|pedir|quero que).{0,60}\b(ir|vir) comigo\b/.test(t)
-    || /\b(ir|vir) comigo\b.{0,50}(matar|caçar|cacar|enfrentar|lutar|ajudar|goblins|monstros|inimigos)/.test(t)
+    || /\b(ir|vir) comigo\b.{0,50}(matar|caçar|cacar|enfrentar|lutar|ajudar|ajuda|resgatar|salvar|goblins|monstros|inimigos)/.test(t)
+    || /(topa|quer|aceita|vem|venha).{0,30}\b(ir|vir) comigo\b/.test(t)
     || /(me acompanhar|acompanhar (a gente|o grupo|nós|nos)|vem junto|venha junto|junto comigo)/.test(t)
     || /(chamo|convido|peço|peco).{0,50}(ajudar|lutar|enfrentar|caçar|cacar).{0,40}(goblins|monstros|inimigos|rak)/.test(t);
   const pending = story.pendingCompanionOffer;
@@ -6521,6 +6731,48 @@ function publicNpcInfo(room, npc) {
   if (npc.info) return `[voz:${short}] "${npc.info}"`;
   return `[voz:${short}] "O que eu sei e posso contar, conto sem rodeio: o perigo que ronda ${stageOf(room).place} não é boato, e quem vive aqui já perdeu sono por causa dele. Pergunta o que quer saber que eu respondo o que estiver ao meu alcance."`;
 }
+// Ação composta com DOIS interlocutores presentes na mesma cena (print do
+// Gabriel: agradece/flerta com a Marta e vira para o Élio perguntando
+// "Está rindo de quê?"): os dois reagem na MESMA narração, ciclo natural
+// e vivo — nunca conversa travada num só, nunca resposta vazia. Nome
+// ditado parecido (Márcia/Hélio) mapeia para o NPC presente, sem renomear.
+function compoundTwoNpcResult(room, char, rawText) {
+  if (room.combat) return null;
+  const text = normalizeMisheardNpcNames(rawText);
+  const t = text.toLowerCase();
+  const place = charPlace(room, char);
+  const present = presentConversationNpcs(room, place);
+  if (present.length < 2) return null;
+  const mentioned = mentionedNpcsInOrder(room, cleanAddresseeText(t))
+    .filter((n) => present.some((x) => x.id === n.id) && !deadNpcById(room, n.id));
+  const distinct = [...new Map(mentioned.map((n) => [n.id, n])).values()];
+  if (distinct.length < 2) return null;
+  if (!/(viro|olho|encaro|pergunto|falo|digo|agradeç|agradec|flert|converso|respondo|chamo)/.test(t)) return null;
+  const [first, second] = distinct;
+  const firstShort = first.short || first.name, secondShort = second.short || second.name;
+  let firstReaction;
+  if (first.id === 'marta' && /(agradeç|agradec|flert|elogio|linda|bonita)/.test(t))
+    firstReaction = 'Marta sorri de canto, ajeita o avental e responde no mesmo tom: [voz:Marta] "Cuidado com o charme, aventureiro — aqui quem manda sou eu. Mas obrigada."';
+  else if (/(agradeç|agradec)/.test(t))
+    firstReaction = `${firstShort} acena, agradecido${first.pronoun === 'ela' ? 'a' : ''}: [voz:${firstShort}] "De nada. Boa sorte lá fora."`;
+  else
+    firstReaction = `${firstShort} reage ali mesmo, sem sair da cena: [voz:${firstShort}] "Estou ouvindo. Pode falar."`;
+  let secondAnswer;
+  if (/(rindo|riu|risada|engraçado|engracado)/.test(t))
+    secondAnswer = second.id === 'elio'
+      ? 'Élio baixa o caneco, ainda rindo: [voz:Élio] "De você tentando impressionar a Marta, ora. Ela já derrubou pretendente maior que goblin. Mas falando sério: se vai atrás do Pipo, eu conheço os rastros."'
+      : `${secondShort} ri e responde de verdade: [voz:${secondShort}] "Da cena, ora. Vocês dois são um espetáculo. Mas pode falar comigo também — estou aqui."`;
+  else if (/\?/.test(text) || /(pergunto|sabe|onde|quem|como|quando)/.test(t))
+    secondAnswer = `${secondShort} responde de verdade: ${publicNpcInfo(room, second)}`;
+  else
+    secondAnswer = `${secondShort} entra na conversa: [voz:${secondShort}] "Estou aqui também. Fala comigo que eu respondo."`;
+  const story = ensureStory(room);
+  story.lastInterlocutor = second.id;
+  room.sceneActorId = char.id;
+  remember(room, `${char.name} interagiu com ${first.name} e ${second.name} na mesma cena em ${placeLabel(place)}; os dois reagiram e a conversa seguiu com ${secondShort}.`);
+  return { kind: 'narrate', advance: false, deterministic: true, compoundConversation: true,
+    text: `${char.name} interage com ${firstShort} e, no mesmo fôlego, vira para ${secondShort} — os dois estão ali, na mesma cena. ${firstReaction} ${secondAnswer} A conversa segue viva entre os três, sem ninguém sumir da cena.` };
+}
 function socialSwitchPrefix(room, char, rawText, target) {
   const t = String(rawText || '').toLowerCase();
   if (!/(encerr|termino|desped|agradeç|agradec|deixo|saio de perto|me afasto)/.test(t)) return '';
@@ -6648,6 +6900,9 @@ function peacefulConversationIntent(rawText) {
   // pergunta pública direta ao NPC presente.
   if (/(reunir|coletar|levantar|buscar) (informações|informacoes)/.test(t)) return false;
   if (/(casar comigo|quer casar|pedido de casamento|namor|amo você|te amo|apaixon)/.test(t)) return false;
+  // Perguntar quem é a pessoa desconhecida que acabou de aparecer é a IA
+  // apresentando NPC novo, não a informação pública roteirizada da Marta.
+  if (/quem (é|e) (aquela|aquele|essa|esse|esta|este|ele|ela)\b|quem acabou de (entrar|chegar)|quem é (o|a) (homem|mulher|senhor|senhora|rapaz|moça|moca) (de|com|que)/.test(t)) return false;
   if (/(agradeç|agradec|obrigad|me despeço|despeço|desped|me retiro|retiro-me|vou embora|até logo|ate logo|adeus|tchau)/.test(t)
       && !/(pergunt|o que aconteceu|por onde|o que (você|voce) sabe)/.test(t))
     return false;
@@ -6658,7 +6913,7 @@ function peacefulConversationIntent(rawText) {
       && !/\b(pergunt|convers|falar|digo|respondo)\b/.test(t))
     return false;
   if (/\b(sigo|seguir|persigo|perseguir)\b[^.!?]{0,32}\b(rastros|pegadas|trilha|goblins)\b/.test(t)) return false;
-  return /(pergunt|convers|falar|digo|respondo|me (conta|diz|fala)|conta (o que|pra|para)|o que aconteceu|o que (você|voce) sabe|por onde|onde (eles|os goblins|fugiram)|quem (viu|fez|levou)|quando (foi|aconteceu|atacaram)|como (foi|aconteceu)|informa|sabe (de|sobre|algo)|aconteceu|fugiram|quanto custa|qual (é|e) o preço|preço (do|da|de)|custa (um|uma|o|a))/.test(t)
+  return /(pergunt|convers|falar|falo|digo|respondo|me (conta|diz|fala)|conta (o que|pra|para)|o que aconteceu|o que (você|voce) sabe|por onde|onde (eles|os goblins|fugiram)|quem (viu|fez|levou)|quando (foi|aconteceu|atacaram)|como (foi|aconteceu)|informa|sabe (de|sobre|algo)|aconteceu|fugiram|quanto custa|qual (é|e) o preço|preço (do|da|de)|custa (um|uma|o|a)|guarda um quarto|reserva um quarto|quero um quarto|uma cama|prato quente|caneca de hidromel)/.test(t)
     || /["“][^"”]{3,}["”]/.test(t);
 }
 function peacefulNpcConversationResult(room, char, rawText) {
@@ -6703,7 +6958,9 @@ function peacefulNpcConversationResult(room, char, rawText) {
   room.sceneActorId = char.id;
   remember(room, `${char.name} conversou pacificamente com ${npc.name} em ${placeLabel(place)}; ${npc.short || npc.name} respondeu sem viagem, sem combate e sem rolagem indevida.`);
   let answer = publicNpcInfo(room, npc);
-  if (npc.id === 'marta' && /(quanto custa|preço|preco|custa)/.test(t))
+  if (npc.id === 'marta' && /(guarda um quarto|reserva um quarto|quero um quarto|uma cama)/.test(t))
+    answer = '[voz:Marta] "Guardo sim: quarto simples com cama limpa, 5 peças de prata a noite, pago quando voltar. Se trouxer o Pipo vivo, a primeira noite é por minha conta."';
+  else if (npc.id === 'marta' && /(quanto custa|preço|preco|custa)/.test(t))
     answer = '[voz:Marta] "Quarto simples com cama limpa: 5 peças de prata a noite. Prato quente do dia, 3 peças de prata; caneca de hidromel, 2. Para quem vai atrás do Pipo, a primeira refeição é por minha conta — tragam o menino vivo."';
   if (npc.id === 'marta' && /(pipo|raptad|sequestrad|levado|aprendiz)/.test(t))
     answer = '[voz:Marta] "Levaram o Pipo de madrugada, o aprendiz da Bruna, junto com suprimentos e o medalhão do cemitério. A vila acordou com a porta da forja arrombada e pegada de goblin na lama. Traz o menino vivo que a primeira rodada é minha."';
@@ -6897,8 +7154,12 @@ function correctionIntendedAction(correction) {
 function correctedSceneText(room, char, correction, pending, annuls) {
   const ack = `Você tem razão, ${char.name} — eu errei, obrigado por me corrigir.`;
   const t = String(correction || '').toLowerCase();
+  const intended = normalizeMisheardNpcNames(correctionIntendedAction(correction));
+  const compoundRedo = !room.combat ? compoundTwoNpcResult(room, char, intended) : null;
+  if (compoundRedo?.text)
+    return `${ack} Refaço a cena do jeito certo: ${compoundRedo.text}`;
   const peacefulRedo = !room.combat
-    ? peacefulNpcConversationResult(room, char, correctionIntendedAction(correction)) : null;
+    ? peacefulNpcConversationResult(room, char, intended) : null;
   if (peacefulRedo?.text)
     return `${ack} Refaço a cena do jeito certo: ${peacefulRedo.text}`;
   const everydaySource = everydayActionKind(correction) ? correction
@@ -6913,7 +7174,10 @@ function correctedSceneText(room, char, correction, pending, annuls) {
   }
   if (/(intimid|ameaç|ameac)/.test(t) && /(grupo|multidão|multidao|frequentadores|todos)/.test(t))
     return `${ack} Refaço a cena do jeito certo: ${char.name} encara o grupo reunido com a cara séria e poucas palavras, sem encostar em ninguém. O burburinho morre, canecas param no ar e os olhares se cruzam — é o grupo inteiro que reage, ninguém é agarrado.`;
-  return `${ack} Refaço a cena do jeito certo: ${char.name} faz exatamente o que você descreveu, os NPCs ao redor reagem a isso de verdade e a história segue daí, sem repetir o meu erro. Guardei a correção como aprendizado da campanha.`;
+  const placeNow = stageOf(room);
+  const presentNow = presentConversationNpcs(room, charPlace(room, char));
+  const interlocutorNow = presentNow.find((n) => n.id === ensureStory(room).lastInterlocutor) || presentNow[0];
+  return `${ack} Refaço a cena do jeito certo, aqui em ${placeNow.place}: ${char.name} está diante de ${interlocutorNow ? (interlocutorNow.short || interlocutorNow.name) : 'quem está na cena'}${presentNow.length > 1 ? `, com ${presentNow.filter((n) => n.id !== interlocutorNow?.id).map((n) => n.short || n.name).join(' e ')} por perto` : ''}, e o objetivo continua sendo ${campaignOf(room).objective} ${interlocutorNow ? `${interlocutorNow.short || interlocutorNow.name} reage ao que ${char.name} realmente fez e disse — sem inventar ação nova — e a conversa segue daí.` : 'A cena segue daí, sem inventar ação nova.'} Guardei a correção como aprendizado da campanha.`;
 }
 function narrationEchoesCorrection(narration, correction) {
   const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -7066,6 +7330,15 @@ function interpretActionInner(room, char, rawText) {
   story.actions += 1;
   const companionResult = companionActionResult(room, char, rawText);
   if (companionResult) return companionResult;
+  const compoundResult = compoundTwoNpcResult(room, char, rawText);
+  if (compoundResult) return compoundResult;
+  if (/^\s*(continue|continua|continuar|segue|seguir)( a| com a)? cena\b/i.test(rawText)) {
+    const presentNow = presentConversationNpcs(room, charPlace(room, char));
+    const interlocutorNow = presentNow.find((n) => n.id === story.lastInterlocutor) || presentNow[0];
+    const lastEvent = [...room.log].reverse().find((l) => /🎙️ Mestre:/.test(l.text))?.text.replace(/^🎙️ Mestre:\s*/, '');
+    return { kind: 'narrate', advance: false, deterministic: true,
+      text: `A cena continua exatamente de onde parou, em ${s.place}.${lastEvent ? ` O último momento foi: ${lastEvent.slice(0, 220)}` : ''} ${interlocutorNow ? `${interlocutorNow.short || interlocutorNow.name} continua ali, esperando a decisão de ${char.name}` : `${char.name} continua ali`}${presentNow.length > 1 ? `, com ${presentNow.filter((n) => n.id !== interlocutorNow?.id).map((n) => n.short || n.name).join(' e ')} na cena` : ''}. O objetivo segue: ${campaignOf(room).objective}` };
+  }
   const socialSwitch = socialSwitchResult(room, char, rawText);
   if (socialSwitch) return socialSwitch;
   const localTravel = localPlaceTravelResult(room, char, rawText);
@@ -7704,7 +7977,7 @@ function interpretActionInner(room, char, rawText) {
       return { kind: 'narrate', advance: true, text: scene };
     }
   }
-  const travelTrackIntent = /\b(sigo|seguir|seguimos|persigo|vamos|vou)\b.{0,50}\b(rastros|pegadas|trilha|floresta|mata)\b/.test(t)
+  const travelTrackIntent = /\b(sigo|seguir|seguindo|seguimos|persigo|vamos|vou|saio|sair|entro|entrar|parto|partir)\b.{0,60}\b(rastros|pegadas|trilha|floresta|mata)\b/.test(t)
     && !/(convers|pergunt|falar com|digo|respondo)/.test(t);
   if (!travelTrackIntent && (talksToNpc || benignSocial || /(convers|pergunt|persuad|convenc|negoci|falar com|pedir|oferecer|suborn|pagar|seduz|charme|carisma|flert)/.test(t))) {
     const npcHere = npcAtPlace(room, npc, charPlace(room, char)) || (!npc.place && npc.place === s.id);
@@ -7920,8 +8193,10 @@ function npcInfoText(room, char, npcName, how) {
     story.flags.heardRumor = true;
     return `${npcName} limpa a fuligem do rosto com o antebraço e a voz dela falha só um instante: [voz:Bruna] \"Levaram meu Pipo de madrugada, arrastado pela trilha que sai da vila para a floresta. O chefe deles, esse Rak, tomou até o medalhão do cemitério. Onde exatamente eles se escondem eu não sei — quem viu os rastros de perto foi o Élio, o caçador. Pergunta pra ele, e traz meu menino de volta.\" Ela aperta a mão de ${char.name} com força de ferreira e entrega uma ferramenta fina — pode abrir fechadura simples.`;
   }
+  const alreadyHere = story.stage >= 3 || story.flags.knowsDungeon
+    || story.discoveries.some((x) => x.id === 'local-dungeon');
   story.flags.heardRumor = true; story.flags.knowsDungeon = true;
-  const discovery = grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
+  const discovery = alreadyHere ? null : grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
     'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
   const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
   const npc = NPCS.find((n) => n.name === npcName) || npcById('morador');
@@ -7929,7 +8204,7 @@ function npcInfoText(room, char, npcName, how) {
   const byNpcAlready = {
     tomas: `O prefeito Tomás confirma a recompensa de 150 peças de ouro, promete uma carta de recomendação da vila e pede, com os olhos marejados: "Tragam o menino de volta, por favor."`,
     bruna: `${npcName} segura as mãos de ${char.name}: "O Pipo é esperto, ele vai estar vivo. Diz pra ele que a mãe tá esperando com a forja acesa." Ela entrega uma ferramenta fina de ferreiro — pode abrir fechadura simples.`,
-    rak: `Rak coça a barriga e negocia como gente grande: ele troca o medalhão por ouro e uma saída segura, mas os olhos dele não desgrudam da bolsa de vocês. "Rak esperto. Rak não briga se pagar bem." O medalhão continua no peito dele — por enquanto.`,
+    rak: `Rak coça a barriga e negocia como gente grande, falando de si em primeira pessoa: [voz:Rak] "Eu troco o medalhão por ouro e uma saída segura. Eu sou esperto — não brigo se pagarem bem. Fui eu que levei o aprendiz, e vocês já estão no meu esconderijo, então nada de fingir surpresa." O medalhão continua no peito dele — por enquanto.`,
     pipo: `Pipo, ainda tremendo, conta o que ouviu da jaula: os guardas jogam dados no fim da tarde e o Rak guarda o medalhão no peito, morrendo de medo de fogo.`,
     elio: `${npcName} mostra pegadas frescas e avisa: "No fim da tarde os guardas jogam dados e relaxam. É a melhor hora de entrar."`,
   };
@@ -7939,12 +8214,14 @@ function npcInfoText(room, char, npcName, how) {
     deceive: `${npcName} repete o que já sabiam e, sem perceber, deixa escapar que há uma fresta lateral na encosta que evita os sininhos de alarme.`,
     crowd: `Alguém no fundo confirma o que já descobriram e acrescenta: no fim da tarde os guardas goblins ficam descuidados jogando dados.`,
   } : {
-    intimidate: `${npcName} treme, levanta as mãos e cospe tudo de uma vez: "Tá bom, tá bom! Os goblins se escondem na dungeon da encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério! Não me machuca!"`,
+    intimidate: npc.id === 'rak'
+      ? `Rak treme, levanta as mãos e fala de si em primeira pessoa: [voz:Rak] "Tá bom, tá bom! Fui eu que levei o aprendiz e o medalhão! Vocês já estão no meu esconderijo — eu não tenho mais segredo nenhum pra vender! Não me machuca!"`
+      : `${npcName} treme, levanta as mãos e cospe tudo de uma vez: "Tá bom, tá bom! Os goblins se escondem na dungeon da encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério! Não me machuca!"`,
     persuade: `${npcName} suspira e conta o que sabe: os goblins se escondem numa dungeon na encosta da floresta, seguindo a trilha depois da vila. O chefe Rak levou o aprendiz Pipo e um medalhão roubado do cemitério.`,
     deceive: `${npcName} cai na história e, querendo ajudar, entrega o segredo: a dungeon dos goblins fica na encosta da floresta, seguindo a trilha depois da vila, e o chefe Rak guarda o aprendiz e o medalhão.`,
     crowd: `Um velho caçador no fundo levanta a caneca: "Dungeon na encosta, seguindo a trilha da floresta! O chefe Rak levou o aprendiz e um medalhão do cemitério. Eu vi os rastros, podem cobrar de mim se for mentira!" A sala inteira confirma com murmúrios.`,
   };
-  return `${(already && how === 'persuade' && byNpcAlready[npc.id]) || lines[how] || lines.persuade}${discovery ? ` ${discoveryText(discovery)}` : ''}${xp}`;
+  return `${(already && (how === 'persuade' || npc.id === 'rak') && byNpcAlready[npc.id]) || lines[how] || lines.persuade}${discovery ? ` ${discoveryText(discovery)}` : ''}${xp}`;
 }
 // Consequência do teste: sucesso avança de verdade; falha tem custo e saída.
 function resolveTest(room, char, pt, roll, total, ok) {
@@ -8728,12 +9005,13 @@ function sanitizeStory(raw) {
 // estado, Marta, Élio e goblins ganham retratos oficiais; qualquer outro
 // NPC/monstro ganha retrato gerado detalhado, com a arte local de reserva.
 function officialMonsterArt(monster = {}, campaignId = '') {
+  const canonicalId = canonicalNpcIdentity(monster.npcId || monster.name || '');
   const knownNpc = [...NPCS, ...CAMPAIGNS.flatMap((c) => c.npcDefs || [])]
-    .find((n) => n.id === monster.npcId);
+    .find((n) => n.id === monster.npcId || n.id === canonicalId);
   const creature = CREATURE_PORTRAITS.find((c) => c.pattern.test(monster.name || ''));
   const portrait = entityPortrait({
     ...(knownNpc || {}),
-    id: monster.npcId || creature?.id || portraitSlug(monster.name),
+    id: knownNpc?.id || monster.npcId || creature?.id || portraitSlug(monster.name),
     name: monster.name || knownNpc?.name || creature?.name || 'Criatura',
     short: monster.short || knownNpc?.short || creature?.short,
     role: knownNpc?.role || portraitRoleFromName(monster.name, creature?.role || 'Em combate'),
@@ -9172,7 +9450,7 @@ function log(room, text) {
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1500, mission: 1500, scene: 650, answer: 550, outcome: 800, test: 760, combat: 750, levelup: 700, xp: 550, dmanswer: 1400 };
+const NARRATION_CAPS = { opening: 1500, mission: 1500, 'player-action': 650, scene: 650, answer: 550, outcome: 800, test: 760, combat: 750, levelup: 700, xp: 550, dmanswer: 1400 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -9551,10 +9829,12 @@ async function processNarrationQueue(room) {
       // Presença/cenário sincronizados ANTES do broadcast: quem fala na
       // narração (ex.: Dagna em Barim) já entra no quadro/"Na cena"/
       // seletor desta mesma atualização, e quem ficou para trás sai.
-      try { syncScenePresence(room, { text, kind, actorId: item.actorId, voiceSegments }); }
-      catch (e) { console.error('syncScenePresence falhou:', e.message); }
-      rememberNarration(room, text);
-      log(room, `🎙️ Mestre: ${text}`);
+      if (kind !== 'player-action') {
+        try { syncScenePresence(room, { text, kind, actorId: item.actorId, voiceSegments }); }
+        catch (e) { console.error('syncScenePresence falhou:', e.message); }
+        rememberNarration(room, text);
+        log(room, `🎙️ Mestre: ${text}`);
+      }
       broadcast(room, { type: 'narration', narration: room.narration });
       broadcastState(room);
       if (AZURE_KEY) {
@@ -9614,7 +9894,9 @@ function narrate(room, text, kind = 'scene', ending = undefined) {
   const pt = room.pendingTest;
   const hasTest = !!(pt && pt.skill && Number.isFinite(Number(pt.dc)) && room.characters[pt.charId]);
   const rollAsk = /(?:você|voce)\s+rola\s+o\s+d20|rola\s+o\s+d20\s+agora|role\s+o\s+(?:d20|dado)/i;
-  let solo = soloText(room, stripInternalTags(text));
+  let solo = soloText(room, stripInternalTags(text))
+    .replace(/\b(responde|diz|fala|pergunta):\s*\.?\s*(?=$|\s[A-ZÁÉÍÓÚ])/g, 'responde de verdade: "Estou aqui, pode falar comigo." ')
+    .replace(/""|“\s*”/g, '"Estou aqui, pode falar comigo."');
   if (!hasTest) {
     // Remove qualquer pedido de rolagem que a IA/roteiro tenha escrito sem
     // teste definido; a cena fecha com pergunta de ação.
@@ -9961,6 +10243,13 @@ async function groqNarrate(room, { event, fallback, actor, action, dice, engine,
   let result = await groqChat([{ role: 'system', content: system }, ...history, { role: 'user', content: user }],
     { temperature: 0.9, maxTokens: Math.max(maxTokens, 700) });
   if (!result.ok) { noteScriptedFallback(room); return finish(fallback); }
+  // JSON cru da IA nunca vira narração para o jogador.
+  if (action && !/(agarr|colarinho|pescoço|pescoco|encurral|empurr|segur\w* (pelo|no))/i.test(action)
+      && /(agarra|agarrando|agarrado|pelo colarinho|fecha no colarinho|encurrala|encurralando)/i.test(result.text))
+    return finish(fallback); // fala ameaçadora sem ação física não vira agarrão
+  if (/^\s*\{/.test(result.text) || /"mode"\s*:/.test(result.text)
+      || /\b(responde|diz|fala):\s*\.?\s*$/.test(result.text.trim())
+      || /""|“\s*”/.test(result.text)) return finish(fallback);
   const missingOf = (text) => (validate ? validate(text) : []);
   if (narrationRevivesDead(room, result.text) || foreignContextInNarration(room, result.text, action) || disproportionateSocialNarration(action, result.text) || missingOf(result.text).length) {
     // Problema na resposta: regenera com instrução de correção (outro
@@ -11028,6 +11317,12 @@ async function monsterTurnsInner(room) {
         // ninguém morre e o NPC continua na história.
         text = `${npcName} cai DESMAIADO no chão de ${stageOf(room).place} — respiração firme, só apagado: briga não letal não mata ninguém. A multidão separa, joga água na cara ${ela ? 'dela' : 'dele'} e ${spec.short || npcName} acorda minutos depois, machucado, com vergonha e raiva guardada. O objetivo da campanha continua o mesmo: ${campaignOf(room).objective}`;
         remember(room, `Briga não letal: ${npcName} desmaiou, acordou machucado e lembra da surra; ninguém morreu.`);
+      } else if (spec.npcId === 'rak') {
+        registerDeadNpc(room, { id: 'rak', name: npcName, short: 'Rak', pronoun: 'ele' });
+        story.flags.bossDefeated = true; story.missionComplete = true;
+        addReputation(room, 15, 'derrotou Rak, o chefe goblin');
+        text = `Rak, o chefe goblin, está morto — o feito ecoa pela dungeon e vai ecoar em Pedra Alta: a reputação do grupo SOBE, porque derrotar o chefe da missão é heroísmo, nunca crime na vila. Pipo grita da jaula pedindo para sair e o medalhão de Myrkul brilha no peito do chefe caído. Objetivo atualizado: resgatar Pipo, pegar o medalhão e voltar à vila pela recompensa — nada se resolve sozinho, cada passo é decisão de vocês.`;
+        remember(room, 'Rak foi derrotado; reputação em Pedra Alta subiu. Restam resgatar Pipo, pegar o medalhão e voltar à vila.');
       } else {
         // Morte registrada na campanha: nunca reaparece vivo depois.
         if (spec.npcId) registerDeadNpc(room, { id: spec.npcId, name: npcName,
@@ -11099,6 +11394,18 @@ function scaledEnemy(cfg, players, isBoss) {
     out.ac = cfg.ac + Math.min(3, Math.floor((avg - 2) / 3));
   }
   return out;
+}
+// Dimensionamento do encontro (print do Gabriel: 1 goblin contra
+// bárbaro nível 3 + urso era pouco; o certo são ~2): conta nível do
+// grupo E pets/companheiros presentes — cada pet presente vale fração
+// de combatente e nível acima de 2 empurra a quantidade, sem virar
+// impossível (dano continua limitado pela regra de não derrubar PV
+// cheio num golpe, em scaledEnemy/combate).
+function encounterEnemyCount(players, companions, petsPresent) {
+  const levelBonus = players.reduce((a, c) => a + Math.max(0, (c.level || 1) - 2) * 0.35, 0);
+  const power = players.length + companions.length + petsPresent.length * 0.6 + levelBonus;
+  const cap = players.length + companions.length + petsPresent.length + 2;
+  return Math.max(1, Math.min(cap, Math.floor(power + 0.25)));
 }
 function bossMinions(players) {
   const n = players.length;
@@ -11185,12 +11492,17 @@ function startCombat(room, kind = 'goblins', opts = {}) {
   // Encontro considera o aliado no tamanho do grupo (equilíbrio), mas o
   // nível médio continua sendo o dos jogadores.
   const avgLevel = players.reduce((a, c) => a + (c.level || 1), 0) / Math.max(1, players.length);
-  const effectiveParty = [...players, ...companions.map(() => ({ level: avgLevel }))];
+  const petsPresent = players.filter((c) => derivedPet(c)?.hp > 0 && petWithOwner(room, c));
+  const effectiveParty = [...players, ...companions.map(() => ({ level: avgLevel })),
+    ...petsPresent.map((c) => ({ level: Math.max(1, (c.level || 1) * 0.7) }))];
+  const enemyCount = encounterEnemyCount(players, companions, petsPresent);
   const campEnemies = campaignOf(room).enemies;
   const canonical = MONSTER_KINDS[kind] || campEnemies?.common || MONSTER_KINDS.goblins;
   const varied = ['wolves', 'goblins', 'campaign'].includes(kind)
-    ? { ...pickEncounterSpecies(room, avgLevel, canonical), count: (n) => Math.max(1, n) } : null;
-  const cfgBase = (kind === 'npc' && room.pendingNpcCombat && { ...room.pendingNpcCombat, count: () => 1 })
+    ? { ...pickEncounterSpecies(room, avgLevel, canonical), count: () => enemyCount } : null;
+  const cfgBase = (['wolves', 'goblins', 'guards'].includes(kind) && !varied
+      && { ...MONSTER_KINDS[kind], count: () => enemyCount })
+    || (kind === 'npc' && room.pendingNpcCombat && { ...room.pendingNpcCombat, count: () => 1 })
     || (kind === 'campaign-boss' && campEnemies?.boss && { ...campEnemies.boss, count: () => 1 })
     || varied || MONSTER_KINDS[kind] || MONSTER_KINDS.goblins;
   const isBossKind = kind === 'boss' || kind === 'campaign-boss';
@@ -11416,6 +11728,7 @@ function leaveRoom(client, intentional = false) {
   const stillHere = [...room.clients].some((c) => c.playerId === playerId);
   const p = stillHere ? null : room.players[playerId];
   if (!p) return { room, player: null, charName: null };
+  if (room.phase !== 'lobby') { room._lastAutosave = 0; autosaveCampaign(room); } // conversa/cena salvas ao sair
   p.connected = false; p.ready = false;
   if (intentional) p.token = uid(16); // sair de propósito invalida a retomada automática
   syncLibraryFromRoom(room); writeLibrary(); // ficha salva ao sair
@@ -11718,6 +12031,39 @@ async function handle(client, raw) {
     if (!r.hostId) r.hostId = playerId;
     if (!r.turnOrder.includes(charId)) r.turnOrder.push(charId);
     client.room = r; client.playerId = playerId; r.clients.add(client);
+    // Sala nova com personagem que já estava jogando: continua a conversa
+    // de onde parou (save mais recente do jogador com esta ficha), em vez
+    // de recomeçar a narração da abertura do zero.
+    let resumedSave = null;
+    if (m.type === 'create_room' && !imported && m.resumeSaga) {
+      resumedSave = [...tableSnapshots]
+        .filter((x) => x.characters?.[charId] && ['playing', 'combat'].includes(x.phase)
+          && !x.missionFinished && !x.story?.missionFinished
+          && normalizePlayerName(x.ownerName || '') === normalizePlayerName(playerName))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] || null;
+      if (resumedSave) {
+        for (const raw of Object.values(resumedSave.characters || {})) {
+          const c = sanitizeCharacter(raw);
+          if (c && c.id !== charId && !r.characters[c.id]) {
+            r.characters[c.id] = { ...clone(c), ownerId: null }; ensureCharacter(r.characters[c.id]);
+          }
+        }
+        r.story = sanitizeStory(resumedSave.story); ensureStory(r);
+        r.adultMode = !!resumedSave.adultMode;
+        r.phase = resumedSave.phase === 'combat' ? 'combat' : 'playing';
+        r.openingStarted = true; r.sceneIdx = r.story.stage;
+        r.combat = sanitizeCombat(resumedSave.combat, r.characters);
+        if (r.phase === 'combat' && !r.combat) r.phase = 'playing';
+        r.pendingTest = sanitizePendingTest(resumedSave.pendingTest, r.characters);
+        r.log = sanitizeLog(resumedSave.log);
+        r.narration = resumedSave.narrationText
+          ? { id: 'n' + uid(6), text: resumedSave.narrationText, kind: 'scene', paused: false,
+              startedAt: Date.now(), durationMs: 60000 } : null;
+        r.turnOrder = [charId]; r.turnIdx = 0;
+        r.players[playerId].ready = true;
+        log(r, `▶️ ${playerName} voltou como ${ch.name} e a saga continua de onde parou ("${resumedSave.name}", cena "${stageOf(r).title}") — sem repetir a abertura.`);
+      }
+    }
     log(r, `🚪 ${playerName} entrou como ${ch.name}.`);
     client.sendObj({ type: 'joined', code: r.code, playerId, token, isHost: r.hostId === playerId });
     broadcastState(r);
@@ -11957,6 +12303,14 @@ async function handle(client, raw) {
         break;
       }
       observeTableStyle(room, ch, text);
+      // Sugestão do Gabriel: o narrador lê em voz alta a frase escrita
+      // pelo jogador, como parte da cena, ANTES da reação do Mestre —
+      // mesma fila de narração, sem sobrepor. Quem não quiser desliga
+      // em Configurações no próprio aparelho.
+      const combatEntryNow = room.combat?.order[room.combat.idx];
+      const myCombatTurn = !room.combat || combatEntryNow?.charId === me.charId;
+      if (myCombatTurn && !room.pendingTest)
+        await narrate(room, `${ch.name} diz: "${text}"`, 'player-action', '');
       // Em combate, ação escrita do jogador da vez também vale (golpe criativo).
       if (room.combat) {
         const entry = room.combat.order[room.combat.idx];
@@ -12371,16 +12725,26 @@ async function handle(client, raw) {
         && hasExplicitCombatIntent(room, text);
       const restingAction = restIntent(text);
       const companionResult = presenceCommandResult(room, ch, text) || companionActionResult(room, ch, text);
-      const socialResult = companionResult ? null : socialSwitchResult(room, ch, text);
-      const peacefulResult = companionResult || socialResult ? null : peacefulNpcConversationResult(room, ch, text);
-      const ability = companionResult || socialResult || peacefulResult ? null : abilityResult(room, ch, text);
+      const compoundResult = companionResult ? null : compoundTwoNpcResult(room, ch, text);
+      const socialResult = companionResult || compoundResult ? null : socialSwitchResult(room, ch, text);
+      const peacefulResult = companionResult || compoundResult || socialResult ? null : peacefulNpcConversationResult(room, ch, text);
+      const attackDeclared = hasExplicitCombatIntent(room, text)
+        && /(rak|chefe|goblin|goblins|lobo|lobos|inimigo|inimigos)/i.test(text);
+      let rageLead = '';
+      if (attackDeclared && /(fúria|furia)/i.test(text) && ch.cls === 'Bárbaro' && !hasCondition(ch, 'Furioso')) {
+        const rage = abilityResult(room, ch, 'entro em Fúria');
+        if (rage?.advance) rageLead = `${rage.text} `;
+      }
+      const ability = companionResult || socialResult || peacefulResult || attackDeclared ? null : abilityResult(room, ch, text);
       const consumable = companionResult || socialResult || peacefulResult || ability ? null : consumableResult(room, ch, text);
       const economyIntent = /(comprar|compro|adquirir|vendo|vender|vendendo|aposto|apostar|aposta)/i.test(text);
-      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack || ambushAttack || restingAction || companionResult || socialResult || peacefulResult || ability || consumable || economyIntent) ? null
+      const aiDecision = (npcAttack || unknownSpell || presentEnemyAttack || ambushAttack || restingAction || companionResult || compoundResult || socialResult || peacefulResult || ability || consumable || economyIntent) ? null
         : (aiUnavailableReason() ? null : await groqDecideAction(room, ch, text));
       let result;
       if (companionResult) {
         result = companionResult;
+      } else if (compoundResult) {
+        result = compoundResult;
       } else if (socialResult) {
         result = socialResult;
       } else if (peacefulResult) {
@@ -12400,8 +12764,10 @@ async function handle(client, raw) {
         result = { kind: 'narrate', advance: true, text: inspirationNote.trim() };
       } else if (unknownSpell) {
         result = { kind: 'answer', text: `Espera, ${ch.name}: você não conhece ${unknownSpell} — ela não está na sua ficha${unknownSpell.startsWith('Explosão') && ch.cls === 'Bruxo' ? ' (a invocação Explosão Mística libera no nível 2, na aba Level Up)' : ''}. Magias da ficha: ${(ch.spells || []).join(', ') || 'nenhuma'}. Quer conjurar uma dessas, ou fazer outra coisa? O turno continua seu.` };
-      } else if (presentEnemyAttack || ambushAttack) {
+      } else if (presentEnemyAttack || ambushAttack || attackDeclared) {
         result = interpretAction(room, ch, text);
+        if (rageLead && result.lead) result.lead = rageLead + result.lead;
+        else if (rageLead && result.text) result.text = rageLead + result.text;
         if (result.kind === 'combat' && result.lead)
           result.lead = await aiRewriteEngineNarration(room, result.lead, ch, text);
       } else if (npcAttack) {
@@ -12419,6 +12785,15 @@ async function handle(client, raw) {
             maxTokens: 220, maxChars: 700, ending: turnQuestion(room, ch.id) });
           result.ai = true;
         }
+      } else if (aiDecision && campaignOf(room).id === DEFAULT_CAMPAIGN_ID
+          && ensureStory(room).stage < 2 && !(aiDecision.moveStage >= 0)
+          && aiDecision.kind !== 'combat' && aiDecision.kind !== 'test'
+          && /\b(saio|sair|vou|vamos|entro|entrar|parto|sigo|seguir)\b[^.!?]{0,60}\b(floresta|rastros|pegadas|trilha)\b/i.test(text)
+          && !/(pergunt|convers|falar|digo)/i.test(text)) {
+        // Viagem explícita para a floresta seguindo rastros é fato do
+        // jogador: se a IA narrou sem mover o grupo, o motor resolve
+        // (chega à floresta e pede Sobrevivência), sem ficar na taverna.
+        result = { ...interpretAction(room, ch, text), deterministic: true };
       } else if (aiDecision) {
         ensureStory(room).actions += 1;
         if (aiDecision.moveStage >= 0) {
@@ -13140,11 +13515,13 @@ async function handle(client, raw) {
         log(room, `✋ Teste pendente de ${pending.skill} cancelado pela correção do Mestre.`);
       }
       recordCorrection(room, { playerName: me.name, charName: ch.name, wrong, correction });
-      log(room, `✋ ${me.name} (${ch.name}) corrigiu o Mestre: ${correction}`);
+      log(room, `✋ ${me.name} (${ch.name}) corrigiu o Mestre: ${normalizeMisheardNpcNames(correction)}`);
       const restoredChar = room.characters[snap?.charId] || ch;
       const intendedAction = correctionIntendedAction(correction);
       const deterministicCorrection = restoredState && snap
-        ? (peacefulNpcConversationResult(room, restoredChar, snap.action)?.text
+        ? (compoundTwoNpcResult(room, restoredChar, normalizeMisheardNpcNames(snap.action))?.text
+          || compoundTwoNpcResult(room, restoredChar, normalizeMisheardNpcNames(intendedAction))?.text
+          || peacefulNpcConversationResult(room, restoredChar, snap.action)?.text
           || peacefulNpcConversationResult(room, restoredChar, intendedAction)?.text
           || petPeacefulCommand(room, restoredChar, snap.action, { assumePetTurn: !!room.combat })?.text
           || petPeacefulCommand(room, restoredChar, intendedAction, { assumePetTurn: !!room.combat })?.text
@@ -13657,6 +14034,8 @@ room.pendingTest = sanitizePendingTest(snap.pendingTest, room.characters);
         room.turnIdx = turnAt >= 0 ? turnAt : clamp(snap.turnIdx || 0, 0, Math.max(0, room.turnOrder.length - 1));
         for (const p of Object.values(room.players)) p.ready = room.phase !== 'lobby';
         writeLibrary();
+        client.sendObj({ type: 'snapshot_restored', name: snap.name,
+          text: `▶️ Save "${snap.name}" restaurado — cena "${stageOf(room).title}". A conversa continua na aba Jogo.` });
         done(`▶️ Continuando a campanha "${campaignOf(room).title}" de onde parou: cena "${stageOf(room).title}", objetivo "${stageOf(room).goal}"${snap.turnCharName ? `, turno de ${snap.turnCharName}` : ''}.`);
         break;
       }
@@ -14523,4 +14902,16 @@ server.on('upgrade', (req, socket) => {
   socket.on('data', (chunk) => client.feed(chunk, (msg) => handle(client, msg).catch((e) => { console.error(e); client.sendObj({ type: 'error', text: 'Erro interno do servidor.' }); }), onClose));
   socket.on('error', onClose); socket.on('close', onClose);
 });
+// Render manda SIGTERM ao reiniciar/redeployar: descarrega o que ainda
+// estiver na fila do banco antes de sair, para a última gravação não se
+// perder no caminho.
+if (DATABASE_URL) {
+  let shuttingDown = false;
+  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try { await Promise.race([flushDatabaseWrites(), new Promise((r) => setTimeout(r, 4000))]); } catch {}
+    process.exit(0);
+  });
+}
 server.listen(PORT, () => console.log(`Mesa de RPG multiplayer em http://localhost:${server.address().port} (Azure: ${AZURE_KEY ? `${AZURE_VOICE} em ${AZURE_REGION}` : 'desligado'}, Mestre IA: ${aiProviders().length ? aiProviders().map((p) => `${p.label} ${p.model}`).join(' → ') + ' → roteirizado' : 'roteirizado (sem GEMINI_API_KEY/GROQ_API_KEY)'}, Imagens: ${CLOUDFLARE_ACCOUNT_ID && CLOUDFLARE_API_TOKEN ? `Cloudflare ${CLOUDFLARE_IMAGE_MODEL}` : 'Pollinations (reserva)'} → arte local)`));

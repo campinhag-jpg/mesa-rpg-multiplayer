@@ -3,14 +3,22 @@ services:
     name: mesa-rpg-multiplayer
     runtime: node
     plan: free
-    buildCommand: echo "sem dependencias para instalar"
+    buildCommand: npm install --omit=dev
     startCommand: node server.js
     envVars:
+      - key: DATABASE_URL
+        sync: false
       - key: AZURE_SPEECH_KEY
         sync: false
       - key: AZURE_SPEECH_REGION
         value: eastus2
       - key: AZURE_SPEECH_VOICE
         value: pt-BR-AntonioNeural
-      - key: LLM_API_KEY
+      - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
