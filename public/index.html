@@ -5,11 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
-<link rel="preload" href="/cena-taverna.jpg" as="image" type="image/jpeg">
-<link rel="preload" href="/mapa-verkalis.jpg" as="image" type="image/jpeg">
-<link rel="stylesheet" href="/style.css?v=14">
+<link rel="stylesheet" href="/style.css?v=103">
 </head>
 <body>
+<!-- Notificações estilo celular: sino no canto superior direito -->
+<button id="notifBell" type="button" aria-label="Notificações" title="Notificações">🔔<span id="notifBadge" hidden>0</span></button>
+<section id="notifPanel" hidden aria-label="Aba de notificações">
+  <h3 class="serif">🔔 Notificações</h3>
+  <p class="muted small">XP, level up, missões novas e criaturas do seu bestiário — só suas, fora da narração.</p>
+  <div id="notifList"></div>
+</section>
 <!-- TELA DE ENTRADA / LOGIN -->
 <section id="loginScreen" class="login-wrap">
   <div class="login-card">
@@ -32,7 +37,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.9</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.3</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -223,7 +228,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.9</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.3</span></p>
     </footer>
   </div>
 </section>
@@ -241,6 +246,7 @@
   </nav>
   <div class="statusbar">
     <p><strong class="gold-text">Objetivo:</strong> <span id="objective">—</span></p>
+    <p id="missionChecklist" class="muted small"></p>
     <div id="partyPills" class="pills"></div>
   </div>
 
@@ -266,8 +272,10 @@
       <div id="sceneNpcs" class="scene-npcs" hidden></div>
       <div id="targetSelector" class="target-selector" hidden></div>
       <div id="sceneImageActions" class="row wrap" hidden></div>
-      <p class="muted small" id="sceneSuggestionsLabel">Sugestões do Mestre (clique para preencher — ou escreva qualquer outra coisa):</p>
+      <p class="muted small" id="sceneSuggestionsLabel">Dois caminhos possíveis (clique para preencher — ou escreva qualquer outra coisa):</p>
       <div id="sceneSuggestions" class="row wrap"></div>
+      <button id="missionSuggestBtn" class="btn dark small" type="button">🧭 Sugestão de missão do Mestre</button>
+      <div id="missionSuggestBox" class="muted small" hidden></div>
     </div>
     <div class="game-side">
     <div id="orderBox" class="card" hidden></div>
@@ -343,6 +351,8 @@
   <section data-panel="combate" hidden>
     <div id="combatTurnBanner" class="turn-banner">⚔️ Combate</div>
     <div id="combatTargetSelector" class="target-selector card" hidden></div>
+    <div id="baltazarShop" class="baltazar-book" hidden></div>
+    <div id="captureBox" class="card" hidden></div>
     <div id="combatBox" class="card"></div>
     <div id="combatGuideBox" class="card"></div>
     <div class="card" id="combatActionCard">
@@ -376,30 +386,21 @@
   <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
     <button id="copyInvite" class="btn dark small">Copiar convite</button>
     <button class="btn dark small danger leave-room-btn" type="button">🚪 Sair da sala</button></p>
-    <header class="hero" id="heroBox">
-      <p class="seal">SAGA CONTÍNUA E INFINITA · SEM TETO DE NÍVEL</p>
-      <h1 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h1>
-      <p id="sceneIntro">Aventura clássica de D&D no mundo de Verkalis: começa na Taverna do Javali Dourado, em Pedra Alta, reino de Mirendel, investiga na vila, segue pela floresta e entra na dungeon dos goblins. Liberdade total — o Mestre improvisa com vocês.</p>
-      <p class="pill-note">● Multiplayer de verdade: todos na mesma sala, ouvindo a narração ao mesmo tempo. Cada um comanda só o próprio personagem.</p>
-      <div class="row wrap">
-        <button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button>
-      </div>
-    </header>
-    <div class="card ai-team-card">
-      <h3>🤖 A equipe por trás da mesa</h3>
-      <div class="ai-team">
-        <div><strong>🎙️ Gemini — o Mestre que narra</strong><p>Interpreta as falas e narra em tempo real, com autonomia e memória da saga.</p></div>
-        <div><strong>🧩 Groq — gera as missões</strong><p>Em segundo plano, tempera a próxima missão (validada pelo motor) e é reserva da narração. É Groq, não Grok/xAI.</p></div>
-        <div><strong>🖼️ Cloudflare — imagens</strong><p>Gera retratos e cenários no estilo da mesa e apoia o texto das missões com a mesma chave.</p></div>
-        <div><strong>🔊 Azure — as vozes</strong><p>Júlio narra, Francisca e Antônio fazem os NPCs, monstros ganham tom por criatura.</p></div>
-        <div><strong>🎲 Motor de regras — quem decide</strong><p>Dados, PV, CA, XP, dano, moedas e dificuldade são do motor: nenhuma IA inventa número.</p></div>
-      </div>
+    <div class="card" id="heroBox">
+      <h3 class="serif" id="sceneTitle">Os Goblins de Pedra Alta</h3>
+      <p class="muted small" id="sceneIntro">Saga contínua de Verkalis, sem teto de nível. Ajustes ficam aqui; a aba Jogo é só para jogar.</p>
     </div>
+    <h2 class="config-section">💾 Salvamentos de personagem e campanha</h2>
     <div id="configCampaignSlot"><div id="campaignBox" class="card campaign-box"></div></div>
+    <h2 class="config-section">👑 Anfitrião</h2>
     <div id="libraryBox" class="card"></div>
+    <h2 class="config-section">🎲 Jogo e modo +18</h2>
     <div id="lobbyBox" class="card"></div>
+    <h2 class="config-section">🎙️ Voz e IA</h2>
     <div class="card">
       <h3>🎙️ Voz e narração</h3>
+      <p class="muted small">Gemini narra · Groq gera missões/reserva · Cloudflare imagens · Azure vozes (Júlio, Francisca, Antônio) · motor de regras decide os números.</p>
+      <div class="row wrap"><button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button></div>
       <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
       <div class="row wrap controls">
         <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
@@ -410,9 +411,10 @@
       <label class="sound-toggle"><input id="readPlayerActionsToggle" type="checkbox" checked> 🎙️ Narrador lê em voz alta a frase que o jogador escreveu, antes da reação do Mestre</label>
       <p class="muted small">Vale para o seu aparelho: desligue aqui se não quiser ouvir a leitura da ação/fala digitada. A narração seguinte nunca sobrepõe a leitura.</p>
     </div>
+    <h2 class="config-section">🔊 Som</h2>
     <div class="card" id="soundCard">
       <h3>🎵 Ambientação sonora</h3>
-      <p class="muted small">Música e sons de ambiente gerados no seu aparelho (taverna com murmúrios, floresta, dungeon), criaturas e efeitos de golpe, crítico, queda e subida de nível. O ambiente abaixa sozinho enquanto o Mestre narra, para nunca cobrir a voz dele. Cada jogador ajusta os volumes no próprio aparelho, e eles ficam salvos nele.</p>
+      <p class="muted small">Ambiente e efeitos no seu aparelho; o ambiente abaixa sozinho enquanto o Mestre narra. Volumes ficam salvos neste aparelho.</p>
       <label class="sound-toggle"><input id="soundEnabled" type="checkbox" checked> Ambientação e efeitos ligados</label>
       <label>🎙️ Volume da narração (voz do Mestre) <span id="narrationVolLabel"></span>
         <input id="narrationVolume" type="range" min="0" max="100" value="100"></label>
@@ -430,29 +432,27 @@
       </div>
       <p class="muted small" id="soundStatus">Ambiente atual: taverna.</p>
     </div>
-    <div class="card" id="mySheetsCard">
-      <h3>👥 Minhas fichas</h3>
-      <p class="muted small">Quer jogar com outro personagem, criar uma ficha nova ou apagar uma ficha sua? Saia da sala e, na tela inicial, entre em <strong>🔐 Já tenho conta</strong> com seu nome e senha. Lá, em <strong>👥 Minhas fichas</strong>, você troca, cria, importa, substitui ou apaga fichas da sua conta — sem criar login novo e sem mexer na ficha de ninguém.</p>
-      <button class="btn dark leave-room-btn" type="button">🚪 Sair e gerenciar minhas fichas</button>
-    </div>
     <div class="card" id="leaveRoomCard">
-      <h3>🚪 Sair da sala</h3>
-      <p class="muted small">Sai do jogo e volta para a tela inicial. Sua ficha fica salva exatamente como está — nível, XP, PV, foto e edições — e o personagem <strong>não é apagado</strong>. Para voltar, entre com seu nome de jogador, sua senha e o código da sala.</p>
+      <h3>🚪 Sair / minhas fichas</h3>
+      <p class="muted small">Sai para a tela inicial sem apagar nada: ficha, nível, XP, PV e foto ficam salvos. Para trocar/criar/apagar ficha, entre em <strong>🔐 Já tenho conta</strong> → <strong>👥 Minhas fichas</strong>.</p>
       <button id="leaveRoomBtn" class="btn dark danger leave-room-btn" type="button">🚪 Sair da sala e voltar à tela inicial</button>
     </div>
   </section>
 </main>
+<div id="travelOverlay" hidden></div>
+<div id="deathOverlay" hidden></div>
+<div id="astroClock" class="astro-clock" hidden aria-label="Relógio astronômico da saga"></div>
 
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
-<script src="/creator-sound.js?v=7"></script>
-<script src="/app.js?v=14"></script>
+<script src="/creator-sound.js?v=9"></script>
+<script src="/app.js?v=103"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.9</span>
+    <span class="game-version" data-game-version>Beta 1.0.3</span>
   </footer>
 </body>
 </html>

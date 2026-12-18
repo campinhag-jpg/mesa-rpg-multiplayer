@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.9';
+const GAME_VERSION = 'Beta 1.0.3';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -794,6 +794,10 @@ function playNarration(n, force = false) {
   narrationQueue.push(n);
   playNextNarration();
 }
+function narrationGateActive() {
+  return narrationPlaying || narrationQueue.length > 0
+    || !!(state?.narration?.endsAt && state.narration.endsAt > Date.now() && !state.narration.paused && (!state.narration.place || state.narration.place === 'geral' || state.narration.place === state.scene?.placeId));
+}
 function finishNarration() {
   clearTimeout(narrationTimer); narrationTimer = null;
   narrationPlaying = false;
@@ -1271,13 +1275,195 @@ function currentCharId() {
   if (!state) return null;
   return state.combat ? state.combat.order[state.combat.idx]?.charId : state.turnOrder[state.turnIdx];
 }
+
+let lastClockHour = null;
+let travelOpen = false;
+let deathOverlayDismissedFor = null;
+function renderAstroClock() {
+  const box = $('#astroClock'); if (!box) return;
+  const c = state?.scene?.clock;
+  if (!c) { box.hidden = true; return; }
+  box.hidden = false;
+  if (lastClockHour !== null && c.hour !== lastClockHour) window.MesaSound?.effect('clock');
+  lastClockHour = c.hour;
+  const angle = ((c.minutes / 1440) * 360 - 90).toFixed(1);
+  const zodiac = ['♈','♉','♊','♋','♌','♍','♎','♏','♐','♑','♒','♓']
+    .map((z, i) => `<span class="astro-zodiac" style="transform:rotate(${i * 30}deg) translateY(-34px) rotate(${-i * 30}deg)">${z}</span>`).join('');
+  box.innerHTML = `<div class="astro-dial ${c.isNight ? 'night' : 'day'}">${zodiac}
+      <span class="astro-hand" style="transform:rotate(${angle}deg)">${c.icon}</span>
+      <span class="astro-center">${c.isNight ? '🌙' : '☀️'}</span></div>
+    <div class="astro-info"><strong>${esc(c.label)}</strong><span>${esc(c.dateLabel || `dia ${c.day}`)} · ${esc(c.phase)}</span>
+    <span>${esc(c.moon)}${c.isNight ? ' · XP extra' : ''}</span>
+    ${c.location ? `<span class="astro-location">📍 ${esc(c.location.place)} — ${esc(c.location.region)}</span>` : ''}
+    ${c.festival ? `<span class="astro-festival">🎉 ${esc(c.festival.name)} em ${esc(c.festival.city)} (${esc(c.festival.region)})${c.festival.here ? ' — é aqui!' : ''}</span>` : ''}
+    <button class="btn dark small astro-travel-btn" type="button" id="fastTravelBtn">🧭 Viagem rápida</button>
+    ${travelOpen ? `<div class="fast-travel-list">${(c.travel || []).map((t) => {
+      const cur = (c.travel || []).find((x) => x.current);
+      const hours = cur ? Math.max(2, Math.min(14, Math.round(Math.hypot(t.x - cur.x, t.y - cur.y) / 8))) : 2;
+      return `<button class="btn small" type="button" data-fast-travel="${esc(t.regionId)}" ${t.current ? 'disabled' : ''}>${t.current ? '📍' : '🧭'} ${esc(t.place)} (${esc(t.region)})${t.current ? ' — vocês estão aqui' : ` · ~${hours}h de estrada`}</button>`;
+    }).join('') || '<span class="muted small">Nenhuma região descoberta ainda.</span>'}
+    <span class="muted small">Só lugares liberados (região cinza no mapa não viaja). O tempo passa e a fome sobe na estrada.</span></div>` : ''}
+    ${c.climate ? `<div class="weather-vintage"><strong>🌡️ ${esc(c.region || '')}</strong>
+      <span>${esc(c.climate.weather)} · ${esc(c.climate.temp)}</span>
+      <span class="weather-hours">${[0,3,6,9].map((h) => `${String((c.hour + h) % 24).padStart(2,'0')}h ${h === 0 ? c.icon : '🌤️'}`).join(' · ')}</span>
+      <span class="muted small">Clima e fome afetam testes, não combates.</span></div>` : ''}</div>`;
+  document.getElementById('fastTravelBtn')?.addEventListener('click', () => { travelOpen = !travelOpen; renderAstroClock(); });
+  box.querySelectorAll('[data-fast-travel]').forEach((b) => b.onclick = () => {
+    const t = (c.travel || []).find((x) => x.regionId === b.dataset.fastTravel);
+    const cur = (c.travel || []).find((x) => x.current);
+    const dist = t && cur ? Math.hypot(t.x - cur.x, t.y - cur.y) : 0;
+    const hours = dist <= 12 ? 2 : dist <= 25 ? 4 : dist <= 40 ? 8 : dist <= 55 ? 12 : dist <= 75 ? 24 : Math.min(168, Math.round(dist / 12) * 24);
+    const label = hours < 24 ? `${hours} horas` : `${hours / 24} dia(s)`;
+    if (!confirm(`Viajar para ${t?.place} (${t?.region})? São ${label} de viagem (${Math.round(hours / 24 * 30)} segundos reais; 1 dia = 30s). A tela fica bloqueada no mapa durante a viagem.`)) return;
+    travelOpen = false;
+    send({ type: 'fast_travel', regionId: b.dataset.fastTravel, force: !!b.dataset.force });
+  });
+}
+
+// Beta 1.0.3: morreu nas 3 chances = perde o personagem. A tela avisa,
+// oferece criar outro do zero (sair para Meus personagens) ou assistir.
+function renderDeathOverlay() {
+  const box = document.getElementById('deathOverlay'); if (!box) return;
+  const myChar = state?.characters?.[state?.players?.[me?.playerId]?.charId];
+  if (!myChar?.dead || deathOverlayDismissedFor === myChar.id) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = `<div class="death-card" role="alertdialog" aria-label="Seu personagem morreu">
+    <h2 class="serif">💀 ${esc(myChar.name)} morreu</h2>
+    <p>As 3 chances dos testes de morte acabaram. Não há mais o que fazer por ${esc(myChar.name)} — o personagem se foi, e o nome dele fica na história da saga.</p>
+    <p>Crie um <strong>novo personagem do zero</strong> em 👥 Meus personagens e entre depois com ele. A saga continua esperando você.</p>
+    <div class="row wrap">
+      <button class="btn gold" type="button" id="deathNewCharBtn">🧙 Criar novo personagem</button>
+      <button class="btn dark" type="button" id="deathWatchBtn">👀 Continuar assistindo</button>
+    </div></div>`;
+  document.getElementById('deathWatchBtn').onclick = () => {
+    deathOverlayDismissedFor = myChar.id; box.hidden = true;
+  };
+  document.getElementById('deathNewCharBtn').onclick = (ev) => leaveRoom(ev);
+}
+
+// Viagem animada: tela bloqueada só no mapa, bolinha com a foto do
+// personagem percorrendo a linha até o destino, tempo diminuindo.
+let travelTick = null;
+function renderTravelOverlay() {
+  const box = document.getElementById('travelOverlay'); if (!box) return;
+  const travel = state?.travel;
+  const myCharId = state?.players?.[me?.playerId]?.charId;
+  if (!travel || !travel.moverIds?.includes(myCharId)) {
+    box.hidden = true;
+    if (travelTick) { clearInterval(travelTick); travelTick = null; }
+    return;
+  }
+  box.hidden = false;
+  const draw = () => {
+    const now = Date.now();
+    const progress = Math.max(0, Math.min(1, (now - travel.startedAt) / travel.durationMs));
+    const x = travel.from.x + (travel.to.x - travel.from.x) * progress;
+    const y = travel.from.y + (travel.to.y - travel.from.y) * progress;
+    const remainMs = Math.max(0, travel.endsAt - now);
+    const remainGameH = Math.max(0, travel.gameHours * (1 - progress));
+    const remainLabel = remainGameH >= 24 ? `${(remainGameH / 24).toFixed(1)} dia(s) de viagem`
+      : `${Math.ceil(remainGameH)} hora(s) de viagem`;
+    const leader = state.characters[travel.leaderId];
+    const photo = leader?.photo || '';
+    box.innerHTML = `<div class="travel-card" role="alertdialog" aria-label="Viajando">
+      <h2 class="serif">🧭 Viajando para ${esc(travel.to.place)} (${esc(travel.to.region)})</h2>
+      <p>${travel.gameHours >= 24 ? `São ${(travel.gameDays).toFixed(travel.gameDays % 1 ? 1 : 0)} dia(s) de viagem` : `São ${travel.gameHours} horas de viagem`} · faltam ${remainLabel} · ${Math.ceil(remainMs / 1000)}s reais (1 dia = 30 segundos). Tela bloqueada no mapa até chegar — ladrões ou bicho podem parar a estrada!</p>
+      <div class="travel-map">
+        <img src="/mapa-verkalis.jpg" alt="Mapa de Verkalis">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="${travel.from.x}" y1="${travel.from.y}" x2="${travel.to.x}" y2="${travel.to.y}" class="travel-line-bg"/>
+          <line x1="${travel.from.x}" y1="${travel.from.y}" x2="${x}" y2="${y}" class="travel-line-done"/>
+        </svg>
+        <span class="travel-dot" style="left:${x}%;top:${y}%">${photo ? `<img src="${esc(photo)}" alt="">` : '🧭'}</span>
+        <span class="travel-pin" style="left:${travel.from.x}%;top:${travel.from.y}%">📍</span>
+        <span class="travel-pin" style="left:${travel.to.x}%;top:${travel.to.y}%">🏁</span>
+      </div>
+      <p class="muted small">De ${esc(travel.from.place)} (${esc(travel.from.region)}) até ${esc(travel.to.place)} · ${travel.moverIds.length} viajante(s) na party</p>
+    </div>`;
+    if (progress >= 1 && travelTick) { clearInterval(travelTick); travelTick = null; }
+  };
+  draw();
+  if (!travelTick) travelTick = setInterval(draw, 250);
+}
+
+// Party na aba Personagem: solo sem party; convidar/expulsar jogador ou NPC.
+function partyHtml(myPlayer) {
+  const party = state?.story?.party;
+  const myCharId = myPlayer?.charId;
+  const present = Object.values(state?.characters || {}).filter((c) => c.present && c.id !== myCharId);
+  const companions = state?.story?.companions || [];
+  const isLeader = party && party.leaderId === myCharId;
+  const memberNames = party ? party.memberIds.map((id) => state.characters[id]?.name || id).join(', ') : '';
+  return `<section class="card party-box"><h3>👥 Grupo (party)</h3>
+    ${party ? `<p>Dono do grupo: <strong>${esc(state.characters[party.leaderId]?.name || '')}</strong> · Membros: ${esc(memberNames)}${party.npcIds?.length ? ` · NPCs: ${party.npcIds.map((id) => esc(companions.find((c) => c.id === id)?.short || id)).join(', ')}` : ''}. Quando o dono viaja, leva todos juntos.</p>`
+      : '<p class="muted">Você está solo, sem party. Convide jogadores ou NPCs companheiros para viajar juntos.</p>'}
+    <div class="row wrap">
+      ${present.map((c) => party?.memberIds?.includes(c.id)
+        ? (isLeader ? `<button class="btn small danger" type="button" data-party-kick="${esc(c.id)}">Expulsar ${esc(c.name)}</button>` : `<span class="muted small">${esc(c.name)} está no grupo</span>`)
+        : `<button class="btn gold small" type="button" data-party-invite="${esc(c.id)}">Convidar ${esc(c.name)}</button>`).join('')}
+      ${companions.map((c) => party?.npcIds?.includes(c.id)
+        ? (isLeader ? `<button class="btn small danger" type="button" data-party-kick="${esc(c.id)}">Expulsar ${esc(c.short)} (NPC)</button>` : '')
+        : `<button class="btn small" type="button" data-party-invite="${esc(c.id)}">Convidar ${esc(c.short)} (NPC)</button>`).join('')}
+      ${party ? '<button class="btn dark small" type="button" data-party-leave="1">Sair do grupo</button>' : ''}
+    </div>
+    <p class="muted small">Viagem do dono é bloqueada se alguém estiver comprando/interagindo — dá para encerrar a interação/fechar a loja e viajar mesmo assim.</p>
+    ${state?.story?.wanted ? `<div class="wanted-poster" role="alert"><strong>📜 PROCURADO</strong>
+      ${state.story.wanted.photo ? `<img src="${esc(state.story.wanted.photo)}" alt="Foto de ${esc(state.story.wanted.name)}">` : ''}
+      <span>${esc(state.story.wanted.name)} — ${esc(state.story.wanted.reason)}. Multa ${state.story.wanted.fine} po ou some no dia ${state.story.wanted.expiresDay}. Guardas/caçadores/ladrões de olho!</span>
+      <button class="btn gold small" type="button" data-pay-fine="1">💰 Pagar multa e tirar o cartaz</button></div>` : ''}
+    <h4>🏰 Guilda</h4>
+    <div class="row wrap">
+      <button class="btn small" type="button" data-guild-suggest="1">✍️ Sugerir nome da guilda</button>
+      ${Object.keys(state?.story?.guildVote?.suggestions || {}).map((n) => `<button class="btn small" type="button" data-guild-vote="${esc(n)}">🗳️ Votar: ${esc(n)}</button>`).join('')}
+    </div>
+    ${state?.story?.guild ? `<p><strong>${esc(state.story.guild.name)}</strong> · salário ${state.story.guild.salary} po/semana por membro · ouro e XP divididos igualmente entre os membros para uparem juntos.</p>
+      <button class="btn gold small" type="button" data-guild-mission="1">🏰 Missão da guilda</button>`
+      : `<p class="muted small">Formem uma guilda com os amigos presentes: missões próprias, salário semanal e ouro/XP divididos igualmente (em quatro, divide em quatro).</p>
+      <button class="btn gold small" type="button" data-guild-create="1">🏰 Formar guilda com quem está presente</button>`}
+  </section>`;
+}
+document.addEventListener('click', (e) => {
+  const inv = e.target.closest?.('[data-party-invite]');
+  if (inv) { send({ type: 'party_invite', targetId: inv.dataset.partyInvite }); return; }
+  const kick = e.target.closest?.('[data-party-kick]');
+  if (kick) { send({ type: 'party_kick', targetId: kick.dataset.partyKick }); return; }
+  if (e.target.closest?.('[data-party-leave]')) send({ type: 'party_leave' });
+  if (e.target.closest?.('[data-guild-create]')) { const name = prompt('Nome da guilda:', 'Guilda dos Amigos'); if (name) send({ type: 'guild_create', name }); }
+  if (e.target.closest?.('[data-guild-mission]')) send({ type: 'guild_mission' });
+  if (e.target.closest?.('[data-pay-fine]')) send({ type: 'pay_fine' });
+  if (e.target.closest?.('[data-guild-suggest]')) { const name = prompt('Sugira um nome para a guilda (todos votam):'); if (name) send({ type: 'guild_suggest', name }); }
+  const gv = e.target.closest?.('[data-guild-vote]');
+  if (gv) send({ type: 'guild_vote', name: gv.dataset.guildVote });
+});
+
 function render() {
+  renderNotifications(); renderBaltazarShop(); renderDeathOverlay(); renderTravelOverlay();
+  const captureBox = document.getElementById('captureBox');
+  if (captureBox) {
+    const myChar = state?.characters?.[state?.players?.[me?.playerId]?.charId];
+    const monsters = (state?.combat?.monsters || []).filter((m) => m.hp > 0);
+    captureBox.hidden = !monsters.length;
+    if (monsters.length) captureBox.innerHTML = `<strong>🔮 Capturar criatura</strong> <span class="muted small">Orbes de Vínculo: ${myChar?.captureBalls ?? 2} · criatura ferida = chance maior</span>
+      <div class="row wrap">${monsters.map((m) => {
+        const dc = m.hp <= m.maxHp / 3 ? 10 : m.hp <= m.maxHp * 2 / 3 ? 14 : 18;
+        const chance = Math.max(5, Math.min(95, Math.round((21 - dc) / 20 * 100)));
+        return `<button class="btn dark small" type="button" data-capture="${esc(m.name)}">🔮 ${esc(m.name)} (${m.hp}/${m.maxHp} PV) — chance ~${chance}%</button>`;
+      }).join('')}</div>`;
+    captureBox.querySelectorAll('[data-capture]').forEach((b) => b.onclick = () => {
+      const box = document.getElementById('combatActionText') || document.getElementById('actionText');
+      if (box) { box.value = `Capturar ${b.dataset.capture} com o Orbe de Vínculo`; box.focus(); }
+    });
+  }
   if (!state || !me) return;
   window.MesaSound?.observeState(state); // ambiente por cena + efeitos pelo registro
+  renderAstroClock();
   const myPlayer = state.players[me.playerId];
   const myChar = state.characters[myPlayer?.charId];
   $('#meLabel').textContent = `${myPlayer?.name} (${myChar?.name})${isHost() ? ' · anfitrião' : ''}`;
   $('#objective').textContent = state.scene?.objective || '—';
+  const checklistEl = $('#missionChecklist');
+  if (checklistEl) checklistEl.textContent = (state.scene?.checklist || [])
+    .map((x) => `${x.mark} ${x.title}`).join('  →  ');
   // Quadro de cena: imagem gerada pela IA do jogo (cache no servidor),
   // com fallback local se o serviço de imagem falhar/demorar.
   const sceneImg = $('#sceneImage');
@@ -1403,7 +1589,10 @@ function render() {
     }
     if ($('#worldPins')) $('#worldPins').innerHTML = (map.regions || []).map((r) =>
       `<span class="world-pin ${r.discovered ? '' : 'undiscovered'}" style="left:${r.x}%;top:${r.y}%">${r.current ? '📍' : r.discovered ? '⭐' : '?'} ${esc(r.discovered ? r.name : '???')}</span>`).join('')
-      + (map.missionMarker ? `<span class="world-pin" style="left:${map.missionMarker.x}%;top:${Math.max(4, map.missionMarker.y - 6)}%" title="${esc(map.missionMarker.label)}">🎯 missão</span>` : '');
+      + (state.baltazarMap?.visible ? `<span class="world-pin baltazar-pin" style="left:${(map.marker?.x || 47) + 4}%;top:${Math.max(4, (map.marker?.y || 73) - 8)}%" title="${esc(state.baltazarMap.label)}">🎒 Baltazar</span>` : '')
+      + (map.missionMarker ? `<span class="world-pin" style="left:${map.missionMarker.x}%;top:${Math.max(4, map.missionMarker.y - 6)}%" title="${esc(map.missionMarker.label)}">🎯 missão</span>` : '')
+      + (map.regions || []).filter((r) => r.discovered).map((r) => `<span class="world-pin weather-pin" style="left:${r.x + 3}%;top:${Math.max(3, r.y - 7)}%" title="Clima em ${esc(r.name)}">${/Unjatran|Barim|Mondor/.test(r.name) ? '❄️' : /Volkrannis/.test(r.name) ? '🌋' : /Alandor|Braham/.test(r.name) ? '☀️' : /Notória/.test(r.name) ? '🌫️' : '⛅'}</span>`).join('')
+      + (state.story?.trail || []).map((p) => `<span class="world-pin trail-pin" style="left:${p.x}%;top:${p.y + 4}%" title="Pegadas da party: ${esc(p.place)} (${esc(p.region)}), dia ${p.day}">👣</span>`).join('');
     const marker = $('#worldMarker');
     if (marker && map.marker) {
       marker.style.left = map.marker.x + '%'; marker.style.top = map.marker.y + '%';
@@ -1522,9 +1711,14 @@ function render() {
     ? '🎲 Rolagem de ordem: cada jogador rola seu d20 — maior número começa e a sequência define os turnos da sessão.'
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
     : `⏳ Aguardando o turno de ${cur?.name || state.combat?.order[state.combat.idx]?.label || '…'}.`;
-  $('#sendActionBtn').disabled = !myTurn || !!state.pendingTest;
+  const narrationGate = narrationGateActive();
+  $('#sendActionBtn').disabled = !myTurn || !!state.pendingTest || narrationGate;
+  $('#sendActionBtn').textContent = narrationGate && myTurn ? '🎙️ Aguarde o Mestre terminar…' : 'Enviar ação';
   const combatSend = document.getElementById('sendCombatActionBtn');
-  if (combatSend) combatSend.disabled = !myTurn || !!state.pendingTest;
+  if (combatSend) {
+    combatSend.disabled = !myTurn || !!state.pendingTest || narrationGate;
+    combatSend.textContent = narrationGate && myTurn ? '🎙️ Aguarde o Mestre terminar…' : 'Enviar ação de combate';
+  }
   const combatBanner = document.getElementById('combatTurnBanner');
   if (combatBanner) combatBanner.textContent = state.combat
     ? (myTurn ? `🎯 Sua vez no combate, ${myChar.name}! Escolha um cartão do guia ou escreva/fale sua ação aqui embaixo.`
@@ -2032,6 +2226,196 @@ function hostCharActionsHtml(c) {
     </div>
   </div>`;
 }
+
+// ---------- Bestiário (Beta 1.0.1) ----------
+// Fichas resumidas ORIGINAIS da mesa (sem texto de livro): criaturas
+// mágicas/místicas/épicas para consultar, ouvir e reconhecer nas missões.
+const BESTIARY = [
+  { name:'Seu Baltazar, o Mochileiro', icon:'🎒', type:'Criatura antiga peregrina', danger:'Nenhum (só preços)', habitat:'Qualquer lugar, se chamarem 3 vezes', sound:'',
+    desc:'Velho de barba trançada com sinos, chapéu remendado e mochila maior que ele, cheia de bolsos que tilintam. Um olho verde, outro dourado, sorriso de quem já vendeu mapa para dragão. Escreva Baltazar 3 vezes no chat, fora de combate, e ele aparece na hora com a loja andarilha.',
+    ability:'Loja de armas, equipamentos e consumíveis que muda conforme hora e dia do calendário.', weakness:'Nunca aparece no meio de combate.' },
+  { name:'Lobo Sombrio', icon:'🐺', art:'/lobo-sombrio.svg', type:'Fera sombria', danger:'Médio', habitat:'Floresta dos Sussurros', sound:'monstro-lobisomem',
+    desc:'Lobo enorme de pelo negro como breu, olhos que brilham entre as árvores e patas que não fazem som na folha seca.', ability:'Caça em silêncio e ataca das sombras; o uivo congela o sangue.', weakness:'Fogo, luz forte e barulho em grupo quebram a emboscada.' },
+  { name:'Urso', icon:'🐻', art:'/bestiario/urso.jpg', type:'Animal', danger:'Alto', habitat:'Florestas e montanhas', sound:'urso',
+    desc:'Montanha de músculo e pelo; um urso de pé parece uma parede viva.', ability:'Patada e mordida devastadoras; fareja comida a quilômetros.', weakness:'Não encurrale; barulho e distância salvam.' },
+  { name:'Lobo', icon:'🐺', art:'/bestiario/lobo.jpg', type:'Animal', danger:'Médio', habitat:'Florestas e planícies', sound:'monstro-lobisomem',
+    desc:'Predador de alcateia, leal aos seus e paciente com a presa.', ability:'Caça em grupo e cerca a presa.', weakness:'Fogo e grupo unido.' },
+  { name:'Águia', icon:'🦅', art:'/bestiario/aguia.jpg', type:'Animal', danger:'Baixo', habitat:'Céus e penhascos', sound:'aguia',
+    desc:'Rainha do céu, enxerga um rato a um quilômetro.', ability:'Mergulho veloz e garras de aço.', weakness:'No chão é vulnerável.' },
+  { name:'Falcão', icon:'🦅', art:'/bestiario/falcao.jpg', type:'Animal', danger:'Baixo', habitat:'Campos e torres', sound:'falcao',
+    desc:'Caçador veloz de olhar cortante.', ability:'Mergulho preciso.', weakness:'Chuva forte atrapalha o voo.' },
+  { name:'Cachorro', icon:'🐶', art:'/bestiario/cachorro.jpg', type:'Animal', danger:'Baixo', habitat:'Vilas e estradas', sound:'cachorro',
+    desc:'Companheiro fiel de faro apurado.', ability:'Faro, guarda e lealdade.', weakness:'Confia demais em quem dá comida.' },
+  { name:'Gato', icon:'🐱', art:'/bestiario/gato.jpg', type:'Animal', danger:'Baixo', habitat:'Casas e telhados', sound:'gato',
+    desc:'Caçador silencioso de nove vidas na lenda.', ability:'Furtividade e queda perfeita.', weakness:'Água e cachorro grande.' },
+  { name:'Coruja', icon:'🦉', art:'/bestiario/coruja.jpg', type:'Animal', danger:'Baixo', habitat:'Florestas à noite', sound:'coruja',
+    desc:'Olhos enormes que veem no escuro total.', ability:'Voo silencioso e audição perfeita.', weakness:'Luz do dia cega o caçador.' },
+  { name:'Corvo', icon:'🐦‍⬛', art:'/bestiario/corvo.jpg', type:'Animal', danger:'Baixo', habitat:'Torres e campos de batalha', sound:'corvo',
+    desc:'Inteligente, curioso e colecionador de brilhos.', ability:'Memória e imitação de sons.', weakness:'Distrai-se com objetos brilhantes.' },
+  { name:'Papagaio', icon:'🦜', art:'/bestiario/papagaio.jpg', type:'Animal', danger:'Baixo', habitat:'Matas e navios', sound:'papagaio',
+    desc:'Repete o que ouve, para alegria e vergonha dos donos.', ability:'Fala e voo ágil.', weakness:'Fala o que não devia.' },
+  { name:'Cavalo', icon:'🐴', art:'/bestiario/cavalo.jpg', type:'Animal', danger:'Médio', habitat:'Planícies e estábulos', sound:'cavalo',
+    desc:'Força, velocidade e coração nobre.', ability:'Coice e galope.', weakness:'Assusta-se com fogo e serpente.' },
+  { name:'Raposa', icon:'🦊', art:'/bestiario/raposa.jpg', type:'Animal', danger:'Baixo', habitat:'Matas e campos', sound:'raposa',
+    desc:'Astuta, some entre as árvores como fumaça laranja.', ability:'Furtividade e truques.', weakness:'Cachorros de caça.' },
+  { name:'Serpente', icon:'🐍', art:'/bestiario/serpente.jpg', type:'Animal', danger:'Médio', habitat:'Pedras quentes e brejos', sound:'cobra',
+    desc:'Silenciosa e paciente, bote mais rápido que o olho.', ability:'Veneno e constrição.', weakness:'Frio deixa lenta.' },
+  { name:'Sapo', icon:'🐸', art:'/bestiario/sapo.jpg', type:'Animal', danger:'Baixo', habitat:'Brejos e lagoas', sound:'sapo',
+    desc:'Anuncia chuva e come inseto sem parar.', ability:'Língua relâmpago e salto.', weakness:'Pele precisa de umidade.' },
+  { name:'Morcego', icon:'🦇', art:'/bestiario/morcego.jpg', type:'Animal', danger:'Baixo', habitat:'Cavernas e torres', sound:'morcego',
+    desc:'Voa no escuro guiado pelo eco.', ability:'Ecolocalização.', weakness:'Luz forte confunde.' },
+  { name:'Mini dragão', icon:'🐲', art:'/bestiario/mini-dragao.jpg', type:'Animal mágico', danger:'Médio', habitat:'Perto de quem o cria', sound:'mini-dragao',
+    desc:'Dragão em miniatura, orgulhoso como o gigante.', ability:'Sopro elemental pequeno.', weakness:'Vaidade: elogio distrai.' },
+  { name:'Javali', icon:'🐗', art:'/bestiario/javali.jpg', type:'Animal', danger:'Médio', habitat:'Matas e lamaçais', sound:'javali',
+    desc:'Presas curvas e temperamento de trovão.', ability:'Investida que derruba.', weakness:'Não faz curva fechada.' },
+  { name:'Cervo', icon:'🦌', art:'/bestiario/cervo.jpg', type:'Animal', danger:'Baixo', habitat:'Bosques claros', sound:'cervo',
+    desc:'Graça e alerta, chifres como galhos de árvore.', ability:'Salto e percepção.', weakness:'Barulho espanta.' },
+  { name:'Tartaruga', icon:'🐢', art:'/bestiario/tartaruga.jpg', type:'Animal', danger:'Baixo', habitat:'Rios e margens', sound:'tartaruga',
+    desc:'Casco de pedra e paciência de século.', ability:'Defesa quase impenetrável.', weakness:'Lentidão.' },
+  { name:'Aranha', icon:'🕷️', art:'/bestiario/aranha.jpg', type:'Animal', danger:'Baixo', habitat:'Cantos e cavernas', sound:'aranha',
+    desc:'Oito olhos e teia de seda mais forte que fio.', ability:'Teia e veneno.', weakness:'Fogo na teia.' },
+  { name:'Texugo', icon:'🦡', art:'/bestiario/texugo.jpg', type:'Animal', danger:'Médio', habitat:'Tocas e campos', sound:'texugo',
+    desc:'Pequeno, bravo e sem medo de bicho maior.', ability:'Fúria e escavação.', weakness:'Teimosia.' },
+  { name:'Goblin', icon:'👺', art:'/bestiario/goblin.jpg', type:'Humanoide', danger:'Baixo', habitat:'Cavernas e florestas', sound:'pain-goblin',
+    desc:'Pequeno, rápido e covarde sozinho — perigoso em bando e cheio de truques.', ability:'Emboscada e fuga rápida; fala, negocia e xinga em batalha.', weakness:'Medo de perder o chefe; moral quebra fácil.' },
+  { name:'Orc', icon:'🪓', art:'/bestiario/orc.jpg', type:'Humanoide', danger:'Médio', habitat:'Planícies e ruínas', sound:'monstro-ogro',
+    desc:'Guerreiro brutal que respeita força e odeia fraqueza.', ability:'Investida agressiva e fúria em combate.', weakness:'Orgulho: provoca fácil e cai em armadilha de honra.' },
+  { name:'Ogro', icon:'👹', art:'/bestiario/ogro.jpg', type:'Gigante', danger:'Alto', habitat:'Colinas e cavernas', sound:'monstro-ogro',
+    desc:'Força de avalanche com cabeça de pedra: um golpe dele muda a luta.', ability:'Clava enorme e postura brutal.', weakness:'Lento e pouco esperto; terreno estreito o atrapalha.' },
+  { name:'Troll', icon:'🧌', art:'/bestiario/troll.jpg', type:'Gigante', danger:'Alto', habitat:'Pântanos e pontes', sound:'monstro-ogro',
+    desc:'Carne que se fecha sozinha enquanto ele ri da sua cara.', ability:'Regeneração contínua dos ferimentos.', weakness:'Fogo e ácido param a regeneração.' },
+  { name:'Lobisomem', icon:'🐺', art:'/bestiario/lobisomem.jpg', type:'Licantropo', danger:'Alto', habitat:'Florestas e vilas isoladas', sound:'monstro-lobisomem',
+    desc:'Homem de dia, fera sob a lua: a maldição caça com o nariz e com a culpa.', ability:'Mordida que transmite a maldição; faro e velocidade de lobo.', weakness:'Prata fere de verdade; a lua cheia o comanda.' },
+  { name:'Basilisco', icon:'🦎', art:'/bestiario/basilisco.jpg', type:'Monstruosidade', danger:'Épico', habitat:'Cavernas de pedra', sound:'monstro-basilisco',
+    desc:'Réptil antigo cujo olhar endurece a carne até virar estátua.', ability:'Olhar petrificante e mordida venenosa.', weakness:'Espelhos, olhos fechados e lutar sem encará-lo.' },
+  { name:'Dragão', icon:'🐉', art:'/bestiario/dragao.jpg', type:'Dragão', danger:'Épico', habitat:'Montanhas e tesouros', sound:'monstro-dragao',
+    desc:'Inteligência antiga, asas de tempestade e um tesouro que ele conhece moeda a moeda.', ability:'Sopro elemental, voo e presença aterrorizante.', weakness:'Vaidade e ganância: negocia, se o preço for lenda.' },
+  { name:'Wyvern', icon:'🦇', art:'/bestiario/wyvern.jpg', type:'Dragão', danger:'Alto', habitat:'Penhascos', sound:'monstro-dragao',
+    desc:'Primo selvagem do dragão: menos conversa, mais ferrão.', ability:'Voo rasante e ferrão venenoso na cauda.', weakness:'Sem o gênio do dragão: isca e terreno fechado funcionam.' },
+  { name:'Coruja Gigante Cega', icon:'🦉', art:'/bestiario/coruja-gigante-cega.jpg', type:'Fera mágica', danger:'Alto', habitat:'Florestas densas', sound:null,
+    desc:'Não enxerga nada — e ouve tudo: cada passo vira mapa na cabeça dela.', ability:'Caça pelo som; silêncio vira recurso do grupo.', weakness:'Barulho alto e distrações sonoras a confundem.' },
+  { name:'Rainha Aranha', icon:'🕷️', art:'/bestiario/rainha-aranha.jpg', type:'Monstruosidade', danger:'Alto', habitat:'Ninhos de seda', sound:null,
+    desc:'Sente cada vibração da teia como quem lê uma carta.', ability:'Teia que prende e veneno que adormece.', weakness:'Fogo na seda e lutar fora da teia dela.' },
+  { name:'Hidra', icon:'🐍', art:'/bestiario/hidra.jpg', type:'Monstruosidade', danger:'Épico', habitat:'Pântanos e lagos', sound:'monstro-basilisco',
+    desc:'Corta uma cabeça, nascem duas: a matemática do pesadelo.', ability:'Várias mordidas por turno e regeneração de cabeças.', weakness:'Cauterizar o pescoço com fogo impede o renascimento.' },
+  { name:'Quimera', icon:'🦁', art:'/bestiario/quimera.jpg', type:'Monstruosidade', danger:'Épico', habitat:'Montanhas selvagens', sound:'monstro-ogro',
+    desc:'Leão, cabra e dragão dividindo um corpo e três humores.', ability:'Sopro de fogo e três ataques diferentes.', weakness:'As cabeças brigam entre si quando feridas.' },
+  { name:'Minotauro', icon:'🐂', art:'/bestiario/minotauro.jpg', type:'Monstruosidade', danger:'Alto', habitat:'Labirintos', sound:'monstro-ogro',
+    desc:'Conhece cada corredor do labirinto pelo cheiro do medo.', ability:'Investida com chifres que derruba e empurra.', weakness:'Fora do labirinto perde a vantagem do terreno.' },
+  { name:'Esqueleto', icon:'💀', art:'/bestiario/esqueleto.jpg', type:'Morto-vivo', danger:'Baixo', habitat:'Criptas', sound:'monstro-morto-vivo',
+    desc:'Ossos que lembram de ordens antigas e não sentem dor nem medo.', ability:'Incansável; flechas atravessam sem muito efeito.', weakness:'Armas de impacto quebram os ossos.' },
+  { name:'Zumbi', icon:'🧟', art:'/bestiario/zumbi.jpg', type:'Morto-vivo', danger:'Médio', habitat:'Cemitérios e vilas caídas', sound:'monstro-morto-vivo',
+    desc:'Lento, faminto e teimoso: cai e levanta até o corpo não aguentar.', ability:'Resistência sobrenatural a cair de vez.', weakness:'Luz radiante e dano massivo de uma vez.' },
+  { name:'Vampiro', icon:'🧛', art:'/bestiario/vampiro.jpg', type:'Morto-vivo', danger:'Épico', habitat:'Castelos e cortes', sound:'monstro-morto-vivo',
+    desc:'Elegância, séculos de paciência e sede que nunca dorme.', ability:'Charme, névoa, morcegos e drenagem de vida.', weakness:'Sol, água corrente, estaca e convite recusado.' },
+  { name:'Banshee', icon:'👻', art:'/bestiario/banshee.jpg', type:'Morto-vivo', danger:'Alto', habitat:'Ruínas élficas', sound:'monstro-morto-vivo',
+    desc:'O luto dela virou arma: quem ouve o lamento pode não acordar.', ability:'Grito que derruba quem falha em resistir.', weakness:'Silêncio mágico e resolver o luto que a prende.' },
+  { name:'Golem de Pedra', icon:'🗿', art:'/bestiario/golem-de-pedra.jpg', type:'Construto', danger:'Épico', habitat:'Templos e forjas', sound:'monstro-ogro',
+    desc:'Uma montanha com ordens: não cansa, não negocia, não para.', ability:'Corpo de pedra quase imune a armas comuns.', weakness:'Magia que desfaça a ligação dele e o criador das ordens.' },
+  { name:'Elemental do Fogo', icon:'🔥', art:'/bestiario/elemental-do-fogo.jpg', type:'Elemental', danger:'Alto', habitat:'Vulcões e forjas', sound:null,
+    desc:'Chama viva com temperamento: tudo que toca vira brasa.', ability:'Queima quem chega perto e incendeia o cenário.', weakness:'Água e frio apagam a fúria dele.' },
+  { name:'Grifo', icon:'🦅', art:'/bestiario/grifo.jpg', type:'Monstruosidade', danger:'Médio', habitat:'Montanhas', sound:null,
+    desc:'Águia e leão num corpo só: orgulhoso, territorial e fiel a quem respeita.', ability:'Voo, garras e bico que rasga armadura.', weakness:'Ovos e ninho o distraem; cavalos o irritam.' },
+  { name:'Unicórnio', icon:'🦄', art:'/bestiario/unicornio.jpg', type:'Celestial', danger:'Médio', habitat:'Florestas sagradas', sound:null,
+    desc:'Pureza com chifre: cura quem merece e some de quem caça.', ability:'Cura, teleporte curto e chifre que purifica veneno.', weakness:'Não luta por ganância; proteger o bosque o convence.' },
+  { name:'Fada', icon:'🧚', art:'/bestiario/fada.jpg', type:'Feérico', danger:'Baixo', habitat:'Bosques e círculos de cogumelos', sound:null,
+    desc:'Pequena, luminosa e perigosa no contrato: palavra de fada é lei.', ability:'Ilusões, voo e truques de encantamento.', weakness:'Ferro frio e acordos bem escritos.' },
+  { name:'Kraken', icon:'🦑', art:'/bestiario/kraken.jpg', type:'Monstruosidade', danger:'Épico', habitat:'Mar profundo', sound:'monstro-basilisco',
+    desc:'Tentáculos do tamanho de mastros e uma fome do tamanho do oceano.', ability:'Agarra navios inteiros e arrasta para o fundo.', weakness:'Longe da água perde quase tudo.' },
+  { name:'Demônio', icon:'😈', art:'/bestiario/demonio.jpg', type:'Corruptor', danger:'Épico', habitat:'Planos inferiores e pactos', sound:'monstro-morto-vivo',
+    desc:'Caos com sorriso: oferece exatamente o que você quer, pelo preço errado.', ability:'Magia sombria, teleporte e pactos tentadores.', weakness:'Nome verdadeiro, ferro frio e nunca assinar sem ler.' },
+  { name:'Chupa-Cabra', icon:'🐐', art:'/bestiario/chupa-cabra.jpg', type:'Lenda', danger:'Médio', habitat:'Fazendas e currais', sound:'monstro-lobisomem',
+    desc:'A lenda que drena o rebanho de madrugada e some sem deixar rastro de lobo.', ability:'Ataque furtivo ao gado e fuga por cercas e telhados.', weakness:'Luz forte, vigia acordado e sino de prata no curral.' },
+  { name:'Fada do Dente', icon:'🦷', art:'/bestiario/fada-do-dente.jpg', type:'Feérico', danger:'Baixo', habitat:'Casas e telhados de vila', sound:null,
+    desc:'Troca dente de criança por moeda e segredo — se o acordo for justo.', ability:'Voo silencioso, brilho que distrai e troca mágica.', weakness:'Garrafa de vidro, leite com mel e promessa quebrada.' },
+  { name:'Sereia', icon:'🧜‍♀️', art:'/bestiario/sereia.jpg', type:'Feérico', danger:'Alto', habitat:'Mar, recifes e rios fundos', sound:null,
+    desc:'Canto que puxa marinheiro para a pedra e olhos que conhecem afogados pelo nome.', ability:'Canto encantador e nado impossível de acompanhar.', weakness:'Cera nos ouvidos, corda no mastro e não sair da água.' },
+  { name:'Saci', icon:'🌪️', art:'/bestiario/saci.jpg', type:'Lenda', danger:'Baixo', habitat:'Matas e redemoinhos', sound:null,
+    desc:'Uma perna só, gorro vermelho e travessura profissional: some com o que você procura.', ability:'Redemoinho, invisibilidade com o gorro e peças sem fim.', weakness:'Peneira, garrafa e tirar o gorro dele.' },
+  { name:'Cuca', icon:'🐊', art:'/bestiario/cuca.jpg', type:'Lenda', danger:'Alto', habitat:'Cavernas e casas de criança que não dorme', sound:'monstro-basilisco',
+    desc:'Bruxa de cabeça de jacaré que coleciona medo de criança e segredo de adulto.', ability:'Magia de sono, disfarce e garras de jacaré.', weakness:'Acordar a casa inteira e luz de lamparina acesa.' },
+  { name:'Mula sem Cabeça', icon:'🔥', art:'/bestiario/mula-sem-cabeca.jpg', type:'Lenda', danger:'Alto', habitat:'Estradas e encruzilhadas à noite', sound:'monstro-ogro',
+    desc:'Galopa soltando fogo pelo pescoço onde a cabeça devia estar.', ability:'Coice de ferro e chama que não apaga com água comum.', weakness:'Tirar o freio de ferro e não olhar para trás na encruzilhada.' },
+  { name:'Boitatá', icon:'🐍', art:'/bestiario/boitata.jpg', type:'Lenda', danger:'Alto', habitat:'Campos e matas queimadas', sound:'monstro-basilisco',
+    desc:'Serpente de fogo que guarda a mata de quem ateia incêndio.', ability:'Corpo flamejante e olhos que cegam de brilho.', weakness:'Respeitar a mata: ele caça quem queima, não quem passa.' },
+];
+let bestiaryFilter = '', bestiaryType = '', bestiaryPage = 0, bestiaryFlip = '';
+function bestiaryHtml() {
+  const missionText = JSON.stringify(state?.scene || {}).toLowerCase()
+    + JSON.stringify(state?.combat?.monsters || []).toLowerCase()
+    + String(state?.campaign?.objective || '').toLowerCase();
+  const types = [...new Set(BESTIARY.map((b) => b.type))];
+  const q = bestiaryFilter.trim().toLowerCase();
+  // Ordem alfabética sempre (pedido do Gabriel), busca/filtro mantidos.
+  const list = BESTIARY.filter((b) => (!bestiaryType || b.type === bestiaryType)
+    && (!q || `${b.name} ${b.type} ${b.habitat} ${b.desc}`.toLowerCase().includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  return `<section class="bestiary bestiary-book"><h3 class="bestiary-title">📕 Bestiário de Verkalis</h3>
+    <p class="bestiary-sub">Livro velho do aventureiro: o SEU bestiário é individual — conforme VOCÊ descobre monstros jogando (quem está junto na mesma missão vendo o mesmo monstro descobre junto), a página se abre com o desenho feito pelo seu personagem. Não descoberto = página misteriosa. ⭐ = na missão atual.</p>
+    <div class="char-search-row">
+      <input id="bestiarySearch" type="search" placeholder="🔎 Buscar criatura…" value="${esc(bestiaryFilter)}" aria-label="Buscar criatura">
+      <select id="bestiaryType" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option>
+        ${types.map((t) => `<option value="${esc(t)}" ${t === bestiaryType ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+      <span class="muted small">${list.length} criatura(s)</span>
+    </div>
+    <div class="bestiary-nav">
+      <button class="btn dark small" type="button" id="bestiaryPrev">⬅️ Página anterior</button>
+      <span class="bestiary-sub">Página ${list.length ? Math.min(bestiaryPage, list.length - 1) + 1 : 0} de ${list.length}</span>
+      <button class="btn dark small" type="button" id="bestiaryNext">Virar página ➡️</button>
+    </div>
+    <div class="bestiary-grid bestiary-page ${bestiaryFlip}">${list.slice(Math.min(bestiaryPage, Math.max(0, list.length - 1)), Math.min(bestiaryPage, Math.max(0, list.length - 1)) + 1).map((b) => {
+      const inMission = missionText.includes(b.name.toLowerCase().split(' ')[0]);
+      const myBestiaryChar = state?.characters?.[state?.players?.[me.playerId]?.charId];
+      const petSpeciesNames = [myBestiaryChar?.pet?.speciesName || myBestiaryChar?.pet?.species || ''].filter(Boolean);
+      const discovered = b.type.startsWith('Animal') || b.name.startsWith('Seu Baltazar') || (state?.mission?.bestiaryDiscovered || []).includes(b.name) // pets/animais descobertos desde o início
+        || petSpeciesNames.some((n) => b.name.toLowerCase().includes(String(n).toLowerCase()) || String(n).toLowerCase().includes(b.name.toLowerCase()));
+      if (!discovered) return `<article class="bestiary-card bestiary-locked bestiary-spread">
+        <div class="bestiary-page-left">
+          <div class="bestiary-head"><span class="bestiary-icon" aria-hidden="true">❓</span>
+            <strong>Página misteriosa</strong></div>
+          <p class="bestiary-desc"><span class="bestiary-dropcap">A</span>lgo vive nas páginas em branco… descubra jogando para o personagem desenhar o que viu.</p>
+        </div>
+        <div class="bestiary-page-right"><div class="bestiary-sketch" aria-hidden="true"><span>❓</span><em>página ainda em branco</em></div></div>
+      </article>`;
+      // Livro aberto de duas páginas: esquerda = descrição medieval com
+      // capitular iluminada; direita = desenho do monstro pelo personagem.
+      const firstLetter = esc(b.desc.charAt(0));
+      return `<article class="bestiary-card bestiary-spread">
+        <div class="bestiary-page-left">
+          <div class="bestiary-head"><span class="bestiary-icon" aria-hidden="true">${b.icon}</span>
+            <strong>${esc(b.name)}</strong>${inMission ? '<span class="bestiary-badge">⭐ na missão atual</span>' : ''}</div>
+          <p class="muted small">${esc(b.type)} · perigo ${esc(b.danger)} · ${esc(b.habitat)}</p>
+          <p class="bestiary-desc"><span class="bestiary-dropcap">${firstLetter}</span>${esc(b.desc.slice(1))}</p>
+          <p class="small"><strong>Habilidade:</strong> ${esc(b.ability)}</p>
+          <p class="small"><strong>Fraqueza:</strong> ${esc(b.weakness)}</p>
+          ${b.sound ? `<button class="btn dark small" type="button" data-bestiary-sound="${esc(b.sound)}">🔊 Ouvir</button>` : ''}
+        </div>
+        <div class="bestiary-page-right">
+          <div class="bestiary-sketch">${b.art ? `<img class="bestiary-art" src="${esc(b.art)}" alt="Desenho oficial de ${esc(b.name)} no bestiário">` : `<span aria-hidden="true">${b.icon}</span>`}<em>desenhado pelo personagem</em></div>
+        </div>
+      </article>`;
+    }).join('') || '<p class="muted">Nenhuma criatura encontrada.</p>'}</div></section>`;
+}
+function bindBestiary() {
+  const search = $('#bestiarySearch'), type = $('#bestiaryType');
+  if (search) search.oninput = () => { bestiaryFilter = search.value; bestiaryPage = 0;
+    const box = document.querySelector('.bestiary'); if (!box) return;
+    const pos = search.selectionStart; box.outerHTML = bestiaryHtml(); bindBestiary();
+    const again = $('#bestiarySearch'); again?.focus(); again?.setSelectionRange(pos, pos); };
+  if (type) type.onchange = () => { bestiaryType = type.value; bestiaryPage = 0;
+    const box = document.querySelector('.bestiary'); if (!box) return;
+    box.outerHTML = bestiaryHtml(); bindBestiary(); };
+  const flipTo = (delta) => { bestiaryPage = Math.max(0, bestiaryPage + delta);
+    bestiaryFlip = delta > 0 ? 'flip-next' : 'flip-prev';
+    const box = document.querySelector('.bestiary'); if (!box) return;
+    box.outerHTML = bestiaryHtml(); bindBestiary(); };
+  const prev = $('#bestiaryPrev'), next = $('#bestiaryNext');
+  if (prev) prev.onclick = () => flipTo(-1);
+  if (next) next.onclick = () => flipTo(1);
+  document.querySelectorAll('[data-bestiary-sound]').forEach((b) => b.onclick = () => {
+    window.MesaSound?.start(); window.MesaSound?.effect(b.dataset.bestiarySound); });
+}
+
 function renderCharList(myPlayer) {
   const box = $('#charCards');
   if (!box) return;
@@ -2042,9 +2426,9 @@ function renderCharList(myPlayer) {
     const mine = state.characters[myPlayer?.charId];
     box.innerHTML = mine
       ? `<p class="muted small">👤 Apenas a sua ficha aparece aqui. Só você e o anfitrião veem os detalhes dela.</p>`
-        + sheetHtml(mine, myPlayer)
-      : '<p class="muted">Sua ficha ainda não foi carregada.</p>';
-    bindSheetButtons(myPlayer);
+        + partyHtml(myPlayer) + sheetHtml(mine, myPlayer) + bestiaryHtml()
+      : '<p class="muted">Sua ficha ainda não foi carregada.</p>' + bestiaryHtml();
+    bindSheetButtons(myPlayer); bindBestiary();
     return;
   }
   if (expandedChars === null) {
@@ -2100,8 +2484,9 @@ function renderCharList(myPlayer) {
     const none = $('#charNoResults');
     if (none) { none.hidden = visible > 0; none.textContent = `Nenhuma ficha encontrada para “${charFilter}”.`; }
   };
+  box.insertAdjacentHTML('beforeend', partyHtml(myPlayer) + bestiaryHtml()); // innerHTML+= apagava os cliques de expandir ficha
   bindSheetButtons(myPlayer);
-  bindHostSaves();
+  bindHostSaves(); bindBestiary();
 }
 // ---------- Pet na ficha: cartão, adoção e edição pelo dono ----------
 let petCatalogCache = [];
@@ -2128,7 +2513,7 @@ function petCardHtml(c, mine) {
   if (!pet) {
     if (!mine) return '<h4>🐾 Pet</h4><p class="muted">Sem pet por agora.</p>';
     return `<div class="pet-box"><h4>🐾 Adotar um pet</h4>
-      <p class="muted small">Quem já tem ficha também pode ter pet, sem recriar o personagem. O pet fica nesta mesma ficha, numa seção própria — nada de ficha separada. O pet tem nome, foto, PV próprios, sobe de nível junto com você e ganha uma habilidade nova a cada nível. Em combate age no seu turno; a 0 PV fica inconsciente sem morrer. ⭐ = sugestão para ${esc(c.cls)}.</p>
+      <p class="muted small">Quem já tem ficha também pode ter pet, sem recriar o personagem. O pet tem ficha separada, salva na sua conta: se este personagem morrer, o pet vivo pode ser reutilizado pelo próximo personagem. O pet tem nome, foto, PV próprios, sobe de nível junto com você e ganha uma habilidade nova a cada nível. Em combate age no seu turno; a 0 PV fica inconsciente — mas se apanhar caído, morre de verdade e você precisa de outro pet. ⭐ = sugestão para ${esc(c.cls)}.</p>
       <div class="grid2">
         <label>Animal <select id="petAdoptSpecies-${c.id}">${petOptionsHtml('', c.cls)}</select></label>
         <label>Nome do pet <input id="petAdoptName-${c.id}" maxlength="40" placeholder="Ex.: Bento, Fang, Aurora..."></label>
@@ -2282,7 +2667,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
     <p>${c.present
       ? '<span class="badge-present">🟢 nesta sessão</span>'
       : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
-    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.effectiveAc ?? c.ac}${c.pet?.ownerAcBonus ? ` (inclui +${c.pet.ownerAcBonus} do pet)` : ''} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
+    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.effectiveAc ?? c.ac}${c.pet?.ownerAcBonus ? ` (inclui +${c.pet.ownerAcBonus} do pet)` : ''} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · 🍽️ Fome: ${c.hunger ?? 25}/100 · ${Math.floor((c.minutesSinceMeal ?? 120) / 60)}h sem comer (${(c.minutesSinceMeal ?? 120) < 360 ? 'ainda não afeta testes — afeta após 6h' : (c.hunger ?? 25) >= 70 ? 'faminto: −2 nos testes' : 'com fome: −1 nos testes'}) · 🏆 Vitórias: ${c.wins || 0} (${(c.wins || 0) >= 5 ? 'temido — impõe medo e é menos assaltado' : 'construindo fama'}) · 🌟 Reputação: ${esc(state?.story?.reputation?.label || 'conhecido')} · 🔨 Arma nível ${c.weaponLevel || 1} (durabilidade ${c.equipmentDurability ?? 100}%) · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
     ${xpBarHtml(c)}
     ${petCardHtml(c, mine)}
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
@@ -2311,6 +2696,36 @@ function sheetHtml(c, myPlayer, opts = {}) {
       <ul class="sheet-list">${c.spellDetails.map((x) => `<li><strong>${esc(x.name)}</strong>${x.prepared === false ? ' <span class="muted small">(não preparada)</span>' : ''}${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).length
         ? `<br><span class="muted small">${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).map(esc).join(' · ')}</span>` : ''}</li>`).join('')}</ul>`
       : c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
+    <h4>🧍 Equipamentos (arraste itens para os espaços)</h4>
+    <div class="equip-silhouette" aria-label="Equipamentos ao redor do personagem">
+      <div class="equip-figure" aria-hidden="true">🧍</div>
+      ${[['head','🎩 Cabeça/capacete'],['accessory','💎 Amuleto/joia'],['right','✋ Mão direita'],['body','🛡️ Armadura/corpo'],['left','🤚 Mão esquerda']].map(([slot,label]) =>
+      `<div class="equip-slot equip-${slot} ${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? 'weapon-broken' : ''}" data-equip-slot="${slot}" title="${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 ? '💔 Arma quebrada — dano reduzido. Leve ao ferreiro (a partir de 5 moedas).' : label}"><span>${label}</span><strong>${esc(c.equipmentSlots?.[slot] || '— vazio —')}${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? ' 💔 QUEBRADA' : ''}</strong></div>`).join('')}
+    </div>
+    <div class="row wrap">${(c.inventory || []).map((x) => `<span class="equip-item rarity-${/lendári/i.test(x.name) ? 'legendary' : /épic/i.test(x.name) ? 'epic' : /raro|mágic/i.test(x.name) ? 'rare' : /incomum|bom|reforçad/i.test(x.name) ? 'uncommon' : 'common'}" draggable="true" data-equip-item="${esc(x.name)}" title="${/lendári/i.test(x.name) ? 'Lendária — nível mínimo 10' : /épic/i.test(x.name) ? 'Épica — nível mínimo 5' : /raro|mágic/i.test(x.name) ? 'Raro/mágico' : 'Comum'}">🎒 ${esc(x.name)}</span>`).join('')}</div>
+    <p class="muted small">Arma de duas mãos/cajado ocupa as duas mãos. Bônus escritos no item (+10% dano, +10% mana, +1 defesa, cura) valem de verdade equipados.</p>
+    <h4>🎒 Mochila (grade ${(c.backpackSize || 10)}×${(c.backpackSize || 10)} — ${(c.inventory || []).length}/${(c.backpackSize || 10) * (c.backpackSize || 10)} espaços)</h4>
+    ${(c.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8 : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0) >= (c.backpackSize || 10) * (c.backpackSize || 10) ? '<div class="backpack-full" role="alert">⚠️ Mochila cheia! Esvazie a mochila (venda, descarte no lixeiro ou use itens) ou compre uma mochila maior (10x10 → 12x12 → 14x14).</div>' : ''}
+    <div class="backpack-grid">${Array.from({ length: (c.backpackSize || 10) * (c.backpackSize || 10) }, (_, i) => {
+      const it = (c.inventory || [])[i];
+      if (!it) return '<div class="backpack-slot empty"></div>';
+      const icon = /poção|cura/i.test(it.name) ? '🧪' : /espada/i.test(it.name) ? '⚔️' : /arco|flecha/i.test(it.name) ? '🏹'
+        : /cajado/i.test(it.name) ? '🪄' : /armadura/i.test(it.name) ? '🛡️' : /anel|joia|amuleto/i.test(it.name) ? '💎'
+        : /orbe|bola/i.test(it.name) ? '🔮' : /tocha/i.test(it.name) ? '🔦' : /comida|ração|hidromel/i.test(it.name) ? '🍖' : '🎒';
+      const size = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(it.name) ? 8
+        : /(arco|machado|lança|alabarda)/i.test(it.name) ? 6 : 1;
+      const dur = it.durability == null ? 100 : it.durability;
+      const tip = `${it.name} ×${it.qty || 1} — ocupa ${size} espaço(s). ${it.notes || ''} Durabilidade: ${dur}% · já usado ${it.uses || 0} vez(es)${dur <= 0 ? ' · QUEBRADO (dano/defesa reduzidos, ferreiro conserta)' : ''}${it.attuned ? ' · item mágico sintonizado (bônus conta em batalha)' : ''} Todos os bônus escritos (+ataque/+defesa/+dano/+mana/+cura, vantagem) contam em batalha equipado/sintonizado. Arraste para equipar ou vender.`;
+      return `<div class="backpack-slot${dur <= 0 ? ' broken' : ''}" style="grid-row:span ${Math.min(size, 4)}" title="${esc(tip)}"><span class="backpack-icon">${icon}</span><small>${esc(it.name.slice(0, 18))}${(it.qty || 1) > 1 ? ` ×${it.qty}` : ''}${size > 1 ? ` (${size} esp.)` : ''}</small><span class="durability-bar" aria-label="Durabilidade ${dur}%"><i style="width:${dur}%"></i></span><small class="durability-label">${dur}% · usado ${it.uses || 0}x</small></div>`;
+    }).join('')}</div>
+    <div class="equip-slot" id="petEquipSlot"><span>🐾 Pet equipado (trocar só fora de luta)</span>
+      <strong>${c.pet ? `${esc(c.pet.name)} (${esc(c.pet.species || '')})` : '— nenhum —'}</strong>
+      ${(c.storedPets || []).map((x) => `<button class="btn small" type="button" data-pet-swap="${esc(x.name)}">Equipar ${esc(x.name)} da mochila</button>
+        <button class="btn small" type="button" data-pet-release="${esc(x.name)}">Soltar ${esc(x.name)}</button>`).join('')}
+      <span class="muted small">Criaturas: ${(c.pet ? 1 : 0) + (c.storedPets || []).length}/5</span>
+    </div>
+    <div id="trashDrop" class="trash-drop" title="Arraste itens aqui para descartar">🗑️</div>
+    <p>🔮 Orbes de Vínculo (captura): <strong>${c.captureBalls ?? 2}</strong>${c.storedPets?.length ? ` · Pets guardados nos orbes: ${c.storedPets.map((x) => esc(x.name)).join(', ')} (escreva "soltar NOME do orbe" para trocar)` : ''}</p>
     <h4>🎒 Inventário e moedas</h4>
     <p>🪙 CP <strong>${c.coins?.cp || 0}</strong> · SP <strong>${c.coins?.sp || 0}</strong> · EP <strong>${c.coins?.ep || 0}</strong> · GP <strong>${c.gold ?? c.coins?.gp ?? 15} po</strong> · PP <strong>${c.coins?.pp || 0}</strong></p>
     ${c.inventory?.length ? `<ul class="sheet-list">${c.inventory.map((x) =>
@@ -2577,6 +2992,8 @@ function combatGuideCards(c) {
   const add = (icon, title, kind, desc, text) => cards.push({ icon, title, kind, desc, text });
   const atkName = c.attack?.name || c.attackName || 'ataque principal';
   add('⚔️', `Atacar — ${atkName}`, 'Ação', 'Seu ataque básico. Toque em Atacar no inimigo ou escreva o alvo (ex.: Goblin 2).', `Ataco o inimigo mais perto com ${atkName}`);
+  if (/bárbaro|barbaro|barbarian/.test(cls))
+    add('🔥', 'Fúria + ataque', 'Ação bônus + ação', 'Entre em Fúria como bônus e ataque já com o dano extra no mesmo turno.', `Entro em Fúria e ataco o inimigo mais perto com ${atkName}`);
   if (/monge|monk/.test(cls)) {
     add('👊', 'Golpe duplo (Artes Marciais)', 'Ação + ação bônus', 'Dois golpes desarmados no mesmo turno: mão espalmada, chute, cotovelada. Seu dano principal.', 'Uso golpe duplo de mão espalmada e chute no inimigo mais perto');
     if (lvl >= 2) add('🌪️', 'Rajada de Golpes', 'Ação bônus · 1 Foco', 'Dois golpes extras (3 no nível 10). Use para finalizar um inimigo ferido.', 'Uso Rajada de Golpes no inimigo mais ferido');
@@ -2587,7 +3004,7 @@ function combatGuideCards(c) {
   } else if (/druida|druid/.test(cls)) {
     add('🔥', 'Truques de ataque', 'Ação', 'Dano sem gastar espaço: Raio de Fogo, Chama Sagrada etc. da sua ficha.', 'Conjuro Raio de Fogo no inimigo mais perto');
     add('🌿', 'Enredar / Fogo das Fadas', 'Ação · espaço de magia', 'Enredar prende inimigos no chão; Fogo das Fadas dá vantagem nos ataques do grupo.', 'Conjuro Enredar nos inimigos agrupados');
-    add('💚', 'Curar Ferimentos / Palavra Curativa', 'Ação ou bônus', 'Palavra Curativa é ação bônus à distância: cure e ainda ataque no turno.', 'Uso Palavra Curativa no aliado mais ferido');
+    add('💚', 'Palavra Curativa + ataque', 'Ação bônus + ação', 'Cure à distância como bônus e ataque no mesmo turno.', 'Uso Palavra Curativa no aliado mais ferido e ataco o inimigo mais perto');
     add('🐺', 'Sopro de dragão (se tiver)', 'Ação', 'Dano em área à frente — bom contra inimigos agrupados.', 'Uso meu sopro de dragão nos inimigos agrupados');
     if (lvl >= 2) add('🐻', 'Forma Selvagem', 'Ação bônus', 'Vire um animal: PV extras e ataques naturais. Ótimo para segurar a linha de frente.', 'Uso Forma Selvagem e viro um urso para proteger o grupo');
   } else if (/bruxo|warlock/.test(cls)) {
@@ -2598,12 +3015,12 @@ function combatGuideCards(c) {
   } else if (/bardo|bard/.test(cls)) {
     add('🎵', 'Inspiração de Bardo', 'Ação bônus', 'Dê um dado de Inspiração a um aliado: ele soma num teste/ataque importante.', 'Dou Inspiração de Bardo ao aliado que vai atacar');
     add('😈', 'Zombaria Viciosa', 'Ação · truque', 'Dano psíquico e o alvo tem desvantagem no próximo ataque. Perfeito contra o chefe.', 'Conjuro Zombaria Viciosa no chefe');
-    add('💚', 'Palavra Curativa', 'Ação bônus', 'Levante um aliado caído à distância e ainda faça sua ação.', 'Uso Palavra Curativa no aliado caído');
+    add('💚', 'Palavra Curativa + ataque', 'Ação bônus + ação', 'Levante um aliado caído à distância e ataque no mesmo turno.', 'Uso Palavra Curativa no aliado caído e ataco o inimigo mais perto');
     add('🗣️', 'Persuadir / Enganar', 'Ação', 'Seu Carisma resolve lutas: blefe, negocie, distraia.', 'Tento enganar os inimigos para recuarem');
   } else {
     add('🛡️', 'Defender', 'Ação', 'Inimigos têm mais dificuldade para te acertar até seu próximo turno.', 'Fico em defesa total, protegendo o grupo');
     add('🏃', 'Correr / Desengajar', 'Ação', 'Reposicione-se, fuja ou alcance um aliado caído sem provocar ataque.', 'Desengajo e me afasto para uma posição segura');
-    add('🧪', 'Poção / item', 'Ação bônus (mesa)', 'Beber poção ou usar item do equipamento. Escreva qual.', 'Bebo uma poção de cura');
+    add('🧪', 'Poção + ataque', 'Ação bônus + ação', 'Beba a poção como bônus e ataque no mesmo turno.', 'Bebo uma poção de cura e ataco o inimigo mais perto');
     add('🤝', 'Ajudar aliado', 'Ação', 'Dê vantagem ao próximo ataque de um aliado contra um inimigo.', 'Ajudo meu aliado a acertar o inimigo mais perto');
   }
   if (c.pet) {
@@ -2770,7 +3187,7 @@ function renderCombatGuide(myPlayer) {
         <span>${esc(k.desc)}</span><em>Toque para preencher a ação ↓</em></button>`).join('')}</div>`;
   };
   box.innerHTML = `<h3>🧭 Guia de combate <span class="muted small">suas habilidades, o que fazem e quando usar — sem sair desta aba</span></h3>
-    <p class="muted small">No seu turno você tem: <strong>movimento + 1 ação + 1 ação bônus</strong> (se tiver) e <strong>1 reação</strong> por rodada. Na dúvida, toque num cartão, ajuste o alvo na caixa abaixo e envie — o Mestre interpreta e pede o dado certo.</p>`
+    <p class="muted small">Turno dividido: <strong>movimento + ação de ataque + ação bônus/cura</strong> (Fúria, poção ou Palavra Curativa) na mesma vez, quando a ficha permitir. Escreva os dois juntos — ex.: “entro em Fúria e ataco”. O próximo turno só libera quando o Mestre termina de narrar.</p>`
     + (myChar ? section(myChar, '🙋 Suas habilidades') : '')
     + (showTurn ? section(turnChar, '🎯 Vez agora de') : '');
   box.querySelectorAll('[data-guide-text]').forEach((b) => b.onclick = () => {
@@ -2787,6 +3204,7 @@ function renderCombat(myPlayer) {
     const sp = state.encounterSpotted;
     box.innerHTML = `<h3>👀 Inimigos avistados</h3>
       <p class="notice">Vocês avistaram <strong>${esc(sp.label)}</strong> em ${esc(sp.place || 'área de perigo')} antes de serem vistos (Percepção ${sp.perception?.bestTotal} contra Furtividade ${sp.perception?.enemyTotal}). Vocês escolhem: atacar com vantagem (inimigos surpresos), observar/abordar ou fugir sem lutar.</p>
+      ${sp.overpowered ? `<p class="notice overpowered-warning" role="alert">⚠️ <strong>AVISO ANTES DO COMBATE: isso é FORTE DEMAIS!</strong> Nível recomendado: <strong>${sp.recommendedLevel || '?'}</strong>, acima do grupo. Fugir agora é a escolha sábia — ou lutem mesmo assim pelo XP maior.</p>` : ''}
       <div class="row wrap">
         <button class="btn gold" id="encounterAttackBtn" type="button">⚔️ Atacar os avistados (vantagem)</button>
         <button class="btn dark" id="encounterApproachBtn" type="button">🔭 Observar / abordar</button>
@@ -2807,8 +3225,10 @@ function renderCombat(myPlayer) {
     && !(state.combat.monsters.find((m) => m.id === entry.monsterId)?.hp > 0);
   const pvp = state.combat.kind === 'pvp' ? state.combat.pvp : null;
   const pvpBanner = pvp ? `<p class="notice">🥊 <strong>Duelo ${pvp.nonlethal ? 'NÃO LETAL — quem cair desmaia e acorda machucado' : 'MORTAL — dano de verdade'}:</strong> ${esc(state.characters[pvp.aId]?.name || '')} × ${esc(state.characters[pvp.bId]?.name || '')}. O resto do grupo assiste, pets de fora. Desistir também encerra.${isHost() ? ' Anfitrião pode encerrar em Configurações → Painel do anfitrião.' : ''}</p>` : '';
+  const overBanner = state.combat.overpowered
+    ? `<p class="notice overpowered-warning" role="alert">⚠️ <strong>MONSTRO FORTE DEMAIS!</strong> Nível recomendado para esta luta: <strong>${state.combat.recommendedLevel || '?'}</strong> — acima do nível atual do grupo. Fugir no meio (botão 🏃 Fugir) é estratégia válida; se vencerem, o XP é maior.</p>` : '';
   box.innerHTML = `<h3>${pvp ? '🥊 Duelo entre jogadores' : '⚔️ Combate'} — ${entryDefeated ? `${esc(entry.label)} foi derrotado, o turno avança sozinho…` : `vez de ${esc(entry.label)}${entry.surprised ? ' (surpreso)' : ''}`}</h3>
-    ${ambushBanner}${pvpBanner}
+    ${overBanner}${ambushBanner}${pvpBanner}
     <p class="muted">Ordem de iniciativa: ${state.combat.order.map((o, i) => { const dead = o.kind === 'monster' && !(state.combat.monsters.find((m) => m.id === o.monsterId)?.hp > 0); const label = `${esc(o.label)} (${o.init})${o.surprised ? ' [surpreso]' : ''}`; return dead ? `<s>${label}</s>` : i === state.combat.idx ? `<span class="init-current">▶ ${label}</span>` : label; }).join(' → ')}</p>
     ${(() => {
       // Arena visual: grupo de um lado, inimigos do outro, lado a lado,
@@ -2853,7 +3273,7 @@ function renderCombat(myPlayer) {
     ${pvp ? `<h4>🥊 Duelistas</h4>` + [pvp.aId, pvp.bId].map((id) => state.characters[id]).filter(Boolean).map((c) => `<div class="monster"><span class="monster-name"><strong>${esc(c.name)}</strong> · CA ${c.effectiveAc ?? c.ac}</span><span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span><span>${c.hp}/${c.maxHp} PV${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}</span>${myTurn && c.id !== myPlayer.charId && c.hp > 0 ? `<button class="btn gold" data-pvp-attack="${esc(c.id)}">${pvp.nonlethal ? '🥊 Atacar (não letal)' : '⚔️ Atacar'}</button>` : ''}</div>`).join('') : `<h4>👹 Inimigos nesta luta</h4>`} ` +
     state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" ${artImgAttrs(m.art || MONSTER_ART, m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
-      ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}">Atacar</button>` : ''}</div>`).join('') +
+      ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}" ${narrationGateActive() ? 'disabled' : ''}>${narrationGateActive() ? '🎙️ Aguarde…' : 'Atacar'}</button>` : ''}</div>`).join('') +
     (() => {
       const fallen = Object.values(state.characters).filter((c) => c.present && c.id !== myPlayer.charId && (c.hp <= 0 || c.dead));
       if (!fallen.length) return '';
@@ -2871,9 +3291,9 @@ function renderCombat(myPlayer) {
     })() +
     (myTurn && (state.characters[myPlayer.charId]?.hp ?? 1) <= 0
       ? (state.characters[myPlayer.charId]?.dead
-        ? `<p class="notice">💀 Você morreu. Um aliado com magia de reviver pode te levantar, ou o anfitrião reviva em <strong>Configurações → Painel do anfitrião → ✨ Reviver</strong>.</p>`
+        ? `<p class="notice">💀 Você morreu definitivamente. Não há mais o que fazer por este personagem: crie um novo do zero em <strong>👥 Meus personagens</strong> e entre depois com ele.</p>`
         : `<div class="row wrap"><button class="btn gold" id="deathSaveBtn">💀 Rolar teste de morte</button></div><p class="muted small">Você está a 0 PV e tem até 3 chances, uma por turno: qualquer sucesso (10+) levanta com 1 PV; só morre com 3 falhas. A rolagem é automática no seu turno. Aliados podem estabilizar/curar nos botões acima no turno deles.</p>`)
-      : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn">🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn">${pvp ? '🏳️ Desistir do duelo' : '🏃 Fugir do combate'}</button><button class="btn dark" id="passBtn">Passar turno</button></div>`
+      : myTurn ? `<div class="row wrap"><button class="btn dark" id="defendBtn" ${narrationGateActive() ? 'disabled' : ''}>🛡️ Defender (−2 no próximo ataque contra você)</button><button class="btn dark" id="fleeBtn" ${narrationGateActive() ? 'disabled' : ''}>${pvp ? '🏳️ Desistir do duelo' : '🏃 Fugir do combate'}</button><button class="btn dark" id="passBtn" ${narrationGateActive() ? 'disabled' : ''}>Passar turno</button></div>`
             : entryDefeated ? `<p class="muted">${esc(entry.label)} já foi derrotado e sai da iniciativa — o turno passa automaticamente para o próximo vivo.</p>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
   document.querySelectorAll('[data-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attack }));
@@ -2886,3 +3306,114 @@ function renderCombat(myPlayer) {
     send({ type: 'help_ally', mode: b.dataset.help, targetId: b.dataset.target }));
 }
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};
+
+// ---------- Notificações (sino estilo celular, individual) ----------
+let notifOpen = false;
+function renderNotifications() {
+  const bell = document.getElementById('notifBell');
+  const badge = document.getElementById('notifBadge');
+  const panel = document.getElementById('notifPanel');
+  const list = document.getElementById('notifList');
+  if (!bell || !badge || !panel || !list) return;
+  const items = state?.notifications || [];
+  const unread = items.filter((n) => !n.read).length;
+  badge.hidden = !unread;
+  badge.textContent = unread > 9 ? '9+' : String(unread);
+  bell.classList.toggle('has-unread', unread > 0);
+  panel.hidden = !notifOpen;
+  list.innerHTML = items.length ? items.map((n) => `<article class="notif-item ${n.read ? '' : 'unread'}">
+    <strong>${esc(n.icon || '🔔')} ${esc(n.title || '')}</strong>
+    <p>${esc(n.text || '')}</p>
+    <time>${new Date(n.at || Date.now()).toLocaleString('pt-BR')}</time></article>`).join('')
+    : '<p class="muted small">Nenhuma notificação ainda. Jogue: XP, level up, missão nova e criatura nova aparecem aqui.</p>';
+}
+document.getElementById('notifBell')?.addEventListener('click', () => {
+  notifOpen = !notifOpen;
+  renderNotifications();
+  if (notifOpen && (state?.notifications || []).some((n) => !n.read))
+    send({ type: 'notifications_read' });
+});
+
+// Botão pequeno: missões disponíveis, descrição breve e objetiva (quiz 10)
+document.getElementById('missionSuggestBtn')?.addEventListener('click', () => {
+  const box = document.getElementById('missionSuggestBox');
+  if (!box) return;
+  const m = state?.mission || {};
+  const lines = [];
+  lines.push(`⭐ Principal: ${m.campaignTitle || 'missão atual'} — ${state?.scene?.objective || 'siga o objetivo da cena.'}`);
+  for (const side of (m.sideMissions || []).slice(0, 4))
+    lines.push(`• Paralela: ${side.title} — ${side.objective || side.desc || 'fale com o NPC para detalhes.'}${side.rewardGp ? ` Recompensa: ${side.rewardGp} po.` : ''}`);
+  if (m.nextMission?.unlocked) lines.push(`➡️ Próxima: ${m.nextMission.title} — liberada, anfitrião avança em Configurações.`);
+  if (m.finished) lines.push('🌲 Farm de XP: floresta, dia ou noite, criaturas simples; noite rende +25% XP.');
+  lines.push('🎒 Seu Baltazar: chame o nome dele 3 vezes para a loja andarilha. ✨ Loja mágica em toda cidade.');
+  const fest = state?.scene?.clock?.festival;
+  if (fest) lines.push(`🎉 ${fest.name} (${fest.season}) em ${fest.city}, ${fest.region}${fest.here ? ' — vocês estão na região!' : ' — viagem rápida até lá quando a região estiver descoberta'}: ${fest.desc}. Minijogos com dados, recompensas e missão temática.`);
+  lines.push('🧭 Viagem rápida: botão junto do relógio, para regiões já descobertas. 🍽️ Fome afeta testes — coma antes de teste difícil. ⭐ XP também vem de roleplay e descoberta.');
+  box.innerHTML = lines.map((l) => `<p>${esc(l)}</p>`).join('');
+  box.hidden = !box.hidden;
+});
+
+// Loja do Seu Baltazar: livro velho de capa marrom com catálogo
+function renderBaltazarShop() {
+  const box = document.getElementById('baltazarShop'); if (!box) return;
+  const shop = state?.baltazarShop;
+  box.hidden = !shop;
+  if (!shop) return;
+  box.innerHTML = `<h3 class="serif">🎒 Seu Baltazar, o Mochileiro — catálogo</h3>
+    <p class="muted small">Criatura antiga peregrina. Escolha (ou nada): quando todos escolherem, ele vai embora e desaparece.</p>
+    ${shop.items.map((it) => `<article class="shop-item"><strong>${esc(it.name)}</strong> — ${it.price} po
+      <p>${esc(it.desc || '')}${it.effect ? ` <em>Efeito: ${esc(it.effect)}</em>` : ''}</p>
+      <button class="btn gold small" type="button" data-baltazar-buy="${esc(it.name)}">Comprar</button>
+      <button class="btn small" type="button" data-baltazar-neg="${esc(it.name)}" data-pct="10">Negociar −10%</button>
+      <button class="btn small" type="button" data-baltazar-neg="${esc(it.name)}" data-pct="30">Pedir −30%</button></article>`).join('')}
+    <h4>🎒 Seu inventário — arraste para vender ao Seu Baltazar</h4>
+    <p class="muted small">Suas moedas: ${(state.characters.find((c) => c.id === state.players[me.playerId]?.charId)?.gold || 0)} po (compras consomem as moedas). Preço de venda = metade do valor; pede confirmação antes de concluir.</p>
+    <div id="sellDrop" class="equip-slot"><span>💰 Solte aqui para vender</span></div>
+    <div class="row wrap">${(state.characters.find((c) => c.id === state.players[me.playerId]?.charId)?.inventory || []).map((x) =>
+      `<span class="equip-item" draggable="true" data-sell-item="${esc(x.name)}">🎒 ${esc(x.name)} ×${x.qty || 1} — vende por ~${Math.max(1, Math.floor(((shop.items.find((i) => x.name.startsWith(i.name))?.price) || 10) / 2))} po</span>`).join('') || '<span class="muted">Inventário vazio.</span>'}</div>
+    <button class="btn dark small" type="button" id="baltazarDone">Não quero nada / terminei</button>`;
+  box.querySelectorAll('[data-baltazar-neg]').forEach((b) => b.onclick = () => send({ type: 'baltazar_negotiate', item: b.dataset.baltazarNeg, pct: Number(b.dataset.pct) }));
+  box.querySelectorAll('[data-baltazar-buy]').forEach((b) => b.onclick = () => send({ type: 'baltazar_buy', item: b.dataset.baltazarBuy }));
+  document.getElementById('baltazarDone').onclick = () => send({ type: 'baltazar_done' });
+}
+document.addEventListener('dragstart', (e) => {
+  const item = e.target.closest?.('[data-equip-item]');
+  if (item) e.dataTransfer.setData('text/plain', item.dataset.equipItem);
+});
+document.addEventListener('dragover', (e) => { if (e.target.closest?.('[data-equip-slot]')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  const slot = e.target.closest?.('[data-equip-slot]'); if (!slot) return;
+  e.preventDefault();
+  send({ type: 'equip_item', slot: slot.dataset.equipSlot, item: e.dataTransfer.getData('text/plain') });
+});
+
+document.addEventListener('dragstart', (e) => {
+  const item = e.target.closest?.('[data-sell-item]');
+  if (item) e.dataTransfer.setData('text/x-sell-item', item.dataset.sellItem);
+});
+document.addEventListener('dragover', (e) => { if (e.target.closest?.('#sellDrop')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  if (!e.target.closest?.('#sellDrop')) return;
+  e.preventDefault();
+  const item = e.dataTransfer.getData('text/x-sell-item') || e.dataTransfer.getData('text/plain');
+  if (item && confirm(`Vender "${item}" para o Seu Baltazar?`)) send({ type: 'baltazar_sell', item });
+});
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-pet-swap]');
+  if (b) send({ type: 'pet_swap', name: b.dataset.petSwap });
+});
+document.addEventListener('dragover', (e) => { if (e.target.closest?.('#trashDrop')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  if (!e.target.closest?.('#trashDrop')) return;
+  e.preventDefault();
+  const item = e.dataTransfer.getData('text/plain');
+  if (!item) return;
+  const important = /(mágic|magic|lendar|orbe|espada|armadura|cajado)/i.test(item);
+  if (!important || confirm(`"${item}" parece importante. Descartar mesmo assim?`)) send({ type: 'discard_item', item });
+});
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-pet-release]');
+  if (b && confirm(`Soltar ${b.dataset.petRelease} de volta para a natureza?`)) send({ type: 'pet_release', name: b.dataset.petRelease });
+});

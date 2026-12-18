@@ -25,6 +25,7 @@
   })();
   let actx = null, ambGain = null, fxGain = null, noiseBuffer = null;
   let ambienceKind = 'taverna', ambienceTimer = null, ducked = false, soundStarted = false;
+  let musicTimer = null, musicStep = 0;
   const AMBIENCE_LABEL = { taverna: 'taverna (música e murmúrios)', floresta: 'floresta (vento e pássaros)',
     dungeon: 'dungeon/caverna (gotas e eco)', vila: 'vila (rua e sinos ao longe)',
     combate: 'combate (pulso tenso)', noite: 'noite (grilos e coruja)' };
@@ -149,16 +150,37 @@
       if (r() < 0.4) tone({ freq: 110, freqEnd: 98, type: 'sawtooth', dur: 1.1, vol: 0.035, delay: 0.2, dest: ambGain });
     }
   }
+
+  // Música retrô épica ORIGINAL da mesa (Beta 1.0.1): clima de aventura
+  // antiga — harpa dedilhada em ré menor, baixo curto e sino raro — sem
+  // copiar melodia de nenhum jogo. Toca baixo, no canal de ambiente, e
+  // abaixa junto durante a narração (duck).
+  const EPIC_THEME = [293.66,0,440,587.33, 523.25,0,440,349.23, 293.66,0,440,587.33, 698.46,587.33,523.25,440,
+    349.23,0,523.25,698.46, 659.25,0,523.25,440, 392,0,493.88,587.33, 523.25,440,349.23,0];
+  const EPIC_BASS = [73.42,0,0,0, 87.31,0,0,0, 73.42,0,0,0, 98,0,87.31,0,
+    87.31,0,0,0, 82.41,0,0,0, 98,0,0,0, 73.42,0,0,0];
+  function epicMusicStep() {
+    if (!soundSettings.enabled || !actx) return;
+    const i = musicStep % EPIC_THEME.length; musicStep++;
+    const lead = EPIC_THEME[i], bass = EPIC_BASS[i];
+    const tense = ambienceKind === 'combate' || ambienceKind === 'dungeon';
+    if (lead) tone({ freq: lead, type: 'triangle', dur: 0.5, vol: tense ? 0.055 : 0.075, dest: ambGain });
+    if (bass) tone({ freq: bass, type: 'square', dur: 0.42, vol: 0.028, dest: ambGain });
+    if (i % 16 === 0) tone({ freq: 1174.66, type: 'sine', dur: 1.1, vol: 0.022, dest: ambGain }); // sino distante
+  }
   function startAmbience() {
     if (!ensureAudio()) return;
     soundStarted = true;
     if (ambienceTimer) return;
     ambienceStep();
     ambienceTimer = setInterval(ambienceStep, 2600);
+    if (!musicTimer) { epicMusicStep(); musicTimer = setInterval(epicMusicStep, 430); }
   }
   function stopAmbience() {
     if (ambienceTimer) clearInterval(ambienceTimer);
     ambienceTimer = null;
+    if (musicTimer) clearInterval(musicTimer);
+    musicTimer = null;
   }
   function setAmbience(kind) {
     if (!AMBIENCE_LABEL[kind]) kind = 'taverna';
@@ -178,7 +200,39 @@
     if (/vila|cidade|rua|praça|praca|mercado|porto|aldeia/.test(text)) return 'vila';
     return ambienceKind;
   }
+  // Sons de ATAQUE gravados reais (CC0 BigSoundBank, créditos em
+  // sons/CREDITOS.md) — nada de síntese pixelada no golpe. Animais/pets
+  // continuam exatamente como aprovados.
+  const RECORDED_FX = {
+    sword: '/sons/ataque-espada-acerto.mp3', cut: '/sons/ataque-espada-acerto.mp3',
+    miss: '/sons/ataque-espada-clash.mp3', clash: '/sons/ataque-espada-clash.mp3',
+    'sword-air': '/sons/ataque-espada-erro.mp3',
+    arrow: '/sons/ataque-flecha.mp3',
+    magic: '/sons/ataque-magia.mp3', arcane: '/sons/ataque-magia.mp3',
+    radiant: '/sons/ataque-magia.mp3', divine: '/sons/ataque-magia.mp3', heal: '/sons/ataque-magia.mp3',
+    hit: '/sons/ataque-soco.mp3', bone: '/sons/ataque-soco.mp3',
+    'monstro-dragao': '/sons/monstro-dragao.mp3', dragon: '/sons/monstro-dragao.mp3',
+    'monstro-basilisco': '/sons/monstro-basilisco.mp3', basilisk: '/sons/monstro-basilisco.mp3',
+    'monstro-lobisomem': '/sons/monstro-lobisomem.mp3', werewolf: '/sons/monstro-lobisomem.mp3',
+    'monstro-ogro': '/sons/monstro-ogro.mp3', ogre: '/sons/monstro-ogro.mp3',
+    'monstro-morto-vivo': '/sons/monstro-morto-vivo.mp3', undead: '/sons/monstro-morto-vivo.mp3',
+  };
+  const recordedFxCache = new Map();
+  function playRecordedFx(name) {
+    const file = RECORDED_FX[name];
+    if (!file || !soundSettings.enabled) return false;
+    try {
+      let audio = recordedFxCache.get(file);
+      if (!audio) { audio = new Audio(file); audio.preload = 'auto'; recordedFxCache.set(file, audio); }
+      audio.pause(); audio.currentTime = 0;
+      audio.volume = clamp(soundSettings.effects * (ducked ? 0.55 : 0.95), 0, 1);
+      const played = audio.play();
+      if (played && played.catch) played.catch(() => {});
+      return true;
+    } catch { return false; }
+  }
   function playEffect(name) {
+    if (RECORDED_FX[name]) { playRecordedFx(name); if (name !== 'crit') return; }
     if (!ensureAudio()) return;
     const r = Math.random;
     switch (name) {
@@ -202,7 +256,7 @@
         noise({ dur: 0.3, vol: 0.16, type: 'bandpass', freq: 500, freqEnd: 1600, q: 1.2 });
         break;
       case 'crit':
-        playEffect('cut');
+        playRecordedFx('clash'); setTimeout(() => playRecordedFx('sword'), 140);
         [NOTE.C5, NOTE.E5, NOTE.G5, NOTE.C6].forEach((f, i) => tone({ freq: f, type: 'triangle', dur: 0.5, vol: 0.16, delay: 0.08 + i * 0.09 }));
         break;
       case 'fumble':
@@ -241,6 +295,11 @@
       case 'magic':
         tone({ freq: 660, freqEnd: 1320, type: 'sine', dur: 0.45, vol: 0.10 });
         noise({ dur: 0.5, vol: 0.06, type: 'highpass', freq: 4200 });
+        break;
+      case 'clock': // relógio astronômico: tique-taque de madeira e sino curto
+        noise({ dur: 0.05, vol: 0.12, type: 'bandpass', freq: 1400, q: 4 });
+        noise({ dur: 0.05, vol: 0.10, type: 'bandpass', freq: 1000, q: 4, delay: 0.22 });
+        tone({ freq: 1318, type: 'sine', dur: 0.7, vol: 0.05, delay: 0.45 });
         break;
       case 'coin':
         tone({ freq: 1568, dur: 0.12, vol: 0.10 }); tone({ freq: 2093, dur: 0.2, vol: 0.10, delay: 0.09 });
@@ -497,14 +556,29 @@
           else if (['fogo','gelo','raio','acido','veneno','necrotico','radiante','psiquico','trovejante','forca','agua','ar'].includes(clash.effectType))
             setTimeout(() => playEffect(FX_SOUND[clash.effectType]), 560);
           const targetName = clash.targetKind === 'monster'
-            ? (state.combat.monsters.find((m) => m.id === clash.targetId)?.name || '')
-            : '';
-          if (clash.targetKind !== 'pet') setTimeout(() => playEffect(clash.killed ? 'death-scream'
+            ? (state.combat.monsters.find((m) => m.id === clash.targetId)?.name || clash.targetName || '')
+            : (clash.targetName || '');
+          const epicOf = (n) => /drag[aã]o|wyvern|hidra/i.test(n) ? 'monstro-dragao'
+            : /basilisco|serpente|cobra/i.test(n) ? 'monstro-basilisco'
+            : /lobisomem|lobo|hiena/i.test(n) ? 'monstro-lobisomem'
+            : /ogro|troll|gigante|minotauro|urso/i.test(n) ? 'monstro-ogro'
+            : /esqueleto|zumbi|vampiro|morto|lich|fantasma|m[uú]mia/i.test(n) ? 'monstro-morto-vivo' : null;
+          const epicTarget = clash.targetKind === 'monster' ? epicOf(targetName) : null;
+          if (epicTarget) setTimeout(() => playEffect(epicTarget), clash.attackerKind === 'pet' ? 580 : 260);
+          else if (clash.targetKind !== 'pet') setTimeout(() => playEffect(clash.killed ? 'death-scream'
             : clash.targetKind === 'player' ? 'pain-player'
             : /goblin/i.test(targetName) ? 'pain-goblin' : 'pain-monster'),
             clash.attackerKind === 'pet' ? 580 : 260);
           if (clash.crit) setTimeout(() => playEffect('crit'), 520);
         } else playEffect('miss');
+        if (clash.attackerKind === 'monster') {
+          const epicAtk = /drag[aã]o|wyvern|hidra/i.test(clash.attackerName || '') ? 'monstro-dragao'
+            : /basilisco|serpente|cobra/i.test(clash.attackerName || '') ? 'monstro-basilisco'
+            : /lobisomem|lobo|hiena/i.test(clash.attackerName || '') ? 'monstro-lobisomem'
+            : /ogro|troll|gigante|minotauro|urso/i.test(clash.attackerName || '') ? 'monstro-ogro'
+            : /esqueleto|zumbi|vampiro|morto|lich|fantasma|m[uú]mia/i.test(clash.attackerName || '') ? 'monstro-morto-vivo' : null;
+          if (epicAtk) setTimeout(() => playEffect(epicAtk), 120);
+        }
       }
     }
     const lines = (state.log || []).map((l) => String(l.text || ''));
@@ -569,7 +643,7 @@
     duck: (on) => { ducked = !!on; applySoundLevels(); },
     bindSettings: bindSoundSettings,
     _test: { sceneKind, ambienceKind: () => ambienceKind, settings: soundSettings,
-      petSoundProfiles: PET_SOUND_PROFILES, petSoundEvents, petSnapshot, petSoundVolume, playPetSound },
+      petSoundProfiles: PET_SOUND_PROFILES, petSoundEvents, petSnapshot, petSoundVolume, playPetSound, epicTheme: EPIC_THEME, recordedFx: RECORDED_FX },
   };
 
   // ================= CRIADOR DE PERSONAGEM =================

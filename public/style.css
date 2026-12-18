@@ -722,3 +722,347 @@ body{padding-bottom:76px}
 .my-character-card img{width:110px;height:110px;object-fit:cover;border-radius:50%;border:2px solid var(--gold);display:block;margin:0 auto 8px}
 .my-character-card h4{margin:.2rem 0;font-size:1.05rem}
 .my-character-card .row{justify-content:center}
+
+
+/* ===== Beta 1.0.1: refinamento visual (pergaminho retrô, cara de jogo) ===== */
+:root{--radius:18px;--shadow-soft:0 10px 28px rgba(74,53,23,.18),0 2px 6px rgba(74,53,23,.14)}
+body{background:radial-gradient(1200px 700px at 50% -10%,#fff6dd 0%,transparent 60%),linear-gradient(180deg,#f6ead0,#ecd9ae)}
+.card,.login-card,.my-character-card,.guide-card,.save-row{border-radius:var(--radius);box-shadow:var(--shadow-soft);transition:transform .22s ease,box-shadow .22s ease}
+.card:hover{box-shadow:0 14px 34px rgba(74,53,23,.22),0 3px 8px rgba(74,53,23,.16)}
+.btn,button.tab,.actor-tab,input,select,textarea{border-radius:999px;transition:transform .16s ease,box-shadow .16s ease,background .16s ease,filter .16s ease}
+input,select,textarea{border-radius:14px}
+.btn:hover,button.tab:hover{transform:translateY(-1px);filter:brightness(1.04)}
+.btn:active,button.tab:active{transform:translateY(0) scale(.98)}
+.btn:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid rgba(184,134,11,.55);outline-offset:2px}
+button.tab.active{box-shadow:inset 0 -3px 0 #b8860b,var(--shadow-soft)}
+section[data-panel]{animation:mesaFade .35s ease both}
+@keyframes mesaFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.config-section{margin:1.4rem 0 .4rem;padding:.45rem .9rem;border-radius:999px;background:linear-gradient(90deg,#6b1f1f,#8a2f24);color:#fff3d6;font-size:1.05rem;letter-spacing:.02em;box-shadow:var(--shadow-soft)}
+#missionChecklist{margin:.25rem 0 0;font-weight:700}
+.scene-board,.portrait-card img,.my-character-card img{border-radius:16px}
+
+.bestiary{margin-top:1.2rem}
+.bestiary-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.8rem;margin-top:.7rem}
+.bestiary-card{border:1px solid var(--border,#c9a86a);border-radius:16px;padding:.8rem;background:rgba(255,248,230,.55)}
+.bestiary-head{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.bestiary-icon{font-size:1.7rem;line-height:1}
+.bestiary-badge{font-size:.72rem;font-weight:700;color:#7a4d00;background:#ffe9a8;border-radius:999px;padding:.1rem .5rem}
+
+.bestiary-book{background:linear-gradient(160deg,#6e1420,#4a0d16 60%,#5c101b);border:3px solid #2e0810;border-radius:18px;padding:1rem;box-shadow:inset 0 0 0 2px #c9a227,0 10px 24px rgba(0,0,0,.35)}
+.bestiary-title{font-family:Georgia,'Times New Roman',serif;color:#f2d06b;letter-spacing:.04em;text-shadow:0 1px 0 #2e0810;font-size:1.45rem}
+.bestiary-sub{color:#f3e2b3;font-family:Georgia,serif;font-style:italic}
+.bestiary-book .bestiary-card{background:linear-gradient(170deg,#f7ead0,#ecd9ae);border:1px solid #b08d4f;color:#3a2410;font-family:Georgia,serif}
+.bestiary-book .bestiary-card strong{color:#6e1420}
+.bestiary-locked{opacity:.85;text-align:center}
+.bestiary-sketch{display:flex;flex-direction:column;align-items:center;gap:.15rem;border:2px dashed #8a6a35;border-radius:12px;padding:.5rem;background:rgba(255,255,255,.35);filter:sepia(.55)}
+.bestiary-sketch span{font-size:3rem;line-height:1;filter:grayscale(.25) sepia(.7)}
+.bestiary-sketch em{font-size:.72rem;color:#6b4a1f}
+
+/* Bestiário: manuscrito iluminado (inspiração das referências do Gabriel,
+   arte própria da mesa) + abertura do livro e virar de página. */
+.bestiary-book{position:relative;transform-origin:left center;animation:book-open .9s ease-out both;
+  background:radial-gradient(ellipse at 20% 10%,#8a2432,#5c101b 55%,#3d0a12);
+  border:4px solid #2e0810;box-shadow:inset 0 0 0 3px #c9a227,inset 14px 0 24px rgba(0,0,0,.45),0 14px 30px rgba(0,0,0,.4)}
+.bestiary-book::before,.bestiary-book::after{content:'◆';position:absolute;right:.55rem;color:#f2d06b;font-size:1.1rem;text-shadow:0 1px 2px #000}
+.bestiary-book::before{top:.6rem}.bestiary-book::after{bottom:.6rem}
+@keyframes book-open{from{transform:perspective(900px) rotateY(-38deg) scale(.96);opacity:.35}to{transform:perspective(900px) rotateY(0) scale(1);opacity:1}}
+.bestiary-nav{display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin:.6rem 0;flex-wrap:wrap}
+.bestiary-page{grid-template-columns:1fr;perspective:900px}
+.bestiary-page.flip-next .bestiary-card{animation:page-next .55s ease-in-out both;transform-origin:left center}
+.bestiary-page.flip-prev .bestiary-card{animation:page-prev .55s ease-in-out both;transform-origin:right center}
+@keyframes page-next{from{transform:rotateY(72deg);opacity:.25}to{transform:rotateY(0);opacity:1}}
+@keyframes page-prev{from{transform:rotateY(-72deg);opacity:.25}to{transform:rotateY(0);opacity:1}}
+.bestiary-book .bestiary-card{background:linear-gradient(160deg,#f9efcf,#e9d29a 70%,#dcc084);
+  border:3px double #8a1f2d;box-shadow:inset 0 0 0 2px #c9a227,inset 0 0 34px rgba(122,77,0,.35)}
+.bestiary-sketch{background:radial-gradient(circle at 50% 42%,#f6d978,#d9a83c 75%);border:3px double #8a1f2d}
+.bestiary-sketch span{filter:grayscale(.85) sepia(.45) contrast(1.25)}
+@media (prefers-reduced-motion:reduce){.bestiary-book,.bestiary-page .bestiary-card{animation:none}}
+
+.astro-clock{position:fixed;left:.7rem;bottom:.7rem;z-index:60;display:flex;align-items:center;gap:.55rem;
+  background:linear-gradient(160deg,#2b1a3e,#17102a);border:2px solid #c9a227;border-radius:16px;
+  padding:.45rem .6rem;color:#f3e2b3;box-shadow:0 8px 22px rgba(0,0,0,.45);font-family:Georgia,serif}
+.astro-dial{position:relative;width:84px;height:84px;border-radius:50%;flex:none;
+  border:3px double #c9a227;background:radial-gradient(circle,#3a2a5e 0 55%,#1d1436 72%)}
+.astro-dial.day{background:radial-gradient(circle,#f6d978 0 45%,#b96a2c 72%,#5c2e1a)}
+.astro-zodiac{position:absolute;left:50%;top:50%;margin:-.55em 0 0 -.55em;font-size:.72rem;color:#f2d06b}
+.astro-hand{position:absolute;left:50%;top:50%;margin:-.7em 0 0 -.7em;font-size:1.05rem;transform-origin:center}
+.astro-center{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:1.25rem}
+.astro-info{display:flex;flex-direction:column;line-height:1.25;font-size:.78rem}
+.astro-info strong{color:#f2d06b;font-size:1.05rem}
+@media (max-width:640px){.astro-clock{transform:scale(.82);transform-origin:bottom left}}
+
+/* Bestiário Beta 1.0.2: livro aberto, duas páginas, capitular iluminada. */
+.bestiary-spread{display:grid;grid-template-columns:1fr 1fr;gap:0;padding:0;overflow:hidden}
+.bestiary-page-left,.bestiary-page-right{padding:1rem 1.1rem;min-height:260px}
+.bestiary-page-left{background:linear-gradient(90deg,#f3e3ba,#f9efcf 82%,#e2c98f);box-shadow:inset -14px 0 18px rgba(122,77,0,.28)}
+.bestiary-page-right{background:linear-gradient(270deg,#f3e3ba,#f9efcf 82%,#e2c98f);box-shadow:inset 14px 0 18px rgba(122,77,0,.28);display:flex;align-items:center;justify-content:center}
+.bestiary-page-right .bestiary-sketch{width:100%;min-height:220px;justify-content:center}
+.bestiary-page-right .bestiary-sketch span{font-size:5.2rem}
+.bestiary-desc{line-height:1.55;text-align:justify}
+.bestiary-dropcap{float:left;font-family:Georgia,'Times New Roman',serif;font-size:3.1rem;line-height:.85;padding:.28rem .45rem;margin:.08rem .5rem 0 0;color:#f2d06b;background:linear-gradient(160deg,#8a1f2d,#5c101b);border:2px solid #c9a227;border-radius:6px;text-shadow:0 1px 2px #2e0810;box-shadow:inset 0 0 0 2px rgba(242,208,107,.45)}
+@media (max-width:640px){.bestiary-spread{grid-template-columns:1fr}.bestiary-page-left{box-shadow:inset 0 -12px 16px rgba(122,77,0,.25)}.bestiary-page-right{box-shadow:inset 0 12px 16px rgba(122,77,0,.25)}}
+.bestiary-art{width:100%;height:auto;display:block;border-radius:8px;filter:sepia(.18) contrast(1.03)}
+
+/* ===== Beta 1.0.2: livro antigo com gravuras em toda a página =====
+   Mesmo clima das cartas do bestiário: pergaminho dourado, bordas
+   enfeitadas vermelho/azul/dourado, capitulares e ornamentos — sem
+   mudar a distribuição aprovada das telas/abas. */
+body{
+  background:
+    radial-gradient(ellipse at 50% -10%, rgba(238,207,125,.35), transparent 55%),
+    repeating-linear-gradient(0deg, rgba(120,84,30,.045) 0 2px, transparent 2px 7px),
+    linear-gradient(180deg,#f3e3bb,#ecd9a8 45%,#e6cf97);
+}
+.card,.login-card,.game-header,.bestiary-book{
+  border:3px double #8a5a1d;
+  outline:2px solid rgba(156,61,46,.55); outline-offset:-9px;
+  box-shadow:0 10px 28px rgba(74,48,10,.28), inset 0 0 60px rgba(160,110,35,.16);
+  background:
+    radial-gradient(ellipse at 15% 0%, rgba(255,244,200,.75), transparent 50%),
+    linear-gradient(180deg,#fbf0d2,#f4e2b4);
+}
+h1,h2,h3,.serif{letter-spacing:.02em;text-shadow:0 1px 0 rgba(255,248,220,.8)}
+.tabs{border-bottom:3px double #8a5a1d}
+.tab{border:2px solid #8a5a1d;border-bottom:none;border-radius:12px 12px 0 0;
+  background:linear-gradient(180deg,#f7e8c0,#ecd29a)}
+.tab.active{background:linear-gradient(180deg,#fff3d0,#f0d896);box-shadow:inset 0 3px 0 #9c3d2e}
+.btn{border:2px solid #7a4d16;box-shadow:0 3px 0 rgba(90,58,12,.55), inset 0 1px 0 rgba(255,246,210,.8)}
+.btn:active{transform:translateY(2px);box-shadow:0 1px 0 rgba(90,58,12,.55)}
+input,select,textarea{border:2px solid #a97b1f;background:#fff8e2;box-shadow:inset 0 2px 6px rgba(120,84,30,.18)}
+.creators-strip{border-top:3px double #8a5a1d;background:linear-gradient(180deg,rgba(251,240,210,.9),rgba(236,210,154,.95))}
+/* Sino de notificações estilo celular */
+#notifBell{position:fixed;top:10px;right:10px;z-index:1200;width:46px;height:46px;border-radius:50%;
+  border:2px solid #7a4d16;background:radial-gradient(circle at 35% 30%,#fff3d0,#e9c96f);
+  font-size:21px;cursor:pointer;box-shadow:0 4px 14px rgba(74,48,10,.4)}
+#notifBell.has-unread{animation:notifShake 1.6s ease-in-out infinite}
+@keyframes notifShake{0%,88%,100%{transform:rotate(0)}90%{transform:rotate(14deg)}94%{transform:rotate(-12deg)}97%{transform:rotate(8deg)}}
+#notifBadge{position:absolute;top:-4px;right:-4px;min-width:20px;height:20px;border-radius:999px;
+  background:#b3261e;color:#fff;font-size:12px;font-weight:700;line-height:20px;padding:0 5px}
+#notifPanel{position:fixed;top:64px;right:10px;z-index:1200;width:min(360px,92vw);max-height:72vh;overflow:auto;
+  border:3px double #8a5a1d;outline:2px solid rgba(156,61,46,.55);outline-offset:-8px;border-radius:14px;
+  background:linear-gradient(180deg,#fbf0d2,#f0dcab);box-shadow:0 16px 40px rgba(60,38,5,.45);padding:14px 16px}
+.notif-item{border:1px solid rgba(138,90,29,.5);border-radius:10px;padding:9px 11px;margin:8px 0;background:rgba(255,248,226,.75)}
+.notif-item.unread{border-left:5px solid #b3261e;background:#fff6d8}
+.notif-item p{margin:4px 0}.notif-item time{font-size:11px;opacity:.7}
+
+.baltazar-book{border:4px solid #5b3a17;border-radius:10px 18px 18px 10px;padding:16px 20px;margin:10px 0;
+ background:linear-gradient(90deg,#6b4420 0 26px,#fbf0d2 27px,#f4e2b4);box-shadow:0 14px 34px rgba(60,38,5,.45)}
+.shop-item{border-bottom:1px dashed rgba(138,90,29,.6);padding:8px 0}
+.equip-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0}
+.equip-slot{border:2px dashed #8a5a1d;border-radius:12px;padding:10px;background:rgba(255,248,226,.8);min-height:64px}
+.equip-slot span{display:block;font-size:12px;opacity:.75}
+.equip-item{border:1px solid #8a5a1d;border-radius:999px;padding:4px 10px;background:#fff6d8;cursor:grab}
+
+.backpack-grid{display:grid;grid-template-columns:repeat(10,1fr);gap:4px;max-width:640px;margin:8px 0}
+.backpack-slot{aspect-ratio:1;border:1px solid #8a5a1d;border-radius:6px;background:rgba(255,248,226,.85);
+ display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;padding:2px;text-align:center}
+.backpack-slot.empty{background:rgba(180,150,90,.18);border-style:dashed}
+.backpack-icon{font-size:18px;line-height:1}
+.backpack-slot small{font-size:8.5px;line-height:1.05}
+@media(max-width:640px){.backpack-grid{grid-template-columns:repeat(5,1fr)}}
+
+.trash-drop{position:sticky;float:right;width:44px;height:44px;border:2px dashed #8a3b2d;border-radius:10px;
+ display:flex;align-items:center;justify-content:center;font-size:22px;background:rgba(255,240,220,.9)}
+
+/* Inventário inspirado em referência clássica (moldado ao estilo da mesa, sem copiar) */
+.equip-silhouette{position:relative;max-width:520px;margin:10px auto;padding:18px;border:4px double #8a5a1d;border-radius:14px;
+ background:radial-gradient(circle at 50% 38%,rgba(90,70,45,.35),rgba(60,45,25,.55)),linear-gradient(160deg,#8d8378,#6f665b);
+ display:grid;grid-template-columns:1fr 1.2fr 1fr;grid-template-areas:'. head accessory' 'right body left' 'right body left';gap:10px;align-items:center}
+.equip-figure{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:150px;opacity:.28;filter:grayscale(1) brightness(.25);pointer-events:none}
+.equip-silhouette .equip-slot{position:relative;background:rgba(70,25,25,.82);color:#f7e7bd;border:2px solid #c9a24d;min-height:74px}
+.equip-head{grid-area:head}.equip-accessory{grid-area:accessory}.equip-right{grid-area:right}
+.equip-left{grid-area:left}.equip-body{grid-area:body;min-height:120px}
+
+.weather-vintage{margin-top:6px;border:2px double #8a5a1d;border-radius:10px;padding:6px 8px;background:linear-gradient(160deg,#fbf0d2,#e8d3a0);
+ display:flex;flex-direction:column;gap:2px;animation:weatherGlow 4s ease-in-out infinite}
+@keyframes weatherGlow{0%,100%{box-shadow:0 0 0 rgba(201,162,77,0)}50%{box-shadow:0 0 14px rgba(201,162,77,.55)}}
+.weather-hours{font-size:11px;letter-spacing:.02em}
+
+.backpack-full{border:2px solid #a33;border-radius:10px;padding:8px 10px;background:#fff0d8;color:#7a1d12;font-weight:700;margin:6px 0}
+
+.rarity-common{color:#4a3a28;background:#e8ddc4}
+.rarity-rare{color:#123a7a;background:#cfe2ff;border-color:#2f6fd0;box-shadow:0 0 8px rgba(47,111,208,.5)}
+.rarity-epic{color:#4b1470;background:#ecd6ff;border-color:#8b3fd9;box-shadow:0 0 10px rgba(139,63,217,.65)}
+.rarity-legendary{color:#6b3d00;background:linear-gradient(120deg,#ffe9a8,#ffc94d);border-color:#d9930d;box-shadow:0 0 14px rgba(217,147,13,.8);font-weight:800}
+
+.weapon-broken{filter:sepia(1) hue-rotate(-45deg) saturate(3) brightness(.85);border-color:#c0392b!important;box-shadow:0 0 12px rgba(192,57,43,.8)}
+
+/* Raridades: cinza comum, verde incomum, azul raro, roxo épico, dourado lendário */
+.rarity-common{color:#3d3d3d;background:#d9d9d9;border-color:#8a8a8a}
+.rarity-uncommon{color:#14532d;background:#bbf7d0;border-color:#22c55e;box-shadow:0 0 8px rgba(34,197,94,.5)}
+.rarity-rare{color:#1e3a8a;background:#bfdbfe;border-color:#3b82f6}
+.rarity-epic{color:#4c1d95;background:#e9d5ff;border-color:#9333ea}
+.rarity-legendary{color:#713f12;background:linear-gradient(120deg,#fef08a,#facc15);border-color:#eab308}
+.baltazar-pin{background:#6b4420;color:#ffe9a8;border:2px solid #c9a24d;font-weight:800}
+
+/* Beta 1.0.3: lugar atual + viagem rápida junto do relógio; tela de morte. */
+.astro-location{color:#ffe9a8;font-weight:bold}
+.astro-festival{color:#f2d06b}
+.astro-travel-btn{margin-top:.25rem}
+.fast-travel-list{display:flex;flex-direction:column;gap:.3rem;margin-top:.35rem;max-width:260px}
+#deathOverlay{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+  background:rgba(20,8,8,.72);padding:1rem}
+#deathOverlay[hidden]{display:none!important}
+.death-card{max-width:520px;background:linear-gradient(160deg,#f9efcf,#e9d29a);border:4px double #8a1f2d;
+  border-radius:16px;padding:1.4rem;color:#3a2410;box-shadow:0 18px 50px rgba(0,0,0,.55);text-align:center}
+.death-card h2{margin:.2rem 0 .7rem;color:#8a1f2d}
+
+.overpowered-warning{border:2px solid #8a1f2d;background:linear-gradient(160deg,#f6d9d9,#e9b8b8);color:#5a0f18;font-weight:bold}
+
+/* Beta 1.0.3: contraste do Bestiário (texto legível no pergaminho) */
+.bestiary-book .bestiary-sub{color:#ffe9a8;text-shadow:0 1px 2px rgba(0,0,0,.8);font-weight:600}
+.bestiary-book .muted,.bestiary-book .small{color:#4a2c10}
+.bestiary-book .bestiary-card,.bestiary-book .bestiary-desc,.bestiary-book p{color:#2e1a08}
+.bestiary-book .bestiary-desc{font-weight:500;line-height:1.55}
+.bestiary-book .bestiary-sketch em{color:#4a2c10;font-weight:700}
+.bestiary-book input,.bestiary-book select{color:#2e1a08;background:#fff6dd}
+/* Viagem animada no mapa */
+#travelOverlay{position:fixed;inset:0;z-index:210;display:flex;align-items:center;justify-content:center;background:rgba(16,10,28,.88);padding:1rem}
+#travelOverlay[hidden]{display:none!important}
+.travel-card{max-width:760px;width:100%;background:linear-gradient(160deg,#f9efcf,#e9d29a);border:4px double #8a6a35;border-radius:16px;padding:1.1rem;color:#2e1a08;text-align:center;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.travel-map{position:relative;border:3px double #8a6a35;border-radius:12px;overflow:hidden}
+.travel-map>img{width:100%;display:block}
+.travel-map svg{position:absolute;inset:0;width:100%;height:100%}
+.travel-line-bg{stroke:rgba(90,40,10,.45);stroke-width:.7;stroke-dasharray:2 1.4}
+.travel-line-done{stroke:#8a1f2d;stroke-width:1}
+.travel-dot{position:absolute;transform:translate(-50%,-50%);width:44px;height:44px;border-radius:50%;border:3px solid #c9a227;background:#fff6dd;display:flex;align-items:center;justify-content:center;overflow:hidden;box-shadow:0 4px 14px rgba(0,0,0,.5);transition:left .25s linear,top .25s linear;z-index:2}
+.travel-dot img{width:100%;height:100%;object-fit:cover}
+.travel-pin{position:absolute;transform:translate(-50%,-100%);font-size:1.2rem;text-shadow:0 1px 3px #000}
+.party-box{margin:.8rem 0}
+
+/* ============================================================
+   REDESIGN FORTE Beta 1.0.3 — livro antigo desenhado (Gabriel):
+   couro escuro gravado ao fundo, páginas de pergaminho com bordas
+   ornamentadas duplas, cantos floridos, capitulares vermelhas,
+   moldura dourada de quadro na cena, inventário ilustrado em
+   nichos gravados. Mesma distribuição aprovada, leitura alta.
+   ============================================================ */
+:root{--ink:#2e1a08;--ink-soft:#5a3d1c;--parch:#f7ead0;--parch2:#ecd9ae;--wine:#6e1420;--ultra:#1d3a8f;--gold3:#c9a227}
+body{background:
+  radial-gradient(1200px 600px at 50% -10%,rgba(201,162,39,.20),transparent 60%),
+  repeating-linear-gradient(45deg,rgba(201,162,39,.05) 0 2px,transparent 2px 14px),
+  repeating-linear-gradient(-45deg,rgba(0,0,0,.22) 0 2px,transparent 2px 14px),
+  linear-gradient(170deg,#2a1608,#170b04 55%,#0d0502);
+  color:var(--ink);font-family:Georgia,'Times New Roman',serif}
+main{max-width:1220px}
+h1,h2,h3,.section-title{font-family:Georgia,'Times New Roman',serif;font-variant:small-caps;letter-spacing:.06em;color:var(--wine)}
+.card,.login-card,.sheet-form,.dm-answer,fieldset,.creator-step,.party-box,.voice-box{
+  background:
+    radial-gradient(600px 200px at 50% 0,rgba(255,255,255,.55),transparent 70%),
+    repeating-linear-gradient(0deg,rgba(138,106,53,.05) 0 1px,transparent 1px 26px),
+    linear-gradient(165deg,#fbf2d8,#f3e3ba 55%,#e7cf9c);
+  color:var(--ink);border:3px double #8a6a35;border-radius:10px;
+  outline:1px solid rgba(110,20,32,.35);outline-offset:4px;
+  box-shadow:0 18px 45px rgba(0,0,0,.55),inset 0 0 60px rgba(138,106,53,.28)}
+.card{position:relative}
+.card::before,.login-card::before{content:'❧';position:absolute;top:.35rem;left:.7rem;color:var(--wine);font-size:1.3rem;opacity:.75}
+.card::after,.login-card::after{content:'❧';position:absolute;top:.35rem;right:.7rem;color:var(--wine);font-size:1.3rem;opacity:.75;transform:scaleX(-1)}
+.login-wrap{background:
+  linear-gradient(180deg,rgba(23,11,4,.35),rgba(13,5,2,.82)),
+  url('/cena-taverna.jpg') center/cover no-repeat}
+.login-card{position:relative}
+.login-card h1,.hero h1{color:var(--wine);text-shadow:0 1px 0 #fff6dd,0 3px 0 rgba(201,162,39,.45);font-variant:small-caps;letter-spacing:.05em}
+.hero{background:linear-gradient(180deg,rgba(23,11,4,.15),rgba(23,11,4,.78) 78%),url('/cena-taverna.jpg') center 38%/cover no-repeat;
+  border:4px double var(--gold3);border-radius:12px;box-shadow:0 22px 55px rgba(0,0,0,.6),inset 0 0 0 3px rgba(110,20,32,.5)}
+.hero h1{color:#ffe9a8;text-shadow:0 2px 0 #2e0810,0 0 26px rgba(201,162,39,.55)}
+.seal{color:var(--wine);letter-spacing:.28em}
+.hero .seal,.hero p{color:#f7ead0}
+.tabs{background:linear-gradient(180deg,#3a1e0a,#241105);border:3px double var(--gold3);border-radius:12px;padding:.55rem;box-shadow:0 14px 34px rgba(0,0,0,.5)}
+.tab{background:linear-gradient(165deg,#fbf2d8,#e7cf9c);color:var(--ink);border:2px solid #8a6a35;border-radius:8px 8px 3px 3px;
+  font-family:Georgia,serif;font-variant:small-caps;letter-spacing:.05em;box-shadow:inset 0 -6px 12px rgba(138,106,53,.35)}
+.tab.active{background:linear-gradient(165deg,#8a1f2d,#5c101b);color:#ffe9a8;border-color:var(--gold3);box-shadow:0 0 0 2px rgba(201,162,39,.4),inset 0 0 18px rgba(0,0,0,.45)}
+.btn{background:linear-gradient(165deg,#fbf2d8,#e7cf9c);color:var(--ink);border:2px solid #8a6a35;border-radius:8px;
+  font-family:Georgia,serif;font-variant:small-caps;letter-spacing:.04em;box-shadow:0 3px 0 #8a6a35,0 8px 18px rgba(0,0,0,.3)}
+.btn:active{transform:translateY(2px);box-shadow:0 1px 0 #8a6a35}
+.btn.gold{background:linear-gradient(165deg,#f2d06b,#c9a227 60%,#9a7a14);color:#2e1a08;border-color:#6e5410}
+.btn.dark{background:linear-gradient(165deg,#4a2c10,#2a1608);color:#ffe9a8;border-color:var(--gold3)}
+.btn.danger{background:linear-gradient(165deg,#8a1f2d,#5c101b);color:#ffe9a8;border-color:#2e0810}
+input,textarea,select{background:#fff6dd;color:var(--ink);border:2px solid #b08d4f;border-radius:6px;font-family:Georgia,serif;
+  box-shadow:inset 0 2px 6px rgba(138,106,53,.3)}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--wine);outline-offset:1px}
+.scene-figure{background:linear-gradient(160deg,#6e5410,#3a2a05 40%,#8a6a35 70%,#4a3508);
+  border:4px double var(--gold3);border-radius:8px;padding:10px;
+  box-shadow:0 24px 55px rgba(0,0,0,.65),inset 0 0 0 2px rgba(255,233,168,.5)}
+.scene-figure img{border:2px solid #2e1a08;border-radius:3px;filter:sepia(.18) saturate(1.05)}
+.scene-figure figcaption{background:linear-gradient(165deg,#fbf2d8,#ecd9ae);color:var(--ink);
+  border:2px double #8a6a35;border-radius:6px;margin-top:8px;padding:.7rem .9rem}
+.scene-figure figcaption strong{color:var(--wine);font-variant:small-caps;letter-spacing:.05em;font-size:1.2rem}
+.narration{font-size:1.16rem;line-height:1.65;color:var(--ink)}
+.narration::first-letter{font-size:2.1em;float:left;line-height:.85;padding:.05em .12em 0 0;color:var(--wine);font-weight:900;text-shadow:1px 1px 0 var(--gold3)}
+.log{background:repeating-linear-gradient(0deg,transparent 0 27px,rgba(138,106,53,.25) 27px 28px);border:2px double #8a6a35;border-radius:8px;padding:.8rem}
+.log p{color:var(--ink)}
+.turn-banner{background:linear-gradient(165deg,#8a1f2d,#5c101b);color:#ffe9a8;border:3px double var(--gold3);border-radius:10px;
+  font-variant:small-caps;letter-spacing:.05em;box-shadow:0 14px 34px rgba(0,0,0,.5)}
+.pill{background:linear-gradient(165deg,#fbf2d8,#e7cf9c);border:2px solid #8a6a35;color:var(--ink)}
+.pill img,.avatar,.char-thumb,.monster-thumb{border:3px double var(--gold3)}
+.hpbar{background:#d8c08a;border:1px solid #8a6a35}.hpbar i{background:linear-gradient(90deg,#7a1420,#c1272d)}
+.xpbar{background:#d8c08a;border:1px solid #8a6a35}
+.attr-box{background:radial-gradient(circle at 50% 30%,#fff6dd,#ecd9ae);border:2px double #8a6a35;color:var(--ink);border-radius:8px}
+.feature,.choice-card,.monster,.char-choice{background:linear-gradient(165deg,#fbf2d8,#f0dcb2);border:2px solid #b08d4f;color:var(--ink);border-radius:8px}
+.char-choice.selected{border-color:var(--wine);box-shadow:0 0 0 2px rgba(110,20,32,.4)}
+.backpack-grid{background:linear-gradient(165deg,#4a2c10,#2a1608);border:3px double var(--gold3);border-radius:10px;padding:8px}
+.backpack-slot{background:radial-gradient(circle at 50% 35%,#fbf2d8,#dcc084);border:2px inset #8a6a35;border-radius:6px;color:var(--ink)}
+.equip-slot{background:radial-gradient(circle at 50% 35%,#fff6dd,#e7cf9c);border:2px double var(--wine);border-radius:8px;color:var(--ink)}
+.creator-step legend{background:linear-gradient(165deg,#8a1f2d,#5c101b);color:#ffe9a8;border:2px solid var(--gold3);
+  border-radius:6px;padding:.25rem .8rem;font-variant:small-caps;letter-spacing:.06em}
+.creators-strip{background:linear-gradient(90deg,#241105,#4a2c10,#241105);color:#ffe9a8;border-top:3px double var(--gold3);
+  font-family:Georgia,serif;font-variant:small-caps;letter-spacing:.05em}
+.notice{background:linear-gradient(165deg,#fff6dd,#f0dcb2);border:2px double var(--wine);color:var(--ink);border-radius:8px}
+#toast{background:linear-gradient(165deg,#8a1f2d,#5c101b);color:#ffe9a8;border:2px solid var(--gold3)}
+::selection{background:var(--wine);color:#ffe9a8}
+
+/* Manuscrito iluminado (referências do Gabriel, estilo próprio):
+   bordas florais coloridas, margens desenhadas, capitulares,
+   livro de couro marrom com chave no bestiário. */
+.card,.login-card,.creator-step,.bestiary-book,.backpack-grid{
+  border-image:linear-gradient(45deg,#1d3a8f,#c1272d,#c9a227,#2e7d4f,#1d3a8f) 1}
+.card,.login-card{box-shadow:0 18px 45px rgba(0,0,0,.55),inset 0 0 0 3px #f7ead0,inset 0 0 0 5px rgba(29,58,143,.55),inset 0 0 60px rgba(138,106,53,.28)}
+.card::before,.login-card::before{content:'❦';color:#c1272d;text-shadow:8px 0 #1d3a8f,16px 0 #2e7d4f}
+.card::after,.login-card::after{content:'❦';color:#1d3a8f;text-shadow:-8px 0 #c1272d,-16px 0 #c9a227}
+.bestiary-book{background:
+  radial-gradient(circle at 12% 8%,rgba(201,162,39,.35),transparent 18%),
+  repeating-linear-gradient(115deg,rgba(0,0,0,.18) 0 2px,transparent 2px 9px),
+  linear-gradient(160deg,#7a4a21,#4a2c10 55%,#33200c);
+  border:5px double #c9a227;outline:2px solid #1d3a8f;outline-offset:3px}
+.bestiary-title::after{content:' 🗝️';font-size:1.1rem}
+.bestiary-page-left,.bestiary-page-right{
+  background:
+   radial-gradient(circle at 6% 6%,rgba(193,39,45,.28) 0 6px,transparent 7px),
+   radial-gradient(circle at 94% 10%,rgba(29,58,143,.30) 0 6px,transparent 7px),
+   radial-gradient(circle at 8% 94%,rgba(46,125,79,.30) 0 6px,transparent 7px),
+   radial-gradient(circle at 92% 92%,rgba(201,162,39,.4) 0 6px,transparent 7px),
+   linear-gradient(165deg,#fbf2d8,#ecd9ae)}
+.bestiary-dropcap{background:linear-gradient(160deg,#1d3a8f,#12245e);color:#ffe9a8;border:2px solid #c9a227;
+  box-shadow:2px 2px 0 #c1272d}
+.backpack-grid{outline:2px solid rgba(29,58,143,.6);outline-offset:3px;
+  background:radial-gradient(circle at 8% 8%,rgba(193,39,45,.35) 0 5px,transparent 6px),
+   radial-gradient(circle at 92% 92%,rgba(46,125,79,.4) 0 5px,transparent 6px),
+   linear-gradient(165deg,#5a3a18,#2a1608)}
+.backpack-slot{box-shadow:inset 0 0 0 2px rgba(201,162,39,.5),inset 0 0 14px rgba(138,106,53,.45)}
+h2::before,h3::before{content:'❧ ';color:#c1272d}
+.section-title::after{content:' ❦';color:#1d3a8f}
+.astro-clock{max-width:min(92vw,430px)}
+.astro-clock .card{color:#2e1a08;margin:.4rem 0}
+.astro-clock h3,.astro-clock h4{color:#6e1420}
+.astro-clock .muted{color:#5a3d1c}
+/* texto solto sobre o couro escuro: pergaminho claro legível */
+main>p,main>section>p,#objective{color:#f7ead0}
+.gold-text{color:#f2d06b}
+main .muted{color:#e8d5a8}
+.card .muted,.login-card .muted,fieldset .muted{color:#5a3d1c}
+
+.durability-bar{display:block;height:6px;background:#d8c08a;border:1px solid #8a6a35;border-radius:99px;overflow:hidden;margin-top:2px}
+.durability-bar i{display:block;height:100%;background:linear-gradient(90deg,#2e7d4f,#c9a227)}
+.durability-label{font-size:.62rem;color:#5a3d1c}
+.backpack-slot.broken{filter:grayscale(.6) sepia(.4);outline:2px solid #c1272d}
+.backpack-slot.broken .durability-bar i{background:#c1272d}
+
+.wanted-poster{background:linear-gradient(165deg,#f3e3ba,#dcc084);border:3px double #6e1420;border-radius:8px;padding:.8rem;margin:.6rem 0;color:#2e1a08;display:grid;gap:.4rem;justify-items:center;text-align:center}
+.wanted-poster img{width:110px;height:110px;object-fit:cover;border:3px double #8a6a35;border-radius:6px;filter:sepia(.5)}
+.weather-pin{background:rgba(247,234,208,.9)}
+.trail-pin{background:transparent;border:none;opacity:.85}
+.backpack-slot{min-height:64px;padding:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;text-align:center}
+.backpack-slot small{font-size:.68rem;line-height:1.15;color:#2e1a08;font-weight:600}
+.backpack-icon{font-size:1.35rem;line-height:1}
+.astro-clock .card,.astro-clock .card p,.astro-clock .card span{color:#2e1a08!important}
