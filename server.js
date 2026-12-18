@@ -1798,6 +1798,37 @@ function awardXpTo(room, chars, amount, reason) {
 function awardXp(room, amount, reason) {
   return awardXpTo(room, ownedCharacters(room), amount, reason);
 }
+// Beta 1.0.6 (Gabriel): XP de combate coerente com o nível. Antes, combate
+// de chefe pagava 250 XP POR monstro (Rak + 2 lacaios = 750 XP para um
+// personagem nível 3, 42% do caminho até o nível 4 numa luta só). Agora a
+// vitória vale uma fração do XP que falta entre os níveis do grupo:
+// luta comum ~14%/√nível, chefe ~22%/√nível (nível 3: ~230 XP no chefe,
+// ~145 numa luta comum), ajustada pela quantidade de inimigos em relação
+// a quem lutou (jogadores + companheiros + pets). Noite +25% e monstro
+// forte demais +50% continuam valendo, com teto combinado de +50% e teto
+// absoluto de 18% do caminho até o próximo nível — nunca mais exagero.
+function encounterXpFor(room, kind, monsters, players, opts = {}) {
+  const party = players.length ? players : ownedCharacters(room);
+  const avgLevel = party.reduce((a, c) => a + Math.max(1, c.level || 1), 0) / Math.max(1, party.length);
+  const avgSpan = party.reduce((a, c) => {
+    const lvl = Math.max(1, Math.round(c.level || 1));
+    return a + (xpThresholdFor(lvl + 1) - xpThresholdFor(lvl));
+  }, 0) / Math.max(1, party.length);
+  const isBoss = kind === 'boss' || kind === 'campaign-boss';
+  let pct = isBoss ? Math.max(0.07, 0.22 / Math.sqrt(avgLevel))
+    : kind === 'npc' ? Math.max(0.025, 0.08 / Math.sqrt(avgLevel))
+    : kind === 'invasion' ? Math.max(0.05, 0.16 / Math.sqrt(avgLevel))
+    : Math.max(0.04, 0.14 / Math.sqrt(avgLevel));
+  if (opts.farm) pct *= 0.75; // farm rende, mas menos que missão
+  const fighters = Math.max(1, party.length
+    + companionsOf(room).filter((c) => c.hp > 0).length
+    + party.filter((c) => derivedPet(c)?.hp > 0).length);
+  const countFactor = Math.min(1.35, Math.max(0.75, (monsters?.length || 1) / fighters));
+  const bonus = Math.min(1.5, (opts.night ? 1.25 : 1) * (opts.overpowered ? 1.5 : 1));
+  const raw = avgSpan * pct * countFactor * bonus;
+  const capped = Math.min(raw, avgSpan * 0.18);
+  return Math.max(10, Math.round(capped / 5) * 5);
+}
 // Descoberta importante EM CONJUNTO (grupo junto no mesmo lugar) dá XP
 // para todos que estão juntos; descoberta sozinho, só para quem descobriu.
 function discoveryXp(room, char, amount, reason) {
@@ -3782,13 +3813,13 @@ function shortCombatPhysics(room, attacker, target, attackName, actionText, dmg,
     forca: 'arrebenta o equilíbrio com impacto seco',
   }[type] || 'acerta com impacto e empurra para trás';
   if (killed && tier.id === 'critico' && (['contundente', 'forca'].includes(type) || /peito|soco|punho|chute/.test(normalizeText(actionText))))
-    return `Impacto pesado: o peito afunda, costelas estalam e o corpo desaba sem reação${terrain}.`;
+    return `O peito afunda, costelas estalam e o corpo desaba sem reação${terrain}.`;
   if (killed) return `O impacto ${verb}${terrain}; o corpo desaba sem reação.`;
   if (tier.id === 'critico' && (['contundente', 'forca'].includes(type) || /peito|soco|punho|chute/.test(normalizeText(actionText))))
-    return `Impacto pesado: o peito afunda, costelas estalam e o corpo é jogado para trás${terrain}.`;
-  if (ratio >= 0.5 || tier.id === 'critico') return `Impacto pesado: ${verb}${terrain}.`;
+    return `O peito afunda, costelas estalam e o corpo é jogado para trás${terrain}.`;
+  if (ratio >= 0.5 || tier.id === 'critico') return `O golpe ${verb}${terrain}, com força de sobra.`;
   if (ratio >= 0.25) return `O golpe ${verb}${terrain}.`;
-  return `Impacto curto: ${verb}.`;
+  return [`O golpe ${verb}, sem derrubar.`,`${verb[0].toUpperCase()+verb.slice(1)}, mas o alvo segue firme.`,`Acerta e ${verb}; ainda há luta.`][Math.abs(dmg+before+target.hp)%3];
 }
 
 // Beta 1.0.1 — criaturas que falam: ameaça/xingamento no próprio turno e
@@ -6794,7 +6825,7 @@ function consumableResult(room, char, rawText, opts = {}) {
   if (/\b(não|nao|nunca|jamais|sem)\b[^.!?]{0,25}\b(bebo|beber|como|comer|tomo|tomar|uso|usar|pago|pagar|atiro|atirar)\b/.test(t))
     return null; // negação explícita: nada é consumido/pago
   // --- Poção de cura: si, aliado, pet ou companheiro NPC ---
-  if (/(bebo|beber|tomo|tomar|uso|usar|engulo|dou|dar|despejo|administro).{0,40}poção|poção.{0,30}(bebo|beber|tomo|tomar|dou|dar)/.test(t)
+  if (/(bebo|beber|tomo|tomar|uso|usar|usando|engulo|dou|dar|despejo|administro|curar|curo|curando|ajudar|ajudo).{0,45}poção|poção.{0,35}(bebo|beber|tomo|tomar|dou|dar|curar|curo|no |na |para |pro |pra )/.test(t)
       && /(cura|curativa|healing)/.test(t)) {
     const item = char.inventory.find((x) => /poção de cura|poção curativa/i.test(x.name));
     if (!item)
@@ -6817,7 +6848,7 @@ function consumableResult(room, char, rawText, opts = {}) {
       stored.hp = Math.min(pet.maxHp, stored.hp + heal.total);
       if (stored.hp > 0) stored.conditions = (stored.conditions || []).filter((x) => x !== 'Inconsciente');
       return { kind: 'narrate', advance: true, mechanical: true,
-        text: `${char.name} usa 1 poção de cura em ${pet.name} (${pet.species} de ${petOwner.name}): cura ${heal.formula} = ${heal.total}, PV ${before} → ${stored.hp}/${pet.maxHp}${before <= 0 && stored.hp > 0 ? ' e o pet acorda, vivo' : ''}. Poções de cura na ficha de ${char.name}: ${used.beforeQty} → ${used.afterQty}.` };
+        text: `${char.name} dá a poção de cura para ${pet.name}: +${stored.hp-before} PV (${before}→${stored.hp}/${pet.maxHp})${before <= 0 && stored.hp > 0 ? ', e o pet acorda' : ''}. Poção consumida.` };
     }
     if (comp) {
       const before = comp.hp;
@@ -7145,7 +7176,7 @@ function resolvePlayerAttack(room, attacker, target, nonlethal) {
     hit, crit, killed: false, dmg: 0, at: Date.now() });
   room.sceneActorId = attacker.id;
   if (!hit) {
-    return { text: `${attacker.name} usa ${atk.name} contra ${target.name}: rolou ${roll} + ${atk.bonus}${defendMod ? ` − 2 (defendendo)` : ''} = ${total} contra CA ${ac}: ERROU! ${target.name} desvia no último instante e a multidão faz "uuuh".`, down: false };
+    return { text: `${attacker.name} usa ${atk.name} contra ${target.name}: ${roll}+${atk.bonus}${defendMod ? ` − 2 (defendendo)` : ''}=${total} vs CA ${ac}: ERROU! ${target.name} desvia no último instante e a multidão faz "uuuh".`, down: false };
   }
   let dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus;
   if (hasCondition(attacker, 'Furioso')) dmg += 2;
@@ -7164,7 +7195,7 @@ function resolvePlayerAttack(room, attacker, target, nonlethal) {
       downText = ` ${target.name} cai a 0 PV, inconsciente — duelo mortal cobra seu preço. Aliados podem estabilizar/curar agora; sem ajuda, valem as 3 chances da regra da casa.`;
     }
   }
-  return { text: `${attacker.name} usa ${atk.name} contra ${target.name}: rolou ${roll} + ${atk.bonus}${defendMod ? ` − 2 (defendendo)` : ''} = ${total} contra CA ${ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV).${downText}`,
+  return { text: `${attacker.name} usa ${atk.name} contra ${target.name}: ${roll}+${atk.bonus}${defendMod ? ` − 2 (defendendo)` : ''}=${total} vs CA ${ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV).${downText}`,
     down: before > 0 && (nonlethal ? target.hp === 1 && dmg >= before : target.hp <= 0) };
 }
 // Ataque escolhido contra pet/companheiro: dano real, dono/grupo reage,
@@ -7204,13 +7235,13 @@ function resolvePetCompanionAttack(room, attacker, kind, targetId, nonlethal) {
     targetKind: kind, targetId: kind === 'pet' ? `pet-${targetId}` : targetId,
     ownerId: kind === 'pet' ? targetId : undefined,
     effectType: damageTypeOf(atk.name, '', attacker), hit, crit, killed: false, dmg: 0, at: Date.now() };
-  if (!hit) return { text: `${attacker.name} tenta acertar ${name} com ${atk.name}: rolou ${roll} + ${atk.bonus} = ${total} contra CA ${ac}: ERROU! ${reaction}` };
+  if (!hit) return { text: `${attacker.name} tenta acertar ${name} com ${atk.name}: ${roll}+${atk.bonus}=${total} vs CA ${ac}: ERROU! ${reaction}` };
   const dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus;
   const hitText = applyDamage(dmg);
   if (room.combat?.lastClash) room.combat.lastClash.dmg = dmg;
   ensureStory(room).flags.reputation = (ensureStory(room).flags.reputation || 0) - 1;
   remember(room, `${attacker.name} atacou ${name} em ${stageOf(room).place}; a reputação do grupo sofreu.`);
-  return { text: `${attacker.name} acerta ${name} com ${atk.name}: rolou ${roll} + ${atk.bonus} = ${total} contra CA ${ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${hitText} ${reaction}` };
+  return { text: `${attacker.name} acerta ${name} com ${atk.name}: ${roll}+${atk.bonus}=${total} vs CA ${ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${hitText} ${reaction}` };
 }
 
 
@@ -7781,6 +7812,10 @@ function restIntent(rawText) {
     type: long ? 'long' : 'short',
     group: long || /(vamos|descansamos|dormimos|acampamos|passamos|grupo|todos|todo mundo|a gente)/.test(t),
     meditation: /medit\w*/.test(t),
+    // Beta 1.0.6 (Gabriel): "celebrar e descansar" narra a celebração de
+    // verdade antes do descanso — não só o descanso curto mecânico.
+    celebration: /(celebr\w*|comemor\w*|festej\w*|brind\w*)/.test(t)
+      && !/(não|nao|nunca|sem)\b[^.!?]{0,24}\b(celebr\w*|comemor\w*|festej\w*)/.test(t),
   };
 }
 function restoreRestResources(c, long) {
@@ -7799,7 +7834,7 @@ function restoreRestResources(c, long) {
     c.conditions = (c.conditions || []).filter((x) => !/exaust/i.test(x));
   }
 }
-function restResult(room, char, rawText, intent = restIntent(rawText)) {
+function restResultInner(room, char, rawText, intent = restIntent(rawText)) {
   if (!intent) return null;
   const s = stageOf(room);
   const targets = intent.group ? presentCharacters(room) : [char];
@@ -7899,6 +7934,33 @@ function restResult(room, char, rawText, intent = restIntent(rawText)) {
     : ', comendo, bebendo água e respirando com calma';
   return { kind: 'narrate', advance: true, rest: true,
     text: `${who} um descanso curto em ${s.place}${how}. ${details.join('. ')}. Os recursos que voltam em descanso curto estão restaurados.` };
+}
+// Celebração narrada (Beta 1.0.6): quem pede "celebrar e descansar" vive
+// a festa — brindes, risadas, companheiro e pet na cena — e só depois o
+// descanso resolve PV/recursos pelas regras. Lugar manda no clima: taverna
+// tem caneca e aplauso; dungeon/floresta, fogueira e risada baixa.
+function celebrationNarration(room, char) {
+  const s = stageOf(room);
+  const placeKey = `${s.id} ${s.place}`.toLowerCase();
+  const companions = companionsOf(room).filter((c) => c.hp > 0).map((c) => c.short);
+  const pets = presentCharacters(room).map((c) => derivedPet(c)).filter((p) => p && p.hp > 0)
+    .map((p) => `${p.icon} ${p.name}`);
+  const company = [...companions, ...pets];
+  const companyText = company.length
+    ? ` ${company.join(' e ')} ${company.length > 1 ? 'entram' : 'entra'} na festa junto${pets.length ? ' — pet ganha o melhor pedaço da comida e o carinho de todo mundo' : ''}.`
+    : '';
+  const scene = /(taverna|vila|praca|praça|porto|mercado|aldeia|cidade|salao|salão)/.test(placeKey)
+    ? `canecas erguem, alguém puxa uma cantiga desafinada e a história da vitória já cresce a cada vez que é contada`
+    : `uma fogueirinha acende, a comida sai da mochila e as risadas baixas espantam o peso da luta`;
+  return `🎉 A vitória vira celebração em ${s.place}: ${scene}.${companyText} ${char.name} brinda com o grupo, ouve as provocações carinhosas de quem lutou ao lado e, por um momento, ninguém é herói — é só gente viva, cansada e feliz. Só quando os ânimos baixam é que o descanso começa de verdade. `;
+}
+function restResult(room, char, rawText, intent = restIntent(rawText)) {
+  const result = restResultInner(room, char, rawText, intent);
+  if (result && intent?.celebration && result.text) {
+    remember(room, `${char.name} celebrou a vitória com o grupo em ${stageOf(room).place} antes de descansar.`);
+    result.text = celebrationNarration(room, char) + result.text;
+  }
+  return result;
 }
 function interpretActionInner(room, char, rawText) {
   const story = ensureStory(room), s = stageOf(room);
@@ -11619,7 +11681,7 @@ function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
         const before = tgt.hp; tgt.hp = Math.max(0, tgt.hp - dmg);
         if (!save.ok && pet.level >= 9) addCondition(tgt, 'Amedrontado');
         setClash(tgt, { effectType: 'fogo', hit: true, killed: tgt.hp <= 0, dmg });
-        lines.push(`${species.icon} ${pet.name} usa ${pet.special.name} em ${tgt.name}: o alvo rolou ${save.roll} + ${save.saveBonus} = ${save.total} contra CD ${save.dc} e ${save.ok ? 'RESISTIU, sofrendo metade' : 'FALHOU'} — ${dmg} de dano elemental (${before} → ${tgt.hp} PV)${!save.ok && pet.level >= 9 ? ', Amedrontado por 1 rodada' : ''}.`);
+        lines.push(`${species.icon} ${pet.name} usa ${pet.special.name} em ${tgt.name}: o alvo ${save.roll}+${save.saveBonus}=${save.total} vs CD ${save.dc} e ${save.ok ? 'RESISTIU, sofrendo metade' : 'FALHOU'} — ${dmg} de dano elemental (${before} → ${tgt.hp} PV)${!save.ok && pet.level >= 9 ? ', Amedrontado por 1 rodada' : ''}.`);
       }
       lines.push('Especial usado — recarrega no descanso.');
       return lines.join(' ');
@@ -11641,7 +11703,7 @@ function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
       const verb = species.id === 'urso' ? 'dá uma patada pesada e empurra'
         : kind === 'blind' ? 'mergulha nas garras/bico nos olhos de'
         : kind === 'restrain' ? 'prende' : 'atinge';
-      lines.push(`${species.icon} ${pet.name} usa ${pet.special.name}: ${verb} ${target.name}. O alvo rolou ${save.roll} + ${save.saveBonus} = ${save.total} contra CD ${save.dc} e ${save.ok ? 'RESISTIU, sofrendo metade do dano' : 'FALHOU'} — ${dmg} de dano (${before} → ${target.hp} PV)${condition ? ` e fica ${condition} por 1 rodada${species.id === 'urso' && pet.level >= 9 ? ', Amedrontado pelo rugido' : ''}` : ''}. Especial usado — recarrega no descanso.`);
+      lines.push(`${species.icon} ${pet.name} usa ${pet.special.name}: ${verb} ${target.name}. O alvo ${save.roll}+${save.saveBonus}=${save.total} vs CD ${save.dc} e ${save.ok ? 'RESISTIU, sofrendo metade do dano' : 'FALHOU'} — ${dmg} de dano (${before} → ${target.hp} PV)${condition ? ` e fica ${condition} por 1 rodada${species.id === 'urso' && pet.level >= 9 ? ', Amedrontado pelo rugido' : ''}` : ''}. Especial usado — recarrega no descanso.`);
       return lines.join(' ');
     }
     // damage/distract: rolagem de ataque do pet, com efeito extra no acerto.
@@ -11665,13 +11727,13 @@ function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
         ac: target.ac, dmg, before, attackName: pet.special.name, actionText,
         againstEnemy: true });
       syncPetConditions();
-      lines.push(`${species.icon} ${pet.name} usa ${pet.special.name} contra ${target.name}: rolou ${roll} + ${pet.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${target.ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV)${kind === 'distract' && target.hp > 0 ? ' e o alvo fica Desequilibrado' : ''}.${attackRoll.note} ${out.text} Especial usado — recarrega no descanso.`);
+      lines.push(`${species.icon} ${pet.name} usa ${pet.special.name} contra ${target.name}: ${roll}+${pet.attack.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${target.ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV)${kind === 'distract' && target.hp > 0 ? ' e o alvo fica Desequilibrado' : ''}.${attackRoll.note} ${out.text} Especial usado — recarrega no descanso.`);
     } else {
       const out = applyCombatOutcome(room, { attacker: petEntity, target, roll, total,
         ac: target.ac, dmg: 0, before: target.hp, attackName: pet.special.name,
         actionText, againstEnemy: true });
       syncPetConditions();
-      lines.push(`${species.icon} ${pet.name} usa ${pet.special.name} contra ${target.name}: rolou ${roll} + ${pet.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${target.ac}: ERROU!${attackRoll.note} ${out.text || 'O inimigo desvia no último instante.'} Especial usado — recarrega no descanso.`);
+      lines.push(`${species.icon} ${pet.name} usa ${pet.special.name} contra ${target.name}: ${roll}+${pet.attack.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${target.ac}: ERROU!${attackRoll.note} ${out.text || 'O inimigo desvia no último instante.'} Especial usado — recarrega no descanso.`);
     }
     return lines.join(' ');
   }
@@ -11698,13 +11760,13 @@ function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
         ac: target.ac, dmg, before, attackName: pet.attack.name, actionText,
         againstEnemy: true });
       syncPetConditions();
-      lines.push(`${prefix}rolou ${roll} + ${pet.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${target.ac}${plan.notes.length ? ` (${plan.notes.join('; ')})` : ''}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV).${advantage ? ' LUTA EM CONJUNTO: dono e lobo no mesmo alvo, vantagem de verdade (2d20, fica o maior).' : attackRoll.note} ${out.text}`);
+      lines.push(`${prefix}${roll}+${pet.attack.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${target.ac}${plan.notes.length ? ` (${plan.notes.join('; ')})` : ''}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV).${advantage ? ' LUTA EM CONJUNTO: dono e lobo no mesmo alvo, vantagem de verdade (2d20, fica o maior).' : attackRoll.note} ${out.text}`);
     } else {
       const out = applyCombatOutcome(room, { attacker: petEntity, target, roll, total,
         ac: target.ac, dmg: 0, before: target.hp, attackName: pet.attack.name,
         actionText, againstEnemy: true });
       syncPetConditions();
-      lines.push(`${prefix}rolou ${roll} + ${pet.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${target.ac}${plan.notes.length ? ` (${plan.notes.join('; ')})` : ''}: ERROU!${advantage ? ' Mesmo com luta em conjunto (vantagem), o alvo escapou.' : attackRoll.note} ${out.text || 'O inimigo desvia no último instante.'}`);
+      lines.push(`${prefix}${roll}+${pet.attack.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${target.ac}${plan.notes.length ? ` (${plan.notes.join('; ')})` : ''}: ERROU!${advantage ? ' Mesmo com luta em conjunto (vantagem), o alvo escapou.' : attackRoll.note} ${out.text || 'O inimigo desvia no último instante.'}`);
     }
   }
   return lines.join(' ');
@@ -11881,13 +11943,13 @@ async function monsterTurnsInner(room) {
             targetKind: 'monster', targetId: foe.id,
             effectType: damageTypeOf(comp.attackName, '', comp), hit: true, crit,
             killed: foe.hp <= 0, dmg, at: Date.now() };
-          text = `${compBonusText}Ação: ${comp.short} ataca ${foe.name}: ${roll} + ${comp.bonus} = ${total} contra CA ${monsterAc(foe)}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${foe.hp} PV)${foe.hp <= 0 ? ` — ${foe.name} cai!` : ''}`;
+          text = `${compBonusText}Ação: ${comp.short} ataca ${foe.name}: ${roll} + ${comp.bonus}=${total} vs CA ${monsterAc(foe)}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${foe.hp} PV)${foe.hp <= 0 ? ` — ${foe.name} cai!` : ''}`;
         } else {
           room.combat.lastClash = { attackerKind: 'companion', attackerId: comp.id,
             targetKind: 'monster', targetId: foe.id,
             effectType: damageTypeOf(comp.attackName, '', comp), hit: false, crit: false,
             killed: false, dmg: 0, at: Date.now() };
-          text = `${compBonusText}Ação: ${comp.short} ataca ${foe.name}: ${roll} + ${comp.bonus} = ${total} contra CA ${monsterAc(foe)}: ERROU — passa raspando e força um recuo.`;
+          text = `${compBonusText}Ação: ${comp.short} ataca ${foe.name}: ${roll} + ${comp.bonus}=${total} vs CA ${monsterAc(foe)}: ERROU — passa raspando e força um recuo.`;
         }
         await narrate(room, text, 'combat', combatQuestion(room, next));
       }
@@ -11995,7 +12057,7 @@ async function monsterTurnsInner(room) {
         room.combat.lastClash = { ...room.combat.lastClash,
           effectType: damageTypeOf(mon.attackName || '', '', mon), hit: true, crit,
           killed: false, dmg, at: Date.now() };
-        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${beforeComp} → ${targetCompanion.hp} PV).${targetCompanion.unconscious ? ` ${targetCompanion.short} cai INCONSCIENTE — não morreu de vez: cura ou descanso acorda o aliado.` : ` ${targetCompanion.short} aguenta firme ao lado do grupo.`}${attackRoll.note}${mercyNote}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} ${roll}+${mon.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${targetAc} de ${targetName}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${beforeComp} → ${targetCompanion.hp} PV).${targetCompanion.unconscious ? ` ${targetCompanion.short} cai INCONSCIENTE — não morreu de vez: cura ou descanso acorda o aliado.` : ` ${targetCompanion.short} aguenta firme ao lado do grupo.`}${attackRoll.note}${mercyNote}`, 'combat');
       }
       // Interceptar golpe: urso/tartaruga/cavalo em nível alto entra na
       // frente uma vez por combate e recebe o dano no lugar do dono.
@@ -12012,23 +12074,23 @@ async function monsterTurnsInner(room) {
           targetKind: 'pet', targetId: `pet-${target.id}`, ownerId: target.id, petSpeciesId: ownerPet.speciesId, petAction: 'hurt',
           effectType: damageTypeOf(mon.attackName || '', '', mon), hit: true, crit,
           killed: false, dmg: petHit.dmg, at: Date.now() };
-        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Mas ${ownerPet.icon} ${ownerPet.name} INTERCEPTA o golpe e entra na frente do dono! ${petHit.text} ${target.name} não recebe esse dano.${attackRoll.note}${mercyNote}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} ${roll}+${mon.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${targetAc} de ${target.name}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} Mas ${ownerPet.icon} ${ownerPet.name} INTERCEPTA o golpe e entra na frente do dono! ${petHit.text} ${target.name} não recebe esse dano.${attackRoll.note}${mercyNote}`, 'combat');
       } else if (!targetCompanion && targetPet) {
         const petHit = damagePet(room, target, dmg, mon.name);
                 room.combat.lastClash = { ...room.combat.lastClash,
           effectType: damageTypeOf(mon.attackName || '', '', mon), hit: true, crit,
           killed: false, dmg: petHit.dmg, at: Date.now() };
-        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${petHit.text}${attackRoll.note}${mercyNote}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} ${roll}+${mon.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${targetAc} de ${targetName}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${petHit.text}${attackRoll.note}${mercyNote}`, 'combat');
       } else if (!targetCompanion) {
         dmg = damageEntity(target, dmg).dmg;
         const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: targetAc, dmg, before, attackName: mon.attackName || '', againstEnemy: false });
-        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV).${attackRoll.note}${mercyNote} ${out.text}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} ${roll}+${mon.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${targetAc} de ${target.name}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${target.hp} PV).${attackRoll.note}${mercyNote} ${out.text}`, 'combat');
       }
     } else {
       const out = targetCompanion ? { text: `${targetCompanion.short} desvia no último instante e continua ao lado do grupo.` }
         : targetPet ? { text: `${targetPet.name} desvia no último instante e volta para o lado de ${target.name}.` }
         : applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: targetAc, dmg: 0, before: target.hp, attackName: mon.attackName || '', againstEnemy: false });
-      await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ERROU!${attackRoll.note} ${out.text || `${targetName} desvia no último instante.`}`, 'combat');
+      await narrate(room, `${monBonusText}Ação: ${mon.name} ${roll}+${mon.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${targetAc} de ${targetName}: ERROU!${attackRoll.note} ${out.text || `${targetName} desvia no último instante.`}`, 'combat');
     }
     // Condição de pet dura 1 rodada: depois do turno do monstro, ela sai.
     for (const name of expiringConditions) removeCondition(mon, name);
@@ -12047,9 +12109,9 @@ async function monsterTurnsInner(room) {
       room.turnIdx = (lastAt + 1) % room.turnOrder.length;
     for (const c of presentCharacters(room)) if (c._wakeAfterCombat && !c.dead) { c.hp = Math.max(c.hp, 1); c.stable = false; c._wakeAfterCombat = false; }
     const kind = room.combat.kind || 'goblins';
-    const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40, campaign: 50, 'campaign-boss': 250, npc: 25, bandits: 50, invasion: 60 }[kind] || 50;
-    const nightBonus = room._nightCombat ? 1.25 : 1;
-    const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * baseXp * nightBonus * (room.combat.overpowered ? 1.5 : 1) / Math.max(1, ownedCharacters(room).length)));
+    const encounterXp = encounterXpFor(room, kind, room.combat.monsters,
+      ownedCharacters(room), { night: !!room._nightCombat,
+        overpowered: !!room.combat.overpowered, farm: !!ensureStory(room).farmMode });
     clearSurprised(room);
     room.combat = null; room.phase = 'playing';
     const story = ensureStory(room);
@@ -13621,6 +13683,22 @@ async function handle(client, raw) {
           const endingS = null; // recalculado depois de avançar o turno
           let narrationS;
           if (spell.heal) {
+            const petHealOwner = presentCharacters(room).find((c) => derivedPet(c)
+              && (lowText.includes(derivedPet(c).name.toLowerCase()) || /(meu pet|minha pet|no pet|na pet)/.test(lowText) && c.id === ch.id));
+            if (petHealOwner) {
+              expireAmbushFirstStrike(room, ch.id);
+              const pet = derivedPet(petHealOwner), stored = ensurePet(petHealOwner);
+              let healedPet = attrMod(ch.attrs[castAttr]);
+              for (let i = 0; i < (spell.count || 1); i++) healedPet += d(spell.dice);
+              const beforePet = stored.hp;
+              stored.hp = Math.min(pet.maxHp, stored.hp + Math.max(1, healedPet));
+              if (stored.hp > 0) stored.conditions = (stored.conditions || []).filter((x) => x !== 'Inconsciente');
+              narrationS = `${ch.name} conjura ${spell.name} em ${pet.name}: +${stored.hp - beforePet} PV (${beforePet}→${stored.hp}/${pet.maxHp})${beforePet <= 0 && stored.hp > 0 ? ', e o pet acorda' : ''}.`;
+              const writtenPetHeal = await aiRewriteEngineNarration(room, narrationS, ch, text);
+              advanceTurn(room);
+              await narrate(room, writtenPetHeal, 'combat', currentCombatQuestion(room));
+              broadcastState(room); monsterTurns(room); break;
+            }
             const target = allyTarget || ch;
             if (target.dead) return err(`${target.name} morreu: ${spell.name} não levanta quem morreu. Use magia de reviver da ficha ou o anfitrião reviva em Configurações → Painel do anfitrião.`);
             expireAmbushFirstStrike(room, ch.id);
@@ -13642,8 +13720,8 @@ async function handle(client, raw) {
             if (roll === 20 || (roll !== 1 && total >= monsterAc(mon))) {
               let dmg = 0; for (let i = 0; i < (spell.count ?? 1); i++) dmg += d(spell.dice); if (roll === 20) dmg += d(spell.dice); const before = mon.hp;
               mon.hp = Math.max(0, mon.hp - dmg);
-              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${monsterAc(mon)}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).${attackRoll.note}`;
-            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${monsterAc(mon)}: ERROU, a magia passa raspando.${attackRoll.note}`;
+              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: ${roll}+${spellAtk}=${total} vs CA ${monsterAc(mon)}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).${attackRoll.note}`;
+            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: ${roll}+${spellAtk}=${total} vs CA ${monsterAc(mon)}: ERROU, a magia passa raspando.${attackRoll.note}`;
           } else {
             expireAmbushFirstStrike(room, ch.id);
             const saveRoll = d(20), saveBonus = 1, saveTotal = saveRoll + saveBonus;
@@ -13653,12 +13731,12 @@ async function handle(client, raw) {
               if (spell.name === 'Sussurros Dissonantes' || spell.name === 'Leque Cromático') dmg = Math.floor(dmg / 2);
               else dmg = 0;
               const before = mon.hp; mon.hp = Math.max(0, mon.hp - dmg);
-              narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e RESISTIU${dmg ? `, sofrendo só ${dmg} de dano (${before} → ${mon.hp} PV)` : ', sem sofrer dano'}.`;
+              narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo ${saveRoll}+${saveBonus}=${saveTotal} vs CD ${spellDc} de ${spell.save} e RESISTIU${dmg ? `, sofrendo só ${dmg} de dano (${before} → ${mon.hp} PV)` : ', sem sofrer dano'}.`;
             } else {
               const before = mon.hp; mon.hp = Math.max(0, mon.hp - dmg);
               if (spell.name === 'Zombaria Viciosa' || spell.name === 'Fogo das Fadas') addCondition(mon, 'Desequilibrado');
               if (spell.name === 'Enredar') addCondition(mon, 'Preso');
-              narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo rolou ${saveRoll} + ${saveBonus} = ${saveTotal} contra CD ${spellDc} de ${spell.save} e FALHOU! ${dmg} de dano — ${spell.note} (${before} → ${mon.hp} PV).`;
+              narrationS = `${ch.name} conjura ${spell.name} em ${mon.name}: o alvo ${saveRoll}+${saveBonus}=${saveTotal} vs CD ${spellDc} de ${spell.save} e FALHOU! ${dmg} de dano — ${spell.note} (${before} → ${mon.hp} PV).`;
             }
           }
           const petSpellText = '';
@@ -13718,10 +13796,10 @@ async function handle(client, raw) {
             lastHitOut = out;
             // Sequência: linha compacta por golpe (o gore entra uma vez no
             // fim) para nenhum ataque sumir no teto da narração de combate.
-            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${itemStats.ataque.flat ? ` + ${itemStats.ataque.flat} (itens)` : ''}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}${inspNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${abilityBonus.note}${attackRoll.note}${monkPlan ? '' : ' ' + out.text}`);
+            strikeLines.push(`${prefix}${roll}+${atk.bonus}${itemStats.ataque.flat ? `+${itemStats.ataque.flat}` : ''}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${monsterAc(mon)}${inspNote}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${abilityBonus.note}${attackRoll.note}${monkPlan ? '' : ' ' + out.text}`);
           } else {
             const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg: 0, before: mon.hp, attackName: strike || atk.name, actionText: text, againstEnemy: true });
-            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${itemStats.ataque.flat ? ` + ${itemStats.ataque.flat} (itens)` : ''}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}: ERROU!${attackRoll.note}${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
+            strikeLines.push(`${prefix}${roll}+${atk.bonus}${itemStats.ataque.flat ? `+${itemStats.ataque.flat}` : ''}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${monsterAc(mon)}: ERROU!${attackRoll.note}${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
           }
         }
         const ending = null; // recalculado depois de avançar o turno
@@ -14399,12 +14477,12 @@ async function handle(client, raw) {
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg, before, attackName: ch.attack.name, againstEnemy: true });
           const petBtnText = '';
           advanceTurn(room);
-          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${attackRoll.note}${ammoBtn.note} ${out.text}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
+          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: ${roll}+${ch.attack.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${monsterAc(mon)}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${attackRoll.note}${ammoBtn.note} ${out.text}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
         } else {
           const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg: 0, before: mon.hp, attackName: ch.attack.name, againstEnemy: true });
           const petBtnText = '';
           advanceTurn(room);
-          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}: ERROU!${attackRoll.note}${ammoBtn.note} ${out.text || 'O inimigo desvia no último instante.'}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
+          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: ${roll}+${ch.attack.bonus}${plan.mod ? `${plan.mod >= 0 ? '+' : '−'}${Math.abs(plan.mod)}` : ''}=${total} vs CA ${monsterAc(mon)}: ERROU!${attackRoll.note}${ammoBtn.note} ${out.text || 'O inimigo desvia no último instante.'}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
         }
       } else if (m.type === 'death_save') {
         const text = resolveDeathSave(room, ch);
@@ -14423,17 +14501,17 @@ async function handle(client, raw) {
           const leftInCombat = room.combat.order.filter((o) => o.kind === 'player' && o.charId !== ch.id);
           if (!leftInCombat.length) {
             clearSurprised(room); room.combat = null; room.phase = 'playing'; ensureStory(room).encounter = null;
-            await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`), 'scene');
+            await narrate(room, await aiSay(`${ch.name} ${roll}+${bonus} = ${total} para fugir: escapa do combate, ofegante, e se reagrupa em segurança. Fugir também é estratégia — o objetivo continua esperando.`), 'scene');
           } else {
             room.combat.order = room.combat.order.filter((o) => !(o.kind === 'player' && o.charId === ch.id));
             if (room.combat.idx >= room.combat.order.length) room.combat.idx = 0;
             advanceTurn(room);
-            await narrate(room, await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: escapa do combate e se afasta em segurança — mas os aliados continuam na luta!`), 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
+            await narrate(room, await aiSay(`${ch.name} ${roll}+${bonus} = ${total} para fugir: escapa do combate e se afasta em segurança — mas os aliados continuam na luta!`), 'combat', combatQuestion(room, room.combat.order[room.combat.idx]));
           }
         } else {
           const petFleeText = '';
           advanceTurn(room);
-          await narrate(room, `${await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar (fugir é teste de Destreza)! O inimigo corta a saída, perde o turno e tenta fugir de novo no próximo turno.`)}${petFleeText ? ` ${petFleeText}` : ''}`, 'combat', combatEnding);
+          await narrate(room, `${await aiSay(`${ch.name} ${roll}+${bonus} = ${total} para fugir: não conseguiu se desvencilhar (fugir é teste de Destreza)! O inimigo corta a saída, perde o turno e tenta fugir de novo no próximo turno.`)}${petFleeText ? ` ${petFleeText}` : ''}`, 'combat', combatEnding);
         }
       } else if (m.type === 'defend') { expireAmbushFirstStrike(room, ch.id); removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); const petDefText = ''; advanceTurn(room); await narrate(room, `${await aiSay(`${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`)}${petDefText ? ` ${petDefText}` : ''}`, 'combat', combatEnding); }
       else { expireAmbushFirstStrike(room, ch.id); removeCondition(ch, 'Caído'); const petPassText = ''; advanceTurn(room); await narrate(room, `${await aiSay(`${ch.name} se recompõe e passa o turno, observando o campo de batalha.`)}${petPassText ? ` ${petPassText}` : ''}`, 'combat', combatEnding); }
@@ -14684,6 +14762,13 @@ async function handle(client, raw) {
     case 'notifications_read': {
       const story = ensureStory(room);
       for (const n of story.notificationsByChar?.[me.charId] || []) n.read = true;
+      broadcastState(room);
+      break;
+    }
+    case 'notifications_clear': {
+      const story = ensureStory(room);
+      story.notificationsByChar ||= {};
+      story.notificationsByChar[me.charId] = [];
       broadcastState(room);
       break;
     }
