@@ -402,7 +402,9 @@ function parseInventoryItem(raw) {
     const weight = Number(String(raw.weight ?? '').replace(',', '.').replace(/[^0-9.]/g, ''));
     return { name, qty: clamp(Math.round(Number(raw.qty) || 1), 1, 9999),
       weight: Number.isFinite(weight) ? Math.round(weight * 100) / 100 : 0,
-      notes: sheetText(raw.notes, 200), attuned: !!raw.attuned, magic: !!raw.magic || !!raw.attuned };
+      notes: sheetText(raw.notes, 200), attuned: !!raw.attuned, magic: !!raw.magic || !!raw.attuned,
+    durability: raw.durability == null ? null : clamp(Number(raw.durability) || 0, 0, 100),
+    uses: Math.max(0, Number(raw.uses) || 0), acquiredDay: raw.acquiredDay ?? null };
   }
   let text = String(raw || '').trim();
   if (!text) return null;
@@ -539,6 +541,17 @@ function normalizeSheetDetails(c) {
   c.spellcasting = sanitizeSpellcasting(c.spellcasting);
   return c;
 }
+function backpackCapacity(c) { const n = c?.backpackSize || 10; return n * n; }
+function inventorySpaces(c) {
+  return (c?.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8
+    : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0);
+}
+function growBackpack(c) {
+  ensureCharacter(c);
+  const before = c.backpackSize;
+  c.backpackSize = Math.min(20, before + 2); // 10 -> 12 -> 14 -> 16 -> 18 -> 20
+  return { before, after: c.backpackSize, grew: c.backpackSize > before };
+}
 function addInventoryItem(c, rawItem, qty = 1) {
   ensureCharacter(c);
   const parsed = parseInventoryItem(rawItem);
@@ -547,6 +560,7 @@ function addInventoryItem(c, rawItem, qty = 1) {
   const found = c.inventory.find((x) => x.name.toLowerCase() === parsed.name.toLowerCase()
     && x.attuned === parsed.attuned && x.magic === parsed.magic);
   if (found) found.qty = clamp(found.qty + parsed.qty, 1, 9999);
+  else if (inventorySpaces(c) >= backpackCapacity(c)) return null; // mochila cheia no tamanho atual (armas grandes 6-8 espaços)
   else c.inventory.push(parsed);
   c.equipment = inventoryDisplay(c.inventory);
   return found || parsed;
@@ -1070,7 +1084,7 @@ function sanitizePet(raw, ownerLevel = 1) {
   return { speciesId: species.id, name,
     photo: validPhoto(raw.photo) || '', photoFocus: sanitizePhotoFocus(raw.photoFocus),
     hp: clamp(Math.round(Number.isFinite(+raw.hp) ? +raw.hp : stats.maxHp), 0, stats.maxHp),
-    specialUsed: !!raw.specialUsed,
+    specialUsed: !!raw.specialUsed, dead: !!raw.dead,
     conditions: Array.isArray(raw.conditions)
       ? raw.conditions.map((x) => String(x).trim().slice(0, 40)).filter(Boolean).slice(0, 6) : [],
     levelSeen: clamp(Math.round(Number(raw.levelSeen) || ownerLevel), 1, 10) };
@@ -1088,8 +1102,9 @@ function ensurePet(c) {
     c.pet.hp = clamp(c.pet.hp + Math.max(0, stats.maxHp - oldMax), 0, stats.maxHp);
   }
   c.pet.levelSeen = level;
-  if (c.pet.hp <= 0 && !c.pet.conditions.includes('Inconsciente')) c.pet.conditions.push('Inconsciente');
-  if (c.pet.hp > 0) c.pet.conditions = c.pet.conditions.filter((x) => x !== 'Inconsciente');
+  if (c.pet.dead) { c.pet.hp = 0; if (!c.pet.conditions.includes('Morto')) c.pet.conditions.push('Morto'); }
+  else if (c.pet.hp <= 0 && !c.pet.conditions.includes('Inconsciente')) c.pet.conditions.push('Inconsciente');
+  if (c.pet.hp > 0) c.pet.conditions = c.pet.conditions.filter((x) => x !== 'Inconsciente' && x !== 'Morto');
   return c.pet;
 }
 function derivedPet(c) {
@@ -1100,7 +1115,9 @@ function derivedPet(c) {
     const [name, desc] = String(line).split('|');
     return { level: i + 1, name, desc: desc || '', unlocked: c.level >= i + 1 };
   });
-  return { ...pet, species: species.name, icon: species.icon, role: species.role,
+  const legendaryBoost = pet.legendary || pet.capturedLegendary;
+  if (legendaryBoost) { stats.maxHp = Math.round(stats.maxHp * 1.6); stats.ac += 2; stats.attack = { ...stats.attack, bonus: stats.attack.bonus + 2, dmgBonus: (stats.attack.dmgBonus || 0) + 2 }; }
+  return { ...pet, species: species.name, icon: species.icon, role: legendaryBoost ? `${species.role} · LENDÁRIO (mais forte que pet comum)` : species.role,
     benefit: species.benefit, level: stats.level, maxHp: stats.maxHp, ac: stats.ac,
     attack: stats.attack, specialDc: stats.specialDc,
     special: { ...species.special, available: c.level >= species.special.unlock && !pet.specialUsed && pet.hp > 0 },
@@ -1108,21 +1125,56 @@ function derivedPet(c) {
     nextAbility: abilities.find((a) => !a.unlocked) || null,
     allAbilities: abilities,
     ownerAcBonus: species.stats.ownerAcAt && c.level >= species.stats.ownerAcAt && pet.hp > 0 ? 1 : 0,
-    unconscious: pet.hp <= 0 };
+    unconscious: pet.hp <= 0 && !pet.dead, dead: !!pet.dead };
 }
 function petSummary(c) {
   const pet = derivedPet(c);
   return pet ? { speciesId: pet.speciesId, name: pet.name, species: pet.species,
     icon: pet.icon, level: pet.level, hp: pet.hp, maxHp: pet.maxHp, ac: pet.ac,
     photo: pet.photo || '', photoFocus: pet.photoFocus || null,
-    unconscious: pet.unconscious, specialAvailable: pet.special.available } : null;
+    unconscious: pet.unconscious, dead: !!pet.dead, specialAvailable: pet.special.available } : null;
 }
-const effectiveAc = (c) => (c?.ac || 10) + (derivedPet(c)?.ownerAcBonus || 0)
+// TODOS os itens contam em batalha (Gabriel): equipados + sintonizados,
+// qualquer item (machado, cajado mágico, anel, armadura) com bônus escrito
+// de ataque/defesa/dano/mana/cura, vantagem/desvantagem — números aplicados.
+function itemBattleStats(c) {
+  const equipped = Object.values(c?.equipmentSlots || {}).filter(Boolean);
+  const attuned = (c?.inventory || []).filter((x) => x.attuned).map((x) => `${x.name} ${x.notes || ''}`);
+  const invNotes = (c?.inventory || []).filter((x) => equipped.some((e) => x.name.startsWith(e) || e.startsWith(x.name)))
+    .map((x) => `${x.name} ${x.notes || ''}`);
+  const text = [...equipped, ...attuned, ...invNotes].join(' ; ');
+  const sum = (kind) => {
+    let pct = 0, flat = 0;
+    for (const m of text.matchAll(new RegExp(`([+-]\\d+)%\\s*(?:de\\s*)?${kind}`, 'gi'))) pct += Number(m[1]);
+    for (const m of text.matchAll(new RegExp(`([+-]\\d+)\\s*(?:de\\s*)?${kind}(?!\\s*%)`, 'gi'))) flat += Number(m[1]);
+    return { pct, flat };
+  };
+  return { ataque: sum('ataque'), defesa: sum('defesa'), dano: sum('dano'),
+    mana: sum('mana'), cura: sum('cura'),
+    vantagemAtaque: /vantagem[^;.]{0,30}(ataque|ataques)/i.test(text),
+    desvantagemAtaque: /desvantagem[^;.]{0,30}(ataque|ataques)/i.test(text),
+    vantagemMagia: /vantagem[^;.]{0,30}(magia|magias|conjura)/i.test(text) };
+}
+function equipmentBonus(c, kind) { return itemBattleStats(c)[kind] || { pct: 0, flat: 0 }; }
+function wearEquippedItem(c, slotPattern, amount = 1) {
+  const slots = c?.equipmentSlots || {};
+  const name = Object.entries(slots).find(([k, v]) => v && slotPattern.test(k))?.[1]
+    || Object.values(slots).find(Boolean);
+  if (!name) return null;
+  const item = (c.inventory || []).find((x) => x.name.startsWith(name) || name.startsWith(x.name));
+  if (!item) return null;
+  if (item.durability == null) item.durability = 100;
+  item.durability = Math.max(0, item.durability - amount);
+  item.uses = (item.uses || 0) + 1; // quanto já foi usado
+  return item;
+}
+const effectiveAc = (c) => (c?.ac || 10) + equipmentBonus(c, 'defesa').flat + Math.floor(equipmentBonus(c, 'defesa').pct / 10) + (derivedPet(c)?.ownerAcBonus || 0)
   + ((c?.conditions || []).includes('Escudo da Fé') ? 2 : 0) + ((c?.conditions || []).includes('Veloz') ? 2 : 0)
   + ((c?.conditions || []).includes('Escudo arcano') ? 5 : 0) + ((c?.conditions || []).includes('Invisível') ? 2 : 0);
+const monsterAc = (m) => (m?.ac || 10) + (m?.tempAcBonus || 0); // defesa aprimorada/postura
 function restorePetFull(c) {
   const pet = ensurePet(c);
-  if (!pet) return null;
+  if (!pet || pet.dead) return null; // pet morto não volta: precisa de outro
   const stats = petStatsFor(petSpecies(pet.speciesId), c.level);
   pet.hp = stats.maxHp; pet.specialUsed = false; pet.conditions = [];
   return pet;
@@ -1130,6 +1182,7 @@ function restorePetFull(c) {
 function restPet(c, long) {
   const pet = ensurePet(c);
   if (!pet) return '';
+  if (pet.dead) return `${pet.name} morreu e não volta com descanso — o dono precisa de outro pet`;
   const species = petSpecies(pet.speciesId), stats = petStatsFor(species, c.level);
   const before = pet.hp;
   pet.specialUsed = false;
@@ -1523,11 +1576,27 @@ function ensureCharacter(c) {
   c.appearance = sanitizeAppearance(c.appearance, c.id);
   c.photoFocus = sanitizePhotoFocus(c.photoFocus);
   c.extraFeatures ??= []; c.choicesTaken ??= []; c.conditions ??= []; c.nextTestBonus ??= 0;
+  c.captureBalls = c.captureBalls == null ? 2 : clamp(Math.round(Number(c.captureBalls)||0),0,99); // 2 Orbes extras iniciais
+  // Beta 1.0.3: mochila em tamanhos FIXOS 10x10, 12x12, 14x14... (+2 por compra)
+  { const raw = clamp(Math.round(Number(c.backpackSize) || 10), 10, 20);
+    c.backpackSize = 10 + 2 * Math.floor((raw - 10) / 2); }
+  c.hunger = c.hunger == null ? 25 : clamp(Math.round(Number(c.hunger) || 0), 0, 100); // 0 saciado, 100 faminto
+  c.minutesSinceMeal = c.minutesSinceMeal == null ? 120
+    : clamp(Math.round(Number(c.minutesSinceMeal) || 0), 0, 10080); // fome afeta após 6h sem comer
+  c.weaponLevel = clamp(Math.round(Number(c.weaponLevel) || 1), 1, 10);
+  c.equipmentDurability = c.equipmentDurability == null ? 100
+    : clamp(Math.round(Number(c.equipmentDurability) || 0), 0, 100);
+  c.storedPets = Array.isArray(c.storedPets) ? c.storedPets.slice(0,12) : []; c.equipmentSlots = c.equipmentSlots && typeof c.equipmentSlots==='object' ? c.equipmentSlots : {};
   c.dead = !!c.dead; c.stable = !!c.stable && !c.dead;
   c.deathSaves = { s: clamp(Math.round(Number(c.deathSaves?.s) || 0), 0, 3),
     f: clamp(Math.round(Number(c.deathSaves?.f) || 0), 0, 3) };
   c.hitDiceUsed = clamp(Math.round(Number(c.hitDiceUsed) || 0), 0, Math.max(1, c.level || 1));
   normalizeSheetDetails(c);
+  if (!c.starterFoodGiven) {
+    c.starterFoodGiven = true; // comida inicial no inventário (Gabriel)
+    if (!(c.inventory || []).some((x) => /raç(ão|ões)|racao|comida|pão|pao|carne/i.test(x.name)))
+      addInventoryItem(c, 'Ração de viagem', 2);
+  }
   ensurePet(c);
   return c;
 }
@@ -1693,8 +1762,19 @@ function derivedCharacter(c) {
 const ownedCharacters = (room) => presentCharacters(room); // XP/combate: só quem está na sessão
 // Mestre concede XP igual só para os jogadores PRESENTES e diz quem pode subir.
 // Ausente não ganha XP da sessão.
-function awardXp(room, amount, reason) {
-  const chars = ownedCharacters(room);
+// Notificações estilo celular (Gabriel): sino por jogador, fora da narração.
+// XP, level up, missão nova e criatura nova vão para o sino individual —
+// o chat fica só para narração importante e o Mestre não narra aviso.
+function notify(room, charIds, icon, title, text) {
+  const story = ensureStory(room);
+  for (const id of [...new Set(charIds.filter(Boolean))]) {
+    story.notificationsByChar[id] ||= [];
+    story.notificationsByChar[id].unshift({ id: uid(8), icon, title: String(title).slice(0, 90),
+      text: String(text).slice(0, 600), at: Date.now(), read: false });
+    story.notificationsByChar[id] = story.notificationsByChar[id].slice(0, 40);
+  }
+}
+function awardXpTo(room, chars, amount, reason) {
   if (!chars.length || amount <= 0) return '';
   const parts = chars.map((c) => {
     ensureCharacter(c); c.xp += amount;
@@ -1703,12 +1783,59 @@ function awardXp(room, amount, reason) {
       ? `${c.name}: ${info.xp} XP — JÁ PODE subir para o nível ${c.level + 1}!`
       : `${c.name}: ${info.xp} XP (faltam ${info.missing} para o nível ${c.level + 1})`;
   });
-  // Sem log separado: XP entra na narração do resultado, DEPOIS da rolagem.
+  for (const c of chars) {
+    const info = xpInfo(c);
+    const nextFeatures = featuresFor(c, c.level + 1).filter((f) => f.level === c.level + 1);
+    notify(room, [c.id], '⭐', `+${amount} XP — ${c.name}`,
+      `${reason}. ${c.name} (${c.species} ${c.cls} nível ${c.level}): ${info.xp} XP no total${info.canLevelUp ? ` — JÁ PODE subir para o nível ${c.level + 1}! Abra a aba Level Up.` : `; faltam ${info.missing} XP para o nível ${c.level + 1}.`}${nextFeatures.length ? ` No próximo nível ganha: ${nextFeatures.map((f) => f.name).join(', ')}.` : ''}`);
+    if (info.canLevelUp) notify(room, [c.id], '📈', `${c.name} pode subir de nível!`,
+      `Como ${c.species} ${c.cls}, no nível ${c.level + 1} ganha: ${nextFeatures.map((f) => `${f.name} — ${f.desc}`).join(' ') || 'PV, proficiência e recursos maiores.'} Abra a aba Level Up para escolher.`);
+  }
   return chars.length === 1
     ? `O Mestre concede ${amount} XP para ${chars[0].name} (${reason}). ${parts.join('. ')}.`
-    : `O Mestre concede ${amount} XP para cada jogador presente (${reason}). ${parts.join('. ')}.`;
+    : `O Mestre concede ${amount} XP para cada um deles (${reason}). ${parts.join('. ')}.`;
+}
+function awardXp(room, amount, reason) {
+  return awardXpTo(room, ownedCharacters(room), amount, reason);
+}
+// Descoberta importante EM CONJUNTO (grupo junto no mesmo lugar) dá XP
+// para todos que estão juntos; descoberta sozinho, só para quem descobriu.
+function discoveryXp(room, char, amount, reason) {
+  const place = charPlace(room, char);
+  const together = presentCharacters(room).filter((c) => charPlace(room, c) === place && !c.dead);
+  const targets = together.length > 1 ? together : [char];
+  return awardXpTo(room, targets, amount,
+    together.length > 1 ? `${reason} — descoberta em conjunto` : `${reason} — descoberta de ${char.name}`);
 }
 
+// Beta 1.0.3: fome de verdade — sobe com o tempo do jogo, afeta testes
+// (não combates, igual ao clima); comida/bebida dão benefício real.
+function hungerPenalty(c) {
+  // Gabriel: fome só afeta testes depois de 6h de jogo sem comer.
+  if ((Number(c?.minutesSinceMeal) || 0) < 360) return 0;
+  const h = Number(c?.hunger) || 0;
+  return h >= 70 ? -2 : -1;
+}
+function hungerLabel(c) {
+  const h = Number(c?.hunger) || 0;
+  return h >= 70 ? 'faminto' : h >= 45 ? 'com fome' : h >= 25 ? 'leve apetite' : 'saciado';
+}
+function eatMeal(c, kind = 'meal') {
+  ensureCharacter(c);
+  const before = c.hunger;
+  const cut = kind === 'meal' ? 65 : kind === 'drink' ? 15 : 5;
+  c.hunger = Math.max(0, before - cut);
+  if (kind === 'meal') c.minutesSinceMeal = 0; // refeição zera o relógio da fome
+  let bonusNote = '';
+  if (kind === 'meal' && before >= 45) {
+    c.nextTestBonus = Math.max(c.nextTestBonus || 0, 1);
+    bonusNote = ' Barriga cheia, cabeça clara: +1 no próximo teste.';
+  } else if (kind === 'drink') {
+    c.nextTestBonus = Math.max(c.nextTestBonus || 0, 1);
+    bonusNote = ' Ânimo renovado: +1 no próximo teste.';
+  }
+  return ` Fome: ${before} → ${c.hunger} (${hungerLabel(c)}).${bonusNote}`;
+}
 // ---------- Campanha tradicional + Mestre com autonomia ----------
 // Script-base (NÃO é trilho): objetivo, locais, NPCs, segredos e encontros
 // possíveis. O Mestre IA improvisa o resto a partir das falas dos jogadores;
@@ -2154,8 +2281,8 @@ const newStory = (campaignId = DEFAULT_CAMPAIGN_ID) => ({ version: 2, campaign: 
   completedCampaigns: [], missionComplete: false, missionFinished: false,
   sagaChapter: 1, completedMissions: [], sideMissionsDone: [], activeSideMission: null,
   reputation: { score: 0, events: [] }, relationships: {}, npcPhotos: {},
-  discoveredRegions: ['mirendel'], generatedMissions: [], nextGeneratedMission: null, spottedEncounter: null,
-  currentGeneratedMission: null, archivedChats: [], sagaMemory: '', scenePresenceByPlace: {}, aiSceneHint: null });
+  discoveredRegions: ['mirendel'], bestiaryDiscovered: [], clock: { day: 1, minutes: 9 * 60 }, party: null, generatedMissions: [], nextGeneratedMission: null, spottedEncounter: null,
+  currentGeneratedMission: null, archivedChats: [], sagaMemory: '', scenePresenceByPlace: {}, aiSceneHint: null, farmMode: false, farmHunts: 0, farmByChar: {}, playerMemory: {}, bestiaryByChar: {}, notificationsByChar: {} });
 function ensureStory(room) {
   // Salas da campanha antiga (sino) migram para a campanha tradicional nova.
   if (!room.story || typeof room.story !== 'object' || room.story.version !== 2) room.story = newStory();
@@ -2168,10 +2295,10 @@ function ensureStory(room) {
   story.sagaChapter ??= 1; story.completedMissions ??= []; story.sideMissionsDone ??= [];
   story.activeSideMission ??= null; story.reputation ??= { score: 0, events: [] };
   story.reputation.events ??= []; story.relationships ??= {};
-  story.discoveredRegions ??= ['mirendel']; story.generatedMissions ??= [];
+  story.discoveredRegions ??= ['mirendel']; story.bestiaryDiscovered ??= []; story.party ??= null; story.clock ??= { day: 1, minutes: 9 * 60 }; story.generatedMissions ??= [];
   story.nextGeneratedMission ??= null; story.currentGeneratedMission ??= null; story.spottedEncounter ??= null;
   story.archivedChats ??= []; story.sagaMemory ??= '';
-  story.scenePresenceByPlace ??= {}; story.aiSceneHint ??= null;
+  story.scenePresenceByPlace ??= {}; story.aiSceneHint ??= null; story.farmMode ??= false; story.farmHunts ??= 0; story.farmByChar ??= {}; story.playerMemory ??= {}; story.bestiaryByChar ??= {}; story.notificationsByChar ??= {};
   story.tableStyle ??= { humor: 0, ousadia: 0, cautela: 0, social: 0, combate: 0, exploracao: 0, criatividade: 0, perguntas: 0 };
   if (!Array.isArray(story.companions)) story.companions = [];
   story.companions = story.companions.filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')
@@ -2194,6 +2321,144 @@ function ensureStory(room) {
 }
 const stageOf = (room) => stagesOf(room)[ensureStory(room).stage];
 const objectiveOf = (room) => stageOf(room).goal + '.';
+// Beta 1.0.1 — checklist de progresso: o script detalhado é MAPA para o Mestre
+// saber onde os jogadores estão, não trilho. Etapa riscada nunca volta.
+function missionChecklist(room) {
+  const story = ensureStory(room);
+  const stages = stagesOf(room);
+  const finished = !!story.missionFinished;
+  return stages.map((st, i) => ({
+    id: st.id, title: st.title, goal: st.goal,
+    status: finished || i < story.stage ? 'done' : i === story.stage ? 'current' : 'future',
+    mark: finished || i < story.stage ? '✅' : i === story.stage ? '▶️' : '⬜',
+  }));
+}
+
+// Relógio astronômico da saga: manhã/tarde/noite, fase da lua e perigo
+// noturno balanceado. O Mestre recebe hora/lua no contexto para se
+// localizar em tempo e espaço; noite dá XP extra e monstros mais fortes.
+// Beta 1.0.3: festival de cada estação numa CIDADE específica de Verkalis.
+const SEASON_FESTIVALS = {
+  inverno: { name: 'Festival de Inverno', city: 'Pedra Alta', regionId: 'mirendel', region: 'Mirendel',
+    desc: 'lanternas no gelo, hidromel quente, corrida de trenó e concurso de força' },
+  primavera: { name: 'Festa das Sementes', city: 'Tronco Alto', regionId: 'barim', region: 'Barim',
+    desc: 'proteger as mudas, desfile das guildas e dança das lanternas na mata' },
+  'verão': { name: 'Noite do Sol Alto', city: 'Porto de Alandor', regionId: 'alandor', region: 'Alandor',
+    desc: 'feira do porto, torneio, pesca e criaturas do calor rondando a costa' },
+  outono: { name: 'Colheita e Névoa', city: 'Torres Claras de Eudoria', regionId: 'eudoria', region: 'Eudoria',
+    desc: 'escoltar os carros de grãos e o vinho novo antes da primeira neve' },
+};
+const TRAVEL_PLACES = { mirendel: 'Pedra Alta', barim: 'Tronco Alto', alandor: 'Porto de Alandor',
+  eudoria: 'Torres Claras de Eudoria', mondor: 'Portão de Ferro', daesir: 'Oásis do Último Poço',
+  notoria: 'Cidade das Torres Roxas', volkrannis: 'Forjas de Volkrannis', braham: 'Castelo Roxo de Braham',
+  unjatran: 'Aldeia dos Xamãs de Unjatran' };
+function clockOf(room) {
+  const story = ensureStory(room);
+  const day = Math.max(1, Math.round(Number(story.clock?.day) || 1));
+  const minutes = ((Math.round(Number(story.clock?.minutes) || 540) % 1440) + 1440) % 1440;
+  const hour = Math.floor(minutes / 60), minute = minutes % 60;
+  const phase = hour >= 6 && hour < 12 ? 'manhã' : hour >= 12 && hour < 18 ? 'tarde'
+    : hour >= 18 && hour < 20 ? 'pôr do sol' : 'noite';
+  const moonAge = (day - 1) % 30;
+  const moon = moonAge < 2 || moonAge >= 28 ? 'lua nova' : moonAge < 8 ? 'lua crescente'
+    : moonAge < 17 ? 'lua cheia' : 'lua minguante';
+  const weekdays = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const months = ['Gelo','Degelo','Semente','Flores','Sol Alto','Colheita','Vinho','Névoa','Folhas','Primeira Neve','Noite Longa','Renovo'];
+  const weekday = weekdays[(day - 1) % 7], month = months[Math.floor((day - 1) / 30) % 12], dayOfMonth = ((day - 1) % 30) + 1;
+  const monthIdx = Math.floor((day - 1) / 30) % 12;
+  const season = monthIdx < 3 ? 'inverno' : monthIdx < 6 ? 'primavera' : monthIdx < 9 ? 'verão' : 'outono';
+  const region = String(ensureStory(room).region || 'Mirendel');
+  const climate = /Unjatran|Braham/i.test(region) ? { weather: 'neve e vento cortante', temp: '-12°C a -2°C (norte frio)' }
+    : /Volkrannis/i.test(region) ? { weather: 'calor de forja, cinzas no ar', temp: '38°C a 48°C (perto do vulcão, super quente)' }
+    : /Daesir/i.test(region) ? { weather: 'sol de deserto, noites frias', temp: '30°C a 42°C de dia' }
+    : /Mondor|Eudoria/i.test(region) ? { weather: 'úmido e quente', temp: '26°C a 34°C (sul quente)' }
+    : /Barim/i.test(region) ? { weather: 'verde, chuva fina frequente', temp: '14°C a 24°C' }
+    : { weather: season === 'inverno' ? 'frio com geada' : season === 'verão' ? 'sol forte, tardes quentes' : 'ameno, brisa leve',
+        temp: season === 'inverno' ? '2°C a 10°C' : season === 'verão' ? '24°C a 33°C' : '15°C a 25°C' };
+  const festival = SEASON_FESTIVALS[season];
+  return { day, minutes, hour, minute, weekday, month, dayOfMonth, season, region, climate,
+    festival: { ...festival, season, here: region === festival.region },
+    dateLabel: `${weekday}, ${dayOfMonth} de ${month} (${season}) — ${region}: ${climate.weather}, ${climate.temp}`,
+    label: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    phase, moon, isNight: phase === 'noite',
+    icon: phase === 'noite' ? '🌙' : phase === 'pôr do sol' ? '🌇' : phase === 'tarde' ? '☀️' : '🌅' };
+}
+function advanceClock(room, minutes = 20) {
+  const story = ensureStory(room);
+  const before = clockOf(room);
+  let total = before.minutes + minutes;
+  if (total >= 1440) { story.clock.day = before.day + Math.floor(total / 1440); total %= 1440; }
+  story.clock.minutes = total;
+  const storyW = ensureStory(room);
+  if (storyW.wanted && clockOf(room).day >= storyW.wanted.expiresDay) {
+    notify(room, presentCharacters(room).map((c) => c.id), '📜', 'Cartaz removido',
+      `O cartaz de procurado de ${storyW.wanted.name} desbotou e foi tirado com o tempo.`);
+    storyW.wanted = null;
+  }
+  // Carne de caça estraga em 2 dias na mochila.
+  for (const c of presentCharacters(room)) {
+    const beforeInv = (c.inventory || []).length;
+    c.inventory = (c.inventory || []).filter((x) => !(/carne/i.test(x.name)
+      && x.acquiredDay != null && clockOf(room).day - x.acquiredDay >= 2));
+    if ((c.inventory || []).length < beforeInv) {
+      c.equipment = inventoryDisplay(c.inventory);
+      notify(room, [c.id], '🥩', 'Carne estragou', 'A carne de caça passou de 2 dias na mochila e estragou — foi descartada. Caçe de novo ou compre comida na taverna.');
+    }
+  }
+  // Fome sobe com o tempo do jogo (1 ponto a cada 15 min de ação/viagem/sono).
+  for (const c of presentCharacters(room)) {
+    ensureCharacter(c);
+    if (!c.dead) { c.hunger = clamp((c.hunger || 0) + Math.round(minutes / 15), 0, 100);
+      c.minutesSinceMeal = clamp((c.minutesSinceMeal || 0) + minutes, 0, 10080); }
+  }
+  return clockOf(room);
+}
+// Dormir passa o tempo até a manhã seguinte (07:00), recuperando tudo.
+function sleepUntilMorning(room) {
+  const c = clockOf(room);
+  const target = 7 * 60;
+  const mins = c.minutes < target ? target - c.minutes : (1440 - c.minutes) + target;
+  return advanceClock(room, mins);
+}
+function clockContextText(room) {
+  const c = clockOf(room);
+  return `RELÓGIO/CALENDÁRIO/CLIMA DA SAGA: ${c.dateLabel} (dia ${c.day} da saga), ${c.label} (${c.phase}), ${c.moon}. Estação: ${c.season}; região ${c.region} tem clima ${c.climate.weather}, temperatura ${c.climate.temp} (norte frio, sul quente, perto do vulcão super quente) — roupas, cansaço, água e humor reagem a isso. MISSÕES ESPECIAIS POR ESTAÇÃO acontecem em CIDADES ESPECÍFICAS (inverno: Festival de Inverno em Pedra Alta/Mirendel; primavera: Festa das Sementes em Tronco Alto/Barim; verão: Noite do Sol Alto no Porto de Alandor/Alandor; outono: Colheita e Névoa nas Torres Claras de Eudoria) — o festival da estação atual é o que está no relógio, na cidade dele, e pode surgir como missão secundária se o grupo estiver lá ou viajar até lá, com MINIJOGOS com DADOS e narração do Mestre e recompensas (corrida de trenó, concurso de força, tiro ao alvo, pesca no gelo, dança das lanternas — teste d20 do atributo certo, prêmio em moedas/XP/item) E uma missão temática do festival. Arma upada NÃO muda de aparência: só dano, bônus e vantagens. Seu Baltazar pode aparecer de surpresa com ITEM RARO ÚNICO (só aquela vez). Criatura solta pode ser RECAPTURADA e LEMBRA do jogador (vínculo antigo facilita). CLIMA EXTREMO fecha estradas, muda missões e dificulta testes (não combates). Mochila maior comprável expande a grade em tamanhos fixos 10x10, 12x12, 14x14 (+2 por compra). FOME: sobe com o tempo do jogo e só afeta testes depois de 6h sem comer (−1, faminto −2; não afeta combate); comida/refeição mata a fome e dá +1 no próximo teste, bebida dá ânimo. DORMIR recupera tudo e passa o tempo até a manhã seguinte. XP também vem de ROLEPLAY bem interpretado e de DESCOBERTA, não só de combate/missão. Às vezes aparece monstro FORTE DEMAIS para o grupo: fugir é estratégia válida e o Mestre avisa o perigo. Morte após as 3 chances é definitiva: o jogador perde o personagem e cria outro do zero. Em combate, chamar Baltazar/loja e chat normal ficam bloqueados: chat só de combate, habilidades usáveis sem sair da tela de combate. Item lendário obtido é visível/anunciado para todos. Criatura capturada tem turno próprio na iniciativa, igual pet. CLIMA AFETA TESTES (não combates): neve/calor extremo/chuva pesada deixam testes físicos e de sobrevivência mais difíceis e aparecem na narração. O tempo do jogo passa pelas AÇÕES dos jogadores, mais rápido que o tempo real (cada ação avança minutos/horas conforme o que foi feito). `
+    + 'Localize a cena nesse tempo: luz, sono, lojas abertas/fechadas, criaturas noturnas e humor da vila mudam com a hora. '
+    + (c.isNight ? 'É NOITE: monstros mais fortes e perigosos (motor já escalou), XP extra na vitória; lobisomem e mortos-vivos estão no auge'
+      + (c.moon === 'lua cheia' ? ' — e é LUA CHEIA.' : '.') : 'De dia, o perigo é o normal da missão.');
+}
+function missionChecklistText(room) {
+  const story = ensureStory(room);
+  const list = missionChecklist(room)
+    .map((x) => `${x.mark} ${x.title}${x.status === 'done' ? ' (concluída — riscada, nunca volte nem repita)' : x.status === 'current' ? ' (VOCÊS ESTÃO AQUI)' : ''}`)
+    .join(' → ');
+  const beats = (story.activeSideMission?.beats || story.currentGeneratedMission?.beats || [])
+    .map((b, i) => `${i + 1}. ${b}`).join(' ');
+  return `CHECKLIST DE PROGRESSO DA MISSÃO (mapa de localização do Mestre, NÃO trilho): ${list}. `
+    + 'O script detalhado serve para você saber exatamente em que parte os jogadores estão — você NÃO precisa segui-lo à risca: improvise caminhos, NPCs e reviravoltas com liberdade. '
+    + 'REGRA DURA: nunca volte a etapa já riscada ✅, nunca repita história, conversa ou descoberta anterior como se fosse nova; avance a partir da etapa atual ▶️. '
+    + (story.missionFinished || story.stage >= stagesOf(room).length - 1
+      ? 'FINAL ABERTO: a missão está no desfecho/celebração — o jogador é livre para interagir, comemorar, namorar, descansar ou decidir o próximo passo; nunca puxe o grupo de volta para partes anteriores nem force a próxima missão. '
+      : '')
+    + (beats ? `BEATS DE ENREDO (acontecimentos que você encaixa com liberdade conforme as ações, na ordem natural, sem forçar): ${beats} ` : '');
+}
+// Tipo de cena: separa interação com personagem de investigação/pistas etc.,
+// para o Mestre usar a mecânica certa (conversa sem d20 em cadeia x
+// Percepção/Investigação com d20 quando há incerteza real).
+function sceneTypeOf(room, action = '') {
+  const story = ensureStory(room);
+  const t = normalizeText(action);
+  if (room.combat) return { id: 'combate', label: '⚔️ Combate (turnos, CA/PV do motor, narração breve)' };
+  if (story.missionFinished || story.stage >= stagesOf(room).length - 1)
+    return { id: 'final-aberto', label: '🎉 Final aberto/celebração (interação livre, sem puxar de volta)' };
+  if (/(procur|investig|examin|rastros|pegadas|pistas|escut|observ|revist|farej|analis|decifr)/.test(t))
+    return { id: 'investigacao', label: '🔎 Procura de pistas/investigação (Percepção/Investigação/Sobrevivência com d20 só se houver incerteza real; pista em camadas, erro custa tempo/atenção, nunca trava)' };
+  if (/(convers|falar|falo|pergunt|digo|negoci|convenc|intimid|seduz|flert|abraco|beijo|convido|peco|agrade)/.test(t))
+    return { id: 'interacao', label: '💬 Interação com personagem (NPC responde à altura, conversa cotidiana sem d20 em cadeia; teste só com incerteza real, um por ação)' };
+  if (/(viaj|estrada|seguir|atravess|entrar|sair|voltar|chegar|escoltar|carroca)/.test(t))
+    return { id: 'viagem', label: '🧭 Viagem/deslocamento (acontecimento no caminho quando fizer sentido — encontro, NPC novo, perigo telegrafado; nunca só ir e voltar sem nada)' };
+  return { id: 'exploracao', label: '🗺️ Exploração/cotidiano (reaja ao ambiente e aos presentes; teste só com oposição/risco real)' };
+}
 // Objetivo principal cumprido? Botão "Finalizar missão" aparece — mas nada
 // avança sozinho: encerramento, XP e recompensa só no clique do anfitrião.
 function missionObjectiveDone(room) {
@@ -2204,7 +2469,7 @@ function missionObjectiveDone(room) {
   const stages = stagesOf(room);
   return story.stage >= stages.length - 1 && story.actions > 0;
 }
-function missionPublic(room) {
+function missionPublic(room, viewerCharId = null) {
   const story = ensureStory(room);
   const next = nextMissionOf(room);
   return { objectiveDone: missionObjectiveDone(room), finished: !!story.missionFinished,
@@ -2215,6 +2480,8 @@ function missionPublic(room) {
       ? { title: next.title, chapter: next.chapter, procedural: !!next.procedural, unlocked: true }
       : { title: '🔒 Próxima missão — termine a missão atual para desbloquear', chapter: next.chapter,
           procedural: !!next.procedural, unlocked: false },
+    checklist: missionChecklist(room),
+    beats: story.activeSideMission?.beats || story.currentGeneratedMission?.beats || [],
     roteiro: story.currentGeneratedMission?.roteiro
       || stagesOf(room).map((st, i) => `${i + 1}. ${st.title}: ${st.goal}`),
     completedCampaigns: story.completedCampaigns || [],
@@ -2226,6 +2493,11 @@ function missionPublic(room) {
     relationships: Object.values(story.relationships || []),
     npcPhotos: Object.keys(story.npcPhotos || {}),
     discoveredRegions: story.discoveredRegions || ['mirendel'],
+    // Individual: só as descobertas DESTE jogador (legado global só antes
+    // de existir registro individual para ele).
+    bestiaryDiscovered: viewerCharId
+      ? (story.bestiaryByChar?.[viewerCharId] || (Object.keys(story.bestiaryByChar || {}).length ? [] : story.bestiaryDiscovered || []))
+      : story.bestiaryDiscovered || [],
     generatedMission: story.currentGeneratedMission || null,
     sagaMemory: story.sagaMemory || '',
     archivedChats: (story.archivedChats || []).map((x) => ({ title: x.title, at: x.at, lines: (x.log || []).length })),
@@ -2249,14 +2521,36 @@ const SAGA_CONTINUITY = {
 };
 const sagaChapterIndex = (campaignId) => Math.max(0, CAMPAIGNS.findIndex((c) => c.id === campaignId));
 const SIDE_MISSIONS = [
-  { id: 'marta-hidromel', npc: 'Marta', title: 'O hidromel da Marta', objective: 'Buscar os barris de hidromel que Marta encomendou e escoltar a carroça de volta a Pedra Alta', rewardGp: 40, xp: 50 },
-  { id: 'bruna-ferro', npc: 'Bruna', title: 'Ferro para a forja da Bruna', objective: 'Achar minério bom nas colinas e trazer para a Bruna reforjar as ferramentas da vila', rewardGp: 45, xp: 50 },
-  { id: 'elio-lobo', npc: 'Élio', title: 'O lobo que ronda as fazendas', objective: 'Rastrear com Élio o lobo enorme que anda rondando as fazendas de Pedra Alta', rewardGp: 35, xp: 50 },
-  { id: 'tomas-carrocas', npc: 'Tomás', title: 'Escolta das carroças do Tomás', objective: 'Escoltar as carroças de suprimentos do prefeito Tomás pela estrada até a capital de Mirendel', rewardGp: 60, xp: 75 },
-  { id: 'pipo-aprendiz', npc: 'Pipo', title: 'A primeira espada do Pipo', objective: 'Ajudar Pipo, crescendo na forja da Bruna, a terminar a primeira espada dele sem se machucar', rewardGp: 25, xp: 40 },
+  { id: 'marta-hidromel', npc: 'Marta', title: 'O hidromel da Marta', objective: 'Buscar os barris de hidromel que Marta encomendou e escoltar a carroça de volta a Pedra Alta', rewardGp: 40, xp: 50,
+    beats: ['Marta entrega a encomenda e apresenta Dagna, a cervejeira (NPC novo, foto oficial): conhecer, provar o hidromel e carregar os barris.',
+      'Na volta, bandidos humanos param o grupo no caminho para roubar a carga — negociar, enganar, fugir ou lutar, escolha dos jogadores.',
+      'Um dos bandidos (ou um viajante que eles assaltaram) vira NPC novo com nome, rosto e um segredo/relacionamento futuro.',
+      'Entrega em Pedra Alta com celebração aberta: Marta serve a primeira rodada e o grupo interage livre.'] },
+  { id: 'bruna-ferro', npc: 'Bruna', title: 'Ferro para a forja da Bruna', objective: 'Achar minério bom nas colinas e trazer para a Bruna reforjar as ferramentas da vila', rewardGp: 45, xp: 50,
+    beats: ['Bruna mostra a veia antiga no mapa e apresenta o mineiro aposentado (NPC novo) que conhece o atalho.',
+      'Nas colinas, um desmoronamento prende um pastor e suas cabras — resgate com física do terreno antes de minerar.',
+      'Kobolds reivindicam a veia como território: negociar troca, prova de força ou batalha.',
+      'Volta com o minério e Bruna reforja uma ferramenta com a marca do grupo.'] },
+  { id: 'elio-lobo', npc: 'Élio', title: 'O lobo que ronda as fazendas', objective: 'Rastrear com Élio o lobo enorme que anda rondando as fazendas de Pedra Alta', rewardGp: 35, xp: 50,
+    beats: ['Élio lê os rastros com o grupo (investigação) e apresenta a fazendeira (NPC novo) que viu o lobo de perto.',
+      'O lobo não ataca gente: está defendendo filhotes de caçadores de pele que armam armadilhas ilegais.',
+      'Confronto ou negociação com os caçadores; o lobo pode virar aliado conhecido da região.',
+      'Fazendas seguras e festa simples no celeiro, interação livre.'] },
+  { id: 'tomas-carrocas', npc: 'Tomás', title: 'Escolta das carroças do Tomás', objective: 'Escoltar as carroças de suprimentos do prefeito Tomás pela estrada até a capital de Mirendel', rewardGp: 60, xp: 75,
+    beats: ['Tomás apresenta a carroceira-chefe (NPC novo) e o mapa da estrada com o trecho perigoso marcado.',
+      'Ponte quebrada sobre o rio: atravessar carroças com cordas, física e ajuda de um pescador (NPC novo).',
+      'Salteadores humanos tentam parar a escolta no desfiladeiro para cobrar pedágio/roubar a carga.',
+      'Chegada à capital: recompensa, mural de guildas e um convite misterioso para o futuro.'] },
+  { id: 'pipo-aprendiz', npc: 'Pipo', title: 'A primeira espada do Pipo', objective: 'Ajudar Pipo, crescendo na forja da Bruna, a terminar a primeira espada dele sem se machucar', rewardGp: 25, xp: 40,
+    beats: ['Pipo mostra o desenho da espada e Bruna impõe as regras de segurança da forja.',
+      'O aço racha no resfriamento: buscar água da fonte fria com o velho ferreiro viajante (NPC novo) que ensina o truque.',
+      'Um valentão da vila zomba do aprendiz: defender Pipo com palavras, prova ou duelo não letal.',
+      'Espada pronta com nome escolhido pelos jogadores; Pipo guarda a lâmina como tesouro.'] },
 ];
 const PROCEDURAL_MISSIONS = [
-  { title: 'O sino da capela de Pedra Alta', objective: 'Descobrir por que o sino da capela toca sozinho à meia-noite e quem deixou o símbolo dos cultistas gravado nele' },
+  { title: 'O Basilisco da Caverna de Pedra', objective: 'Libertar os mineiros petrificados sem olhar o basilisco nos olhos e colher o antídoto da glândula dele' },
+  { title: 'A Coruja que Ouve o Mundo', objective: 'Resgatar o lenhador preso no poleiro da coruja gigante cega, que caça só pelo som' },
+  { title: 'A Rainha do Ninho de Seda', objective: 'Libertar viajantes em casulos da rainha aranha, que sente cada vibração na teia' },
   { title: 'Caravana perdida na estrada de Barim', objective: 'Encontrar a caravana de mercadores que sumiu na estrada entre Pedra Alta e Tronco Alto' },
   { title: 'O poço que sussurra', objective: 'Investigar os sussurros que saem do poço da praça e o que foi jogado lá dentro nos tempos do culto' },
   { title: 'Festa da colheita ameaçada', objective: 'Proteger a festa da colheita de Pedra Alta de sabotadores que querem humilhar os heróis da vila' },
@@ -2270,6 +2564,15 @@ function reputationLabel(score) {
 function addReputation(room, delta, reason) {
   const story = ensureStory(room);
   story.reputation.score = clamp((story.reputation.score || 0) + delta, -50, 100);
+  if (delta <= -5 && presentCharacters(room).length) {
+    // Cartaz de procurado com foto se aprontarem na cidade: some com o
+    // tempo (3 dias) ou pagando multa; procurado atrai guardas/caçadores.
+    const culprit = presentCharacters(room)[0];
+    story.wanted = { charId: culprit.id, name: culprit.name, photo: culprit.photo || '',
+      reason, fine: 50, expiresDay: clockOf(room).day + 3 };
+    notify(room, presentCharacters(room).map((c) => c.id), '📜', `PROCURADO: ${culprit.name}`,
+      `Cartaz com foto pregado na cidade por: ${reason}. Multa de 50 po para tirar, ou some em 3 dias. Guardas, caçadores de recompensa e ladrões ficam de olho em viagem e na cidade.`);
+  }
   story.reputation.events = [...(story.reputation.events || []), `${reason} (${delta >= 0 ? '+' : ''}${delta})`].slice(-20);
   remember(room, `Reputação em Pedra Alta: ${reputationLabel(story.reputation.score)} (placar ${story.reputation.score}) — ${reason}. Preços, ajuda e portas abertas/fechadas seguem essa fama.`);
   return story.reputation;
@@ -2314,35 +2617,47 @@ function socialSummary(room) {
 // em segundo plano) só dá SABOR em JSON validado; inválido = template.
 const MISSION_TEMPLATES = {
   mirendel: [
-    { title: 'O sino que toca sozinho', place: 'a capela de pedra de Pedra Alta', smell: 'cera de vela e pedra molhada', sound: 'o sino badalando sem mão nenhuma', weather: 'neblina baixa ao amanhecer', objective: 'Descobrir quem gravou o símbolo dos cultistas no sino da capela e por que ele toca à meia-noite', villain: 'um sacristão chantagista a serviço do culto', motivation: 'pagar a dívida de jogo do filho sem perder o cargo', puzzle: 'a ordem dos badalos esconde a combinação da cripta', skill: 'Investigação', monster: 'cultista encapuzado', rewardItem: 'um sino de prata menor que afasta mortos-vivos fracos', hook: 'o badalo roubado aponta para uma estrada de outro reino' },
+    { title: 'O Chupa-Cabra das Fazendas', place: 'as fazendas e currais ao redor de Pedra Alta, em Mirendel', smell: 'feno, esterco e sangue seco', sound: 'cabras inquietas e silêncio de madrugada', weather: 'noite quente sem vento', objective: 'Proteger o rebanho e descobrir o que drena as cabras sem deixar pegada de lobo', villain: 'um fazendeiro rival que espalha a lenda para comprar as terras baratas', motivation: 'medo derruba o preço da terra', puzzle: 'dois furos no pescoço, pegadas de três dedos e o rastro que some no riacho', skill: 'Sobrevivência', monster: 'chupa-cabra das fazendas', rewardItem: 'a gratidão dos fazendeiros e um sino de prata para o curral', hook: 'a criatura foge de luz forte — e alguém apaga os lampiões da estrada', bossRule: 'ele ataca o rebanho, não heróis armados: isca, vigia e luz são a estratégia' },
+    { title: 'A Fada do Dente de Pedra Alta', place: 'as casas e telhados da vila de Pedra Alta, em Mirendel', smell: 'leite quente e madeira de fogão', sound: 'sininhos minúsculos no telhado', weather: 'noite limpa de lua crescente', objective: 'Descobrir por que a fada do dente parou de vir — e por que moedas antigas estão sumindo', villain: 'um colecionador que prende fadas em garrafas de vidro', motivation: 'vender sorte engarrafada para nobres', puzzle: 'dente de verdade contra dente falso, leite com mel e nunca olhar direto no brilho dela', skill: 'Intuição', monster: 'fada do dente travessa', rewardItem: 'uma moedinha da sorte que volta para o bolso', hook: 'a fada conhece um segredo de infância de um dos heróis', bossRule: 'ela não luta: troca, some e prega peça; acordo justo vale mais que rede' },
+    { title: 'O Torneio das Guildas', place: 'a arena da capital de Mirendel, arquibancada cheia', smell: 'poeira da arena, cerveja e couro', sound: 'multidão, trombetas e apostas gritadas', weather: 'tarde de sol com bandeiras ao vento', objective: 'Vencer duelos sem matar enquanto guildas rivais estudam as habilidades do grupo', villain: 'um campeão encapuzado que conhece o grupo pelo nome', motivation: 'provar que a guilda dele manda na capital', puzzle: 'esconder a melhor habilidade nas primeiras lutas vale mais que ganhar bonito', skill: 'Intuição', monster: 'campeão de guilda rival', rewardItem: 'um item épico que exige nível para usar, guardado para quando o nível chegar', hook: 'o encapuzado é alguém do passado de um dos personagens', bossRule: 'duelos com regras: sem matar, juízes e plateia reagem a jogo sujo; rivais aprendem com cada habilidade mostrada' },
+    { title: 'Três Guildas, Uma Missão', place: 'ruínas e esgotos sob uma cidade de Mirendel', smell: 'água parada, ferro e fumaça de tocha', sound: 'ecos de passos rivais nos túneis', weather: 'subterrâneo úmido e frio', objective: 'Chegar ao fundo antes das guildas rivais — ou negociar a divisão no caminho', villain: 'o líder dos bandidos encapuzados, ex-membro expulso de uma guilda', motivation: 'roubar o saque de aventureiros para comprar a própria liberdade', puzzle: 'cada guilda tem estilo e memória: força bruta, furtividade ou magia', skill: 'Persuasão', monster: 'bandido encapuzado', rewardItem: 'convite de guilda com salário mensal — ou fundar a própria', hook: 'uma guilda quer silenciar o líder, não prendê-lo', bossRule: 'ajudar ou atrapalhar cada guilda muda reputação, convites e rivalidade permanente' },
     { title: 'Caravana do sal desaparecida', place: 'a estrada de terra entre Pedra Alta e a capital', smell: 'poeira quente e sal derramado', sound: 'sininhos de mula ao longe, depois silêncio', weather: 'sol forte com vento seco', objective: 'Encontrar a caravana de sal que sumiu e libertar os carroceiros', villain: 'uma quadrilha de salteadores com um mapa falso da guarda', motivation: 'vender o sal no mercado negro antes da festa da colheita', puzzle: 'pegadas que somem no riacho e voltam do outro lado', skill: 'Sobrevivência', monster: 'salteador da estrada', rewardItem: 'um mapa de atalhos de Mirendel desenhado à mão', hook: 'um dos salteadores carregava uma moeda de Volkrannis' },
   ],
   barim: [
+    { title: 'A Lua Cheia de Barim', place: 'a floresta de Barim sob lua cheia, aldeia de lenhadores trancada', smell: 'pinho, terra úmida e medo', sound: 'uivo longe — depois perto demais', weather: 'lua cheia limpa, névoa baixa', objective: 'Descobrir quem vira lobisomem na aldeia antes da próxima lua cheia e decidir: curar, prender ou caçar', villain: 'um caçador de recompensas que quer a cabeça, não a cura', motivation: 'o prêmio pela fera morta vale mais que a pessoa salva', puzzle: 'pegadas que viram pé humano, prata que queima a pele certa e o diário de quem acorda sem lembrar', skill: 'Investigação', monster: 'lobisomem da lua cheia', rewardItem: 'amuleto de prata dos lenhadores e a aldeia como aliada', hook: 'o lobisomem protege a aldeia de algo pior nas noites sem lua', bossRule: 'prata fere de verdade; a fera caça pelo faro e foge do sino da capela' },
     { title: 'A árvore que chora seiva', place: 'a clareira das raízes expostas em Tronco Alto', smell: 'resina doce e terra podre', sound: 'galhos estalando sem vento', weather: 'chuva fina e constante', objective: 'Purificar a árvore-mãe jovem antes que a seiva negra chegue ao rio', villain: 'um lenhador possuído pela seiva', motivation: 'a voz na seiva prometeu curar a filha doente', puzzle: 'três raízes, só uma pode ser cortada sem matar a árvore', skill: 'Natureza', monster: 'lobo corrompido de olhos negros', rewardItem: 'uma semente luminosa que brota em qualquer solo', hook: 'a seiva forma letras quando seca ao sol' },
+    { title: 'A Coruja que Ouve o Mundo', place: 'o desfiladeiro e a caverna vertical na borda de Barim', smell: 'pena, pedra fria e vento de altura', sound: 'silêncio — e asas enormes que não fazem som', weather: 'vento cortante no penhasco', objective: 'Resgatar o lenhador preso no poleiro mais alto sem fazer barulho', villain: 'uma guilda rival que tocou sinos de caça na mata para espantar concorrência', motivation: 'ficar com os contratos de madeira de Barim', puzzle: 'armadura de metal e sino de pet denunciam posição; distração sonora e vento a favor são as armas', skill: 'Furtividade', monster: 'coruja gigante cega', rewardItem: 'um manto de penas silenciosas (vantagem em Furtividade)', hook: 'a coruja guarda filhotes — e lembra quem a ajudou', bossRule: 'a coruja cega caça só pelo som: quem faz barulho vira alvo; o pescoço gira quase uma volta inteira, atacar pelas costas não é seguro; ponto fraco é a junta do pescoço' },
     { title: 'O caçador que virou presa', place: 'a mata fechada além do rio de Barim', smell: 'musgo, sangue velho e fumaça de fogueira apagada', sound: 'um assobio de caçador repetido errado', weather: 'tarde abafada, insetos em enxame', objective: 'Resgatar o caçador que uma fera inteligente está caçando de volta', villain: 'uma fera antiga que aprendeu a imitar vozes', motivation: 'vingar a ninhada morta por armadilhas', puzzle: 'distinguir o assobio verdadeiro do imitado', skill: 'Percepção', monster: 'fera imitadora da mata', rewardItem: 'um apito de osso que acalma animais selvagens', hook: 'a fera poupou uma criança e deixou uma marca conhecida' },
   ],
   mondor: [
+    { title: 'O Jacaré que Caça Quem Cura', place: 'o pântano de águas paradas ao sul de Mondor', smell: 'lama, junco e água parada', sound: 'sapos — e troncos que se movem', weather: 'calor úmido com névoa baixa', objective: 'Escoltar a curandeira paladina pelo pântano e provar o valor do grupo', villain: 'caçadores de couro que usam aventureiros de isca', motivation: 'vender o couro do jacaré gigante', puzzle: 'água conduz eletricidade, lama prende peso; fechar a boca dele com escudo/corda', skill: 'Sobrevivência', monster: 'jacaré gigante do pântano', rewardItem: 'couro para armadura, mapa de rotas do pântano e uma aliada curandeira recorrente', hook: 'a curandeira decide acompanhar o grupo em missões futuras', bossRule: 'o jacaré ataca primeiro quem cura: proteger o curandeiro é a estratégia' },
     { title: 'A forja que respira', place: 'os túneis fundos do Portão de Ferro', smell: 'enxofre, ferro quente e cerveja de anão', sound: 'martelos rítmicos que param quando vocês param', weather: 'calor de forja mesmo no inverno da montanha', objective: 'Descobrir por que a forja antiga acende sozinha e o que ela está forjando', villain: 'um espírito de forja preso num molde de guerra', motivation: 'terminar a última arma encomendada há cem anos', puzzle: 'a sequência certa de foles, água e martelo', skill: 'História', monster: 'armadura animada de anão', rewardItem: 'uma ferramenta que nunca enferruja nem perde o fio', hook: 'a arma forjada tem o símbolo do culto na lâmina' },
   ],
   alandor: [
+    { title: 'O Canto da Sereia de Alandor', place: 'os recifes e o mar aberto da costa de Alandor', smell: 'sal, algas e madeira molhada', sound: 'um canto lindo demais vindo das pedras', weather: 'mar calmo demais antes da maré virar', objective: 'Salvar os pescadores enfeitiçados pelo canto e descobrir o que a sereia quer em troca', villain: 'um capitão que vende o canto gravado em conchas mágicas', motivation: 'naufrágios valem ouro para quem saqueia primeiro', puzzle: 'cera nos ouvidos, corda no mastro e negociar sem olhar nos olhos dela', skill: 'Persuasão', monster: 'sereia dos recifes', rewardItem: 'uma concha que guarda o som do mar e avisa tempestade', hook: 'a sereia conhece o nome de um herói afogado da família de alguém', bossRule: 'o canto encanta quem ouve sem proteção; ela não sai da água — o terreno é a arma dela' },
     { title: 'O farol que chama navios', place: 'o farol de pedra negra na costa de Alandor', smell: 'sal, algas e óleo de baleia', sound: 'ondas e um sino de navio que não existe', weather: 'tempestade chegando do mar', objective: 'Impedir que o farol acenda a luz errada e jogue navios nas pedras', villain: 'um faroleiro trocado por um impostor', motivation: 'saquear os destroços com os piratas', puzzle: 'o código de luzes do diário do faroleiro', skill: 'Investigação', monster: 'pirata da névoa', rewardItem: 'uma luneta que enxerga através de névoa comum', hook: 'um navio fantasma respondeu ao sinal' },
   ],
   eudoria: [
+    { title: 'A Rainha do Ninho de Seda', place: 'a floresta fechada na fronteira de Mirendel com Eudoria', smell: 'folha úmida e seda doce', sound: 'fios grossos como corda vibrando entre árvores', weather: 'neblina presa na copa das árvores', objective: 'Libertar viajantes em casulos e abrir a estrada das caravanas', villain: 'um nobre de Mirendel que usa a estrada fechada para esconder contrabando', motivation: 'a carta no casulo compromete o nome dele', puzzle: 'fio frio só estica; fio quente corta — lâmina aquecida e fios-âncora mudam a luta', skill: 'Natureza', monster: 'rainha aranha do ninho de seda', rewardItem: 'seda rara para corda/armadura leve e preço melhor nas lojas da rota', hook: 'o mensageiro do casulo carrega uma carta que compromete um nobre', bossRule: 'a rainha sente vibração na teia: furtividade no chão não funciona; voar, queimar fios ou cortar âncoras muda a luta' },
     { title: 'O arquivo de folhas vivas', place: 'a biblioteca-árvore dos elfos de Eudoria', smell: 'chuva em folha nova e pergaminho antigo', sound: 'páginas virando sozinhas no vento', weather: 'névoa dourada de fim de tarde', objective: 'Recuperar a folha viva roubada antes que a memória dela apague', villain: 'um arquivista élfico que vende memórias', motivation: 'comprar de volta a própria juventude', puzzle: 'as folhas só se leem na ordem das estações', skill: 'Arcanismo', monster: 'guardião de videiras', rewardItem: 'uma folha que guarda uma memória perfeita por um ano', hook: 'a folha roubada falava do medalhão de Myrkul' },
   ],
   daesir: [
+    { title: 'O Basilisco da Caverna de Pedra', place: 'a mina antiga sob as colinas de Daesir, com lago subterrâneo', smell: 'pedra molhada, cristal e ar parado', sound: 'goteiras e um arrastar pesado de escamas', weather: 'subterrâneo frio, reflexos na água', objective: 'Recuperar o veio de cristal e libertar os mineiros petrificados sem olhar o basilisco nos olhos', villain: 'contrabandistas que soltaram o basilisco para fechar a mina e baixar o preço dela', motivation: 'comprar a mina por migalhas', puzzle: 'lutar de olho fechado, por reflexo na água/espelho ou guiado pela voz do aliado; o veneno destilado desfaz a pedra', skill: 'Percepção', monster: 'basilisco da caverna de pedra', rewardItem: 'antídoto de petrificação e cristal para aprimorar arma', hook: 'um mineiro libertado deve um favor — e viu quem soltou a fera', bossRule: 'olhar direto petrifica aos poucos (primeiro as pernas); matar sem colher a glândula perde a cura dos petrificados' },
     { title: 'O poço do oásis seco', place: 'o oásis de palmeiras tortas em Daesir', smell: 'areia quente e tâmaras fermentadas', sound: 'vento assobiando nas ruínas enterradas', weather: 'calor de rachar pedra', objective: 'Descobrir quem desviou a água do oásis e salvar as caravanas', villain: 'um mercador de água com guardas pagos', motivation: 'monopolizar a rota do deserto', puzzle: 'o aqueduto enterrado segue as estrelas de verão', skill: 'Sobrevivência', monster: 'escorpião gigante do deserto', rewardItem: 'um cantil que nunca fica totalmente vazio', hook: 'nas ruínas há uma porta com o símbolo do culto' },
   ],
   notoria: [
+    { title: 'O Vampiro do Castelo de Notória', place: 'o castelo e o cemitério de torres roxas de Notória', smell: 'incenso, pedra fria e rosas mortas', sound: 'morcegos e um cravo distante', weather: 'noite longa sem lua', objective: 'Libertar a vila do vampiro que cobra sangue como imposto — ou negociar o fim do acordo antigo', villain: 'o vampiro senhor do castelo, elegante e paciente há séculos', motivation: 'manter o acordo de sangue que o mantém jovem', puzzle: 'convite, água corrente, luz do amanhecer e o caixão escondido sob a capela', skill: 'Religião', monster: 'vampiro senhor do castelo', rewardItem: 'a chave do castelo e um cálice que purifica veneno', hook: 'alguém da vila renova o acordo por vontade própria', bossRule: 'ele charma antes de lutar e vira névoa para fugir; estaca só com ele imobilizado' },
     { title: 'A procissão sem rosto', place: 'as ruas de torres roxas de Notória', smell: 'incenso doce e vinho azedo', sound: 'cantos abafados atrás de máscaras', weather: 'noite sem lua e sem vento', objective: 'Infiltrar a procissão do culto e libertar quem foi marcado para o ritual', villain: 'uma sacerdotisa do medalhão', motivation: 'completar o rito que Rak começou', puzzle: 'as máscaras certas para cada rua da procissão', skill: 'Enganação', monster: 'acólito mascarado', rewardItem: 'uma máscara que esconde o rosto de magia de adivinhação fraca', hook: 'o ritual era só o ensaio de algo maior' },
   ],
   volkrannis: [
     { title: 'O coração de lava roubado', place: 'as forjas de obsidiana de Volkrannis', smell: 'cinza, enxofre e pão assando em pedra quente', sound: 'o vulcão roncando como um bicho dormindo', weather: 'cinza fina caindo como neve cinzenta', objective: 'Recuperar o coração de lava que mantém as forjas vivas', villain: 'um ferreiro exilado que quer forjar uma coroa de dragão', motivation: 'provar que o clã errou ao expulsá-lo', puzzle: 'atravessar o rio de lava nas pedras que esfriam no ritmo do vulcão', skill: 'Atletismo', monster: 'salamandra de lava', rewardItem: 'uma gema que guarda calor de forja por uma noite', hook: 'a coroa de dragão já tem dono esperando' },
   ],
   braham: [
+    { title: 'A Serpente do Lago Fundo', place: 'o lago frio de Braham, ilha de pedra e caverna submersa', smell: 'água gelada, pinho e pedra', sound: 'sinos abafados debaixo da água', weather: 'frio limpo, lago espelhado', objective: 'Recuperar o sino afundado da capela sem acordar a serpente — ou acordar de propósito, com plano', villain: 'pescadores rivais que querem a escama da serpente', motivation: 'vender escama para escudo de nobre', puzzle: 'nadar faz barulho, remar devagar não; o coração fica no meio do corpo, não atrás da cabeça', skill: 'Furtividade', monster: 'serpente gigante do lago fundo', rewardItem: 'escama para escudo, bênção da capela e rota fluvial liberada no mapa', hook: 'o sino mantém a serpente dormindo: a vila precisa dele no campanário, não no lago', bossRule: 'ela só dá o bote com o pescoço dobrado em S e sente vibração na água: olhe o pescoço, não a cabeça' },
     { title: 'A aldeia que não acorda', place: 'a aldeia de telhados de neve em Braham', smell: 'lenha de pinho e sopa esquecida no fogo', sound: 'nenhum — nem cachorro, nem vento', weather: 'neve silenciosa e frio que morde', objective: 'Acordar a aldeia presa num sono mágico antes que o frio vença', villain: 'uma bruxa do inverno solitária', motivation: 'queria companhia que não fosse embora nunca', puzzle: 'o sino dos sonhos só toca para quem conta uma verdade', skill: 'Intuição', monster: 'lobo de gelo', rewardItem: 'um cobertor que mantém quem dorme sempre aquecido', hook: 'a bruxa conhecia o nome de um dos heróis' },
   ],
   unjatran: [
+    { title: 'O Monge do Soco de Uma Hora', place: 'o templo abandonado nas montanhas de Unjatran', smell: 'neve, incenso velho e pedra fria', sound: 'silêncio e respiração lenta', weather: 'neve fina e céu limpo', objective: 'Contratar (ou desafiar) o monge andarilho para enfrentar o guardião acorrentado do templo', villain: 'o guardião acorrentado, despertado por saqueadores', motivation: 'proteger o sino de gelo do templo', puzzle: 'o soco carrega com meditação; quem apanha perde a carga — interromper é a defesa', skill: 'Intuição', monster: 'guardião acorrentado do templo', rewardItem: 'técnica de respiração (recuperar recurso em descanso curto) e respeito dos monges', hook: 'o nível do monge é fama exagerada: o poder real é paciência e leitura de ombro', bossRule: 'minutos meditando viram dano absurdo; na luta contra ele, interromper a meditação é a única defesa' },
     { title: 'O trono de gelo vazio', place: 'a fortaleza de gelo de Unjatran', smell: 'gelo limpo, couro e fumaça de turfa', sound: 'o gelo da fortaleza cantando ao rachar', weather: 'aurora no céu e frio de -20', objective: 'Decidir quem senta no trono de gelo antes que as tribos guerreiem', villain: 'um pretendente com um exército de mercenários do sul', motivation: 'vender as minas de gelo eterno ao culto', puzzle: 'as runas do trono só aceitam quem passou pela prova do vento', skill: 'Persuasão', monster: 'gigante do gelo jovem', rewardItem: 'um manto de pele branca que esconde na neve', hook: 'o trono guarda uma carta selada com o símbolo conhecido' },
   ],
 };
@@ -2384,6 +2699,7 @@ function generateMission(room, index = null) {
     place: template.place, objective: template.objective,
     senses: { smell: template.smell, sound: template.sound, weather: template.weather },
     villain: { name: template.villain, motivation: template.motivation },
+    bossRule: template.bossRule || 'o chefe tem uma regra própria anunciada por pistas (pegadas, relatos, teste de conhecimento) antes do combate',
     puzzle: { name: template.puzzle, skill: template.skill, dc,
       clues: ['a primeira pista está com o NPC novo, se ganharem a confiança dele',
         'o lugar guarda a segunda pista para quem investigar com calma',
@@ -2392,14 +2708,23 @@ function generateMission(room, index = null) {
       bonus: clamp(3 + Math.floor(level / 2), 3, 12), dice: level >= 8 ? 10 : level >= 4 ? 8 : 6 },
     stages: ['chegada e primeiro contato', 'investigação e pistas', 'puzzle com consequência',
       'confronto com o vilão', 'retorno, recompensa e gancho'],
+    beats: [
+      `Abertura em ${template.place} (${region?.name || regionId}): objetivo, recompensa e primeira pista da regra do chefe.`,
+      `Conhecer ${npcName} (NPC novo, foto oficial): informação pública sem rolagem, segredo só jogando.`,
+      'Acontecimento no caminho (nunca só ir e voltar): encontro, obstáculo com física do terreno ou outro NPC novo.',
+      `Investigação/puzzle: ${template.puzzle} (${template.skill} CD ${dc}); erro custa tempo/atenção, nunca trava.`,
+      `Regra do chefe anunciada por pistas: ${template.bossRule || 'regra própria descoberta jogando'}.`,
+      `Confronto com ${template.villain} (${template.motivation}) e ${template.monster}, escalado e vencível; liberdade total de solução.`,
+      `Retorno/celebração aberta e recompensa com história (${template.rewardItem}); gancho: ${template.hook}.`,
+    ],
     roteiro: [
       `1. Abertura em ${template.place} (${region?.name || regionId}): cheiro de ${template.smell}, som de ${template.sound}, clima de ${template.weather}; objetivo e recompensa claros.`,
       `2. Primeiro contato com ${npcName}: aparência e personalidade fixas, informação pública sem rolagem, segredo só jogando.`,
-      `3. Investigação: pistas em camadas (NPC, lugar, consequência de erro), sem travar a missão.`,
-      `4. Puzzle: ${template.puzzle} (${template.skill} CD ${dc}); erro custa tempo/atenção, nunca beco sem saída.`,
-      `5. Encontro em área de perigo: Percepção do grupo contra a Furtividade do inimigo — quem avista primeiro ganha a vantagem; emboscada só se o inimigo vencer.`,
-      `6. Confronto com ${template.villain} (${template.motivation}) e ${template.monster}, escalado ao nível ${level} e vencível.`,
-      `7. Retorno e recompensa com história (${template.rewardItem}); gancho: ${template.hook}.`,
+      '3. Acontecimento no caminho: encontro/obstáculo/NPC novo — missão nunca é só ir e voltar sem nada.',
+      `4. Investigação e puzzle: ${template.puzzle} (${template.skill} CD ${dc}); pistas em camadas, erro custa tempo/atenção, nunca beco sem saída.`,
+      `5. Regra do chefe por pistas: ${template.bossRule || 'regra própria do chefe descoberta jogando'}. Encontro em área de perigo: Percepção contra Furtividade — quem avista primeiro ganha a vantagem.`,
+      `6. Confronto com ${template.villain} (${template.motivation}) e ${template.monster}, escalado ao nível ${level} e vencível; solução livre (lutar, negociar, enganar, fugir com o objetivo).`,
+      `7. Retorno, celebração aberta e recompensa com história (${template.rewardItem}); gancho: ${template.hook}.`,
       '8. Finalizar missão libera a próxima região do mapa (colorindo) e a próxima missão; descanso/acordar abre o capítulo seguinte.',
     ],
     reward: { gp: 60 + level * 40, xp: 100 + level * 50, item: template.rewardItem },
@@ -2483,6 +2808,7 @@ function updateSagaMemory(room) {
     `Regiões descobertas no mapa: ${(story.discoveredRegions || []).join(', ')}.`,
     `NPCs descobertos: ${(story.customNpcs || []).map((n) => n.name).join(', ') || 'nenhum ainda'}.`,
     `Grupo: ${party || '—'}.`,
+    `CONTEXTO INDIVIDUAL POR JOGADOR (núcleos separados, nunca misturar histórias/lugares): ${presentCharacters(room).map((c) => { const farm = (story.farmByChar || {})[c.id]; const mem = ((story.playerMemory || {})[c.id] || []).slice(-4).join(' | '); return `${c.name}: nível ${c.level}, lugar ${charPlace(room, c)}${farm?.active ? `, FARMANDO na floresta (caçada ${farm.hunts || 0})` : ''}${mem ? `, histórico próprio: ${mem}` : ''}`; }).join(' ;; ') || '—'}. Turnos alternam entre os núcleos; cena, NPCs e peculiaridades são do lugar de quem age.`, 
     `Fatos lembrados: ${(story.memory || []).slice(-10).join(' | ')}`,
   ].join(' ');
   return story.sagaMemory;
@@ -2727,7 +3053,7 @@ function applyAiImprovisation(room, parsed, actorCharId = null) {
     }
   }
   if (Array.isArray(parsed.suggestions)) {
-    const sug = parsed.suggestions.map((x) => clean(x, 90)).filter(Boolean).slice(0, 4);
+    const sug = [...new Set(parsed.suggestions.map((x) => clean(x, 90)).filter(Boolean))].slice(0, 2);
     if (sug.length) { story.aiSuggestions = sug; story.aiSuggestionsFor = actorCharId || null; }
   }
 }
@@ -2913,6 +3239,9 @@ function attackRollModifier(attacker, target, attackName = '', actionText = '') 
   if (target && hasCondition(target, 'Escondido')) { mod -= 2; notes.push(`${target.name} está escondido (−2 no ataque)`); }
   if (hasCondition(attacker, 'Ajudado')) { mod += 2; notes.push(`ajuda de aliado (+2)`); consume.push([attacker, 'Ajudado']); }
   let advantage = false;
+  if (/pelas costas|por trás|por tras|nas costas|ataque furtivo pelas costas/i.test(actionText)) {
+    advantage = true; notes.push('ataque pelas costas: SEMPRE vantagem (2d20, fica o maior)');
+  }
   if (attacker.recklessArmed) { advantage = true; attacker.recklessArmed = false; notes.push('Ataque Imprudente: vantagem (2d20, fica o maior)'); }
   if (target && hasCondition(target, 'Imprudente')) { mod += 2; notes.push(`${target.name} está Imprudente, sem defesa (+2 no ataque)`); consume.push([target, 'Imprudente']); }
   return { mod, notes, consume, advantage };
@@ -2990,14 +3319,42 @@ function expireAmbushFirstStrike(room, attackerKey) {
     : attackerKey === 'monster';
   if (attackerMatches) { ambush.advantagePending = false; ambush.firstStrikeDone = true; }
 }
+
+// Beta 1.0.2 — monstro que aparece ganha descrição física horrenda em UMA
+// frase curta, para dar medo sem alongar o combate (pedido do Gabriel).
+function monsterHorrorDescription(room) {
+  const mons = (room.combat?.monsters || []).filter((m) => m.hp > 0);
+  if (!mons.length) return '';
+  const lead = mons[0]; const n = normalizeText(lead.name);
+  const desc = /basilisco/.test(n) ? 'escamas rachadas como pedra viva, olhos amarelos que não piscam e uma língua negra provando o ar'
+    : /dragao|wyvern/.test(n) ? 'asas que apagam a luz, escamas do tamanho de escudos e fumaça vazando entre dentes de marfim'
+    : /lobisomem/.test(n) ? 'focinho alongado pingando baba, olhos de brasa e garras que riscam a pedra ao andar'
+    : /vampiro/.test(n) ? 'pele de cera, olhos vermelhos fundos e caninos longos demais para uma boca humana'
+    : /aranha/.test(n) ? 'patas peludas do tamanho de lanças, quelíceras gotejando veneno e olhos demais brilhando no escuro'
+    : /coruja/.test(n) ? 'olhos leitosos e cegos, cabeça girando sem som e garras curvas do tamanho de foices'
+    : /esqueleto|zumbi|morto/.test(n) ? 'carne pendurada nos ossos, órbitas vazias e um cheiro de terra de cemitério'
+    : /ogro|troll|gigante|minotauro/.test(n) ? 'músculos inchados sob pele grossa, presas tortas e um bafo de carne podre'
+    : /lobo/.test(n) ? 'pelagem eriçada, presas à mostra e olhos âmbar fixos na garganta de vocês'
+    : /goblin|rak|kobold/.test(n) ? 'orelhas enormes, dentes tortos e olhos amarelos cheios de malícia faminta'
+    : /orc|gnoll/.test(n) ? 'presas inferiores, cicatrizes de guerra e um rosnado que vibra no peito'
+    : /serpente|hidra|kraken/.test(n) ? 'corpo sinuoso e úmido, olhos hipnóticos e uma boca que abre mais do que devia'
+    : 'olhos famintos, corpo deformado pela própria natureza e um cheiro que embrulha o estômago';
+  const extra = mons.length > 1 ? ` — e não está sozinho: são ${mons.length}` : '';
+  const warn = room.combat?.overpowered
+    ? ` ⚠️ Isso é FORTE DEMAIS para o grupo agora (nível recomendado: ${room.combat.recommendedLevel || '?'}): lutar pode custar caro — fugir no meio (botão Fugir na aba Combate) é estratégia, não vergonha. Se vencerem, o XP é maior.`
+    : '';
+  return `😱 ${lead.name} surge: ${desc}${extra}.${warn}`;
+}
 function ambushNarration(room) {
   const ambush = room.combat?.ambush;
   if (!ambush) return '';
   const stealth = `Furtividade ${ambush.stealthRoll} ${ambush.stealthBonus >= 0 ? '+' : '−'} ${Math.abs(ambush.stealthBonus)} = ${ambush.stealthTotal}`;
   if (ambush.side === 'players') {
     const actor = room.characters[ambush.attackerId];
-    if (ambush.spotted)
-      return `👀 O grupo avistou os inimigos primeiro (Percepção ${ambush.stealthTotal}) e escolheu a hora do ataque: os inimigos estão SURPRESOS — perdem o primeiro turno, sem reação — e o primeiro golpe de ${actor?.name || 'quem avistou'} tem VANTAGEM (2d20, fica o maior).`;
+    if (ambush.spotted) {
+      const surprisedSpotted = room.combat.monsters.filter((m) => ambush.surprisedIds.includes(m.id));
+      return `EMBOSCADA! 👀 O grupo avistou os inimigos primeiro (Percepção ${ambush.stealthTotal} contra a Percepção passiva dos alvos: ${surprisedSpotted.map((m) => `${m.name} (${m.passivePerception})`).join(', ')}) e escolheu a hora do ataque: os inimigos estão SURPRESOS — perdem o primeiro turno, sem reação — e o primeiro golpe de ${actor?.name || 'quem avistou'} tem VANTAGEM (2d20, fica o maior).`;
+    }
     const surprised = room.combat.monsters.filter((m) => ambush.surprisedIds.includes(m.id));
     const noticed = room.combat.monsters.filter((m) => ambush.noticedIds.includes(m.id));
     if (!surprised.length)
@@ -3047,13 +3404,46 @@ function perceptionLine(per) {
 }
 function spotEncounter(room, kind, per) {
   const story = ensureStory(room);
+  // Aviso ANTES do combate: monstro forte demais é anunciado com nível
+  // recomendado maior, e o grupo escolhe fugir ou lutar mesmo assim.
+  const avgLvl = presentCharacters(room).reduce((a, c) => a + (c.level || 1), 0)
+    / Math.max(1, presentCharacters(room).length);
+  const overpowered = Math.random() < 0.15;
   story.spottedEncounter = { kind, label: encounterLabel(kind, room),
+    overpowered, recommendedLevel: overpowered ? Math.round(avgLvl) + 3 : null,
     stage: story.stage, place: stageOf(room).place, at: Date.now(),
     perception: { rolls: per.rolls, bestCharId: per.best?.charId || null,
       bestName: per.best?.name || null, bestTotal: per.best?.total || 0,
       enemyTotal: per.enemy.total } };
   remember(room, `Inimigos avistados em ${stageOf(room).place}: ${story.spottedEncounter.label}. O grupo viu primeiro (Percepção ${per.best?.total} contra Furtividade ${per.enemy.total}) e escolhe alvo, abordagem ou fuga na aba Combate.`);
   return story.spottedEncounter;
+}
+// Modo farm de XP (Gabriel): depois da missão principal, caçar na floresta
+// dia ou noite, encontros contínuos balanceados pelo motor (nível/grupo/pet);
+// noite = monstros mais fortes (+15% PV, +1 ataque) e +25% XP já no motor.
+function farmEligible(room) {
+  const story = ensureStory(room);
+  return !!(story.missionComplete || story.missionFinished || (story.completedMissions || []).length);
+}
+async function startFarmEncounter(room, ch) {
+  const story = ensureStory(room);
+  story.farmMode = true; story.farmHunts = (story.farmHunts || 0) + 1;
+  story.farmByChar[ch.id] = { active: true, hunts: ((story.farmByChar[ch.id]?.hunts) || 0) + 1, place: 'floresta' };
+  story.charPlaces[ch.id] = 'floresta';
+  (story.playerMemory[ch.id] ||= []).push(`Caçada de farm nº ${story.farmByChar[ch.id].hunts} na floresta (${clockOf(room).phase}), separado do resto do grupo se eles estiverem em outro lugar.`);
+  story.playerMemory[ch.id] = story.playerMemory[ch.id].slice(-12);
+  const clock = clockOf(room);
+  const per = rollEncounterPerception(room, 'wolves');
+  const intro = `🌲 MODO FARM DE XP — caçada nº ${story.farmHunts} na floresta (${clock.phase}, ${clock.label}). Encontros balanceados para o nível e o tamanho do grupo${clock.isNight ? '; à noite os monstros estão mais fortes e perigosos, mas a vitória rende +25% de XP' : ''}.`;
+  if (per.spotted) {
+    const spotted = spotEncounter(room, 'wolves', per);
+    await narrate(room, `${intro} ${perceptionLine(per)} ${per.best.name} avistou primeiro: ${spotted.label}. 👀 Na aba Combate, ataquem com vantagem, observem ou fujam; depois da vitória, escrevam "continuar caçando" para o próximo encontro ou "parar de caçar" para voltar.`, 'scene', turnQuestion(room, ch.id));
+    broadcastState(room); return;
+  }
+  const order = startCombat(room, 'wolves', { enemyAmbush: true });
+  const firstActing = order.find((o) => !o.surprised) || order[0];
+  await narrate(room, `${intro} ${perceptionLine(per)} O monstro avistou vocês primeiro! ${ambushNarration(room)} ${monsterHorrorDescription(room)} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, firstActing));
+  broadcastState(room); monsterTurns(room);
 }
 function clearSurprised(room) {
   for (const c of Object.values(room.characters || {})) removeCondition(c, 'Surpreso');
@@ -3372,6 +3762,75 @@ function combatFlavor(room, attacker, target, attackName, result) {
   const short = (n) => String(n || '').split(',')[0].trim();
   return `${short(attacker.name)} ataca ${short(target.name)} com ${attackName || attacker?.attack?.name || 'sua arma'}: ${pick}.`;
 }
+// Beta 1.0.1: física real em uma cláusula curta — impacto proporcional ao
+// dano/tipo/terreno, sem transformar cada golpe numa narração longa.
+function shortCombatPhysics(room, attacker, target, attackName, actionText, dmg, before, tier, killed) {
+  if (!tier.ok) return tier.id === 'falha-critica' ? 'O impulso passa do ponto e quebra o equilíbrio.' : 'O golpe corta o ar e força um recuo curto.';
+  const type = damageTypeOf(attackName, actionText, attacker);
+  const ratio = before > 0 ? dmg / before : 1;
+  const place = normalizeText(stageOf(room).place || '');
+  const terrain = /floresta|mata|trilha/.test(place) ? ' contra raízes e terra solta'
+    : /dungeon|cripta|caverna|interior|chefe/.test(place) ? ' contra pedra e poeira'
+    : /taverna|vila|praca/.test(place) ? ' entre mesas e poeira do chão' : '';
+  const verb = {
+    perfurante: 'perfura e empurra o corpo para trás', cortante: 'abre o corte e gira o tronco com o impacto',
+    contundente: 'afunda com peso e tira o ar', fogo: 'queima e faz recuar do calor',
+    gelo: 'congela a pele e trava o passo', raio: 'eletrocuta e sacode os músculos',
+    acido: 'corrói e força um recuo', veneno: 'envenena e enfraquece as pernas',
+    necrotico: 'murcha a carne e rouba o fôlego', radiante: 'incinera com luz e cega por um instante',
+    psiquico: 'atinge a mente e quebra a concentração', trovejante: 'esmaga com pressão e joga para trás',
+    forca: 'arrebenta o equilíbrio com impacto seco',
+  }[type] || 'acerta com impacto e empurra para trás';
+  if (killed && tier.id === 'critico' && (['contundente', 'forca'].includes(type) || /peito|soco|punho|chute/.test(normalizeText(actionText))))
+    return `Impacto pesado: o peito afunda, costelas estalam e o corpo desaba sem reação${terrain}.`;
+  if (killed) return `O impacto ${verb}${terrain}; o corpo desaba sem reação.`;
+  if (tier.id === 'critico' && (['contundente', 'forca'].includes(type) || /peito|soco|punho|chute/.test(normalizeText(actionText))))
+    return `Impacto pesado: o peito afunda, costelas estalam e o corpo é jogado para trás${terrain}.`;
+  if (ratio >= 0.5 || tier.id === 'critico') return `Impacto pesado: ${verb}${terrain}.`;
+  if (ratio >= 0.25) return `O golpe ${verb}${terrain}.`;
+  return `Impacto curto: ${verb}.`;
+}
+
+// Beta 1.0.1 — criaturas que falam: ameaça/xingamento no próprio turno e
+// grito ao tomar dano, com a voz distorcida da criatura ([voz:Nome] escolhe
+// tom fino do goblin, grave do orc/ogro). Frase curta: combate continua breve.
+function speakingCreatureKind(entity) {
+  const n = normalizeText(`${entity?.name || ''} ${entity?.attackName || ''}`);
+  if (/rak|chefe goblin/.test(n)) return 'rak';
+  if (/goblin|hobgoblin|kobold/.test(n)) return 'goblin';
+  if (/\borc|orca|gnoll/.test(n)) return 'orc';
+  if (/ogro|ogra|troll|trasgo|gigante|minotauro/.test(n)) return 'ogro';
+  if (/bandido|ladrao|ladrão|pirata|cultista|guarda|mercenario|mercenário/.test(n)) return 'humano';
+  if (/dragao|dragão|wyvern/.test(n)) return 'dragao';
+  if (/vampiro|lich|bruxa|feiticeir|mago|necromante/.test(n)) return 'sombrio';
+  return null;
+}
+const CREATURE_CRIES = {
+  rak: { ameaca: ['Vocês vão virar jantar dos meus goblins!', 'O medalhão é MEU, seus vermes!', 'Peguem eles! Sem piedade!'],
+    dor: ['AAAAH! Vocês vão pagar por isso!', 'Ai! Meu orgulho! Matem eles!', 'GRRR! Isso não fica assim!'] },
+  goblin: { ameaca: ['Parado! Paga ou morre!', 'Carne fresca! Pega, pega!', 'Você é meu, grandão!', 'Corta ele! Corta!'],
+    dor: ['AAAAAH!', 'Ai ai ai! Não vale!', 'AAAAH! Minha pele!', 'Socorro! Ele morde de verdade!'] },
+  orc: { ameaca: ['Vou quebrar seus ossos, verme!', 'Sangue! Quero sangue!', 'Você morre aqui, fracote!'],
+    dor: ['GRAAAAH!', 'AAAAH! Você vai se arrepender!', 'GRRR! Só isso?!'] },
+  ogro: { ameaca: ['Eu esmaga você!', 'Você vira papa!', 'Fome! Você é comida!'],
+    dor: ['AAAAAAH!', 'Ai! Eu esmaga mais forte!', 'GRAAAH! Doeu!'] },
+  humano: { ameaca: ['Entrega tudo e ninguém se machuca!', 'Você escolheu o caminho errado, amigo!', 'Última chance: larga a carga!'],
+    dor: ['AAAAH!', 'Droga! Você vai pagar!', 'Ai! Segura ele!'] },
+  dragao: { ameaca: ['Pequenos mortais... ousam entrar no meu domínio?', 'Seu ouro e sua vida: escolham o que perdem primeiro.'],
+    dor: ['GRAAAAAH!', 'Insolentes! Vocês ousam me ferir?!'] },
+  sombrio: { ameaca: ['Sua alma já tem dono...', 'A escuridão agradece a visita.'],
+    dor: ['AAAAH! Malditos!', 'Você... vai pagar por isso!'] },
+};
+function creatureBattleCry(entity, context = 'ameaca') {
+  const kind = speakingCreatureKind(entity);
+  if (!kind) return '';
+  const pool = CREATURE_CRIES[kind][context] || [];
+  if (!pool.length) return '';
+  entity._cryCount = (entity._cryCount || 0) + 1;
+  const phrase = pool[(entity._cryCount - 1) % pool.length];
+  const short = String(entity.name || kind).split(',')[0].trim();
+  return `[voz:${short}] "${phrase}" `;
+}
 // Registra e narra a consequência escalonada de um ataque (jogador ou monstro).
 // O dano principal já foi aplicado pelo chamador; aqui entram condição,
 // punição do 1 natural e o gore proporcional.
@@ -3385,33 +3844,33 @@ function applyCombatOutcome(room, { attacker, target, roll, total, ac, dmg = 0, 
     if (/(girando|rodando|ao redor|em volta)/i.test(actionText) && allies.length) {
       const ally = allies[0]; const nick = Math.min(1, Math.max(0, ally.hp - 1));
       ally.hp -= nick;
-      effect = `FALHA CRÍTICA: o golpe gira descontrolado e raspa em ${ally.name}${nick ? `, abrindo um corte de ${nick} de dano` : ''} — ${attacker.name} fica devendo desculpas e uma cerveja.`;
+      effect = `FALHA CRÍTICA: raspa em ${ally.name}${nick ? ` (${nick} de dano)` : ''}.`;
     } else if (kind === 'magia' || kind === 'fogo') {
       const recoil = attacker.hp > 1 ? 1 : 0;
       attacker.hp -= recoil;
-      effect = `FALHA CRÍTICA: a energia volta contra ${attacker.name}, queimando a própria mão${recoil ? ` (${recoil} de dano)` : ''} e apagando o ataque no ar.`;
+      effect = `FALHA CRÍTICA: a energia volta contra ${attacker.name}${recoil ? ` (${recoil} de dano)` : ''}.`;
     } else if (kind === 'lamina') {
       addCondition(attacker, 'Arma caída');
-      effect = `FALHA CRÍTICA: a arma escapa da mão de ${attacker.name} e cai tilintando no chão — recolher custa o próximo ataque (−2 registrado).`;
+      effect = `FALHA CRÍTICA: a arma de ${attacker.name} cai no chão (−2 no próximo ataque).`;
     } else {
       addCondition(attacker, 'Caído');
-      effect = `FALHA CRÍTICA: ${attacker.name} perde o equilíbrio no golpe, tropeça no próprio impulso e cai de cara no chão (condição Caído registrada).`;
+      effect = `FALHA CRÍTICA: ${attacker.name} tropeça e fica Caído.`;
     }
   } else if (tier.ok && !killed && tier.id === 'critico') {
-    effect = `O crítico abala ${String(target.name).split(',')[0]} por inteiro — mas continua de pé com ${target.hp} PV; Caído só quando uma regra ou efeito derrubar.`;
+    effect = `${String(target.name).split(',')[0]} continua de pé com ${target.hp} PV.`;
   } else if (tier.ok && !killed && tier.id === 'sucesso-alto') {
     addCondition(target, 'Desequilibrado');
-    effect = `Feito impressionante: ${target.name} fica ${adjGender(target, 'Desequilibrado', 'Desequilibrada')}, cambaleando e ${adjGender(target, 'exposto', 'exposta')} (+2 para o próximo ataque contra ${entityPronoun(target) === 'ela' ? 'ela' : 'ele'}).`;
+    effect = `${target.name} fica ${adjGender(target, 'Desequilibrado', 'Desequilibrada')} (+2 no próximo ataque contra ${entityPronoun(target) === 'ela' ? 'ela' : 'ele'}).`;
   } else if (tier.id === 'falha-perto') {
-    effect = 'Erra por pouco — sem punição, só o vento do golpe e o inimigo de olhos arregalados.';
+    effect = 'Erra por pouco, sem punição.';
   }
   const nonlethalDown = killed && ((room.pendingNpcCombat?.nonlethal
     && target.npcId && target.npcId === room.pendingNpcCombat.npcId)
     || room.combat?.nonlethalTargetId === target.id);
   const flavor = nonlethalDown
-    ? `${target.name} apaga com o golpe e desaba no chão, respirando firme — desmaiado, não morto. A multidão separa e joga água na cara dele.`
-    : combatFlavor(room, attacker, target, attackName, killed ? 'kill' : tier.id === 'critico' ? 'crit' : tier.ok ? 'hit' : 'miss');
-  const gore = tier.ok && !nonlethalDown ? goreDescription({ room, attacker, target, attackName, actionText, dmg, before, tier, killed, againstEnemy }) : '';
+    ? `${target.name} desaba desmaiado, respirando firme — não morreu.`
+    : shortCombatPhysics(room, attacker, target, attackName, actionText, dmg, before, tier, killed);
+  const gore = ''; // Beta 1.0.1: física curta substitui gore longo em cada golpe
   if (room.combat) {
     const prev = room.combat.lastClash || {};
     room.combat.lastClash = { ...prev,
@@ -3421,12 +3880,13 @@ function applyCombatOutcome(room, { attacker, target, roll, total, ac, dmg = 0, 
       targetId: prev.targetId || target.id,
       effectType: damageTypeOf(attackName, actionText, attacker),
       hit: !!tier.ok, crit: tier.id === 'critico', killed: !!killed && !nonlethalDown,
-      healed: false, dmg, at: Date.now() };
+      healed: false, dmg, attackerName: attacker.name || '', targetName: target.name || '', at: Date.now() };
   }
   const story = ensureStory(room);
   story.lastOutcome = { kind: 'attack', tier: tier.id, label: tier.label, roll, total, target: ac, actor: attacker.name, targetName: target.name, dmg, effect: effect || gore };
   remember(room, `Ataque de ${attacker.name} contra ${target.name}: ${tier.label} (d20=${roll}, total ${total} vs CA ${ac}, ${dmg} de dano)${effect ? ` — ${effect}` : ''}`);
-  return { tier, effect, gore, flavor, text: [flavor, gore, effect].filter(Boolean).join(' ') };
+  const cry = tier.ok && dmg > 0 && againstEnemy ? creatureBattleCry(target, 'dor') : '';
+  return { tier, effect, gore, flavor, text: [flavor, cry.trim(), effect].filter(Boolean).join(' ') };
 }
 // Consequência escalonada de teste (social, percepção, magia, criativo...).
 // Retorna texto para anexar à narração e registra efeito no motor:
@@ -4592,9 +5052,42 @@ function detectSceneTravel(room, actor, text) {
 // move o grupo (jogadores no mesmo lugar, pets e companheiros juntos),
 // limpa NPCs da cena anterior e registra quem está na nova; sem viagem,
 // quem fala/age entra e quem saiu sai.
+
+// Bestiário: criatura vista em cena/combate entra no livro do personagem.
+const BESTIARY_CREATURES = ['Goblin','Orc','Ogro','Troll','Lobisomem','Basilisco','Dragão','Wyvern',
+  'Coruja Gigante Cega','Rainha Aranha','Hidra','Quimera','Minotauro','Esqueleto','Zumbi','Vampiro',
+  'Banshee','Golem de Pedra','Elemental do Fogo','Grifo','Unicórnio','Fada','Kraken','Demônio',
+  'Chupa-Cabra','Fada do Dente','Sereia','Saci','Cuca','Mula sem Cabeça','Boitatá','Lobo Sombrio',
+  'Urso','Lobo','Águia','Falcão','Cachorro','Gato','Coruja','Corvo','Papagaio','Cavalo','Raposa','Cobra','Sapo','Morcego','Javali','Cervo','Tartaruga','Aranha','Texugo'];
+function discoverCreatures(room, text = '', actorId = null) {
+  // Bestiário individual por jogador (Gabriel): cada um descobre separado;
+  // exceção — quem está no MESMO lugar/missão vendo o mesmo monstro
+  // descobre junto. Quem está longe (farmando, outra missão) não ganha.
+  const story = ensureStory(room);
+  const hay = normalizeText(`${text} ${(room.combat?.monsters || []).map((m) => m.name).join(' ')}`);
+  const actor = room.characters[actorId] || null;
+  const actorPlace = actor ? charPlace(room, actor) : null;
+  const witnesses = presentCharacters(room).filter((c) => !actor || charPlace(room, c) === actorPlace);
+  for (const name of BESTIARY_CREATURES) {
+    const key = normalizeText(name).split(' ')[0];
+    if (key.length > 3 && hay.includes(key)) {
+      if (!story.bestiaryDiscovered.includes(name)) story.bestiaryDiscovered.push(name);
+      for (const w of witnesses) {
+        story.bestiaryByChar[w.id] ||= [];
+        if (!story.bestiaryByChar[w.id].includes(name)) {
+          story.bestiaryByChar[w.id].push(name);
+          notify(room, [w.id], '📕', `Nova criatura no seu bestiário: ${name}`,
+            `${w.name} viu ${name} de perto e desenhou a página no próprio bestiário. Abra Personagens → Bestiário para ler descrição, habilidade e fraqueza.`);
+        }
+      }
+    }
+  }
+  return story.bestiaryDiscovered;
+}
 function syncScenePresence(room, { text = '', kind = 'scene', actorId = null, voiceSegments = [] } = {}) {
   if (['answer', 'dmanswer', 'xp', 'levelup'].includes(kind)) return;
   const story = ensureStory(room);
+  discoverCreatures(room, text, actorId); if (kind !== 'combat') advanceClock(room, 15);
   const actor = room.characters[actorId] || presentCharacters(room)[0] || null;
   if (!actor) return;
   const present = detectPresentNpcs(room, text, voiceSegments);
@@ -4761,14 +5254,17 @@ function maybeRoleplayAward(room, char, rawText) {
   if (story.roleplayAwards[key] || total >= 3) return '';
   story.roleplayAwards[key] = true;
   ensureCharacter(char);
-  let note;
+  // Beta 1.0.3: o Mestre decide na hora quanto o roleplay rende, pela
+  // qualidade da interpretação, e avisa no sino INDIVIDUAL do jogador.
+  const rpXp = roleplayScore(char, rawText) >= 5 ? 25 : roleplayScore(char, rawText) >= 4 ? 15 : 10;
+  char.xp += rpXp;
+  let note = `✨ Bônus de interpretação: +${rpXp} XP para ${char.name} pela cena bem interpretada (agora ${char.xp} XP)`;
   if (!char.heroicInspiration) {
     char.heroicInspiration = true;
-    note = `✨ Bônus de interpretação: +Inspiração para ${char.name} (vantagem guardada para um teste futuro — o motor gasta sozinho se ele falhar por pouco).`;
-  } else {
-    char.xp += 10;
-    note = `✨ Bônus de interpretação: +10 XP para ${char.name} pela cena bem interpretada (agora ${char.xp} XP).`;
-  }
+    note += ` e +Inspiração guardada para um teste futuro (o motor gasta sozinho se ele falhar por pouco).`;
+  } else note += `.`;
+  notify(room, [char.id], '🎭', `+${rpXp} XP de interpretação — ${char.name}`,
+    `O Mestre decidiu na hora: sua interpretação rendeu ${rpXp} XP (roleplay também rende, não é só combate e missão). Total: ${char.xp} XP.`);
   log(room, note);
   remember(room, note);
   return note;
@@ -4905,9 +5401,9 @@ function sceneTargets(room, viewerPlace = null) {
         && canonicalNpcIdentity(t.name) === canonicalNpcIdentity(m.name))) continue;
     targets.push({ key: `monster:${m.id}`, kind: 'monster', id: m.id,
       name: m.name, short: m.short || m.name,
-      role: m.hp <= 0 ? 'Derrotado' : `Inimigo em combate · ${m.hp}/${m.maxHp} PV · CA ${m.ac}`,
+      role: m.hp <= 0 ? 'Derrotado' : `Inimigo em combate · ${m.hp}/${m.maxHp} PV · CA ${monsterAc(m)}`,
       art: m.art, artFallback: m.artFallback || '/goblin.svg', artFocus: m.artFocus,
-      hp: m.hp, maxHp: m.maxHp, ac: m.ac, down: m.hp <= 0 });
+      hp: m.hp, maxHp: m.maxHp, ac: monsterAc(m), down: m.hp <= 0 });
   }
   for (const c of presentCharacters(room).filter((x) => charPlace(room, x) === place)) {
     const portrait = playerPortrait(room, c);
@@ -4980,10 +5476,24 @@ function sceneOf(room, viewerCharId = null) {
   // lobby/ordem) recebe lista vazia. Quem está na vez recebe as sugestões
   // da IA feitas para ELE neste turno; sem sugestão dele, as da cena atual.
   const turnCharId = room.phase === 'playing' ? currentCharId(room) : null;
+  const contextualSuggestions = () => {
+    if ((story.farmByChar?.[turnCharId]?.active || (story.farmMode && !Object.keys(story.farmByChar || {}).length)) && !room.combat) return ['Continuar caçando monstros na floresta', 'Parar de caçar e voltar à história'];
+    if (!story.farmMode && farmEligible(room) && !room.combat && (story.missionComplete || story.missionFinished))
+      return ['Ir à floresta caçar monstros (farm de XP)', 'Celebrar e descansar com o grupo'];
+    const raw = story.aiSuggestions?.length && story.aiSuggestionsFor === turnCharId
+      ? story.aiSuggestions : s.suggestions;
+    const out = [...new Set((raw || []).map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 2);
+    const present = presentSceneNpcs(room, viewerPlace0);
+    const fallbacks = [
+      present[0] ? `Falar com ${present[0].short || present[0].name} sobre o objetivo` : `Investigar ${s.place} com calma`,
+      `Seguir o objetivo: ${String(s.goal || missionStage.goal || 'avançar na missão').replace(/\.$/, '')}`,
+      `Observar ${s.place} antes de decidir`,
+    ];
+    for (const f of fallbacks) { if (out.length >= 2) break; if (!out.includes(f)) out.push(f); }
+    return out.slice(0, 2);
+  };
   const suggestions = viewerCharId && turnCharId && viewerCharId === turnCharId
-    ? (story.aiSuggestions?.length && story.aiSuggestionsFor === turnCharId
-      ? story.aiSuggestions : s.suggestions)
-    : [];
+    ? contextualSuggestions() : [];
   const viewer = viewerCharId ? room.characters[viewerCharId] : null;
   const viewerPlace = viewer ? charPlace(room, viewer) : s.id;
   const presenceHere = scenePresenceEntry(room, viewerPlace);
@@ -5005,6 +5515,14 @@ function sceneOf(room, viewerCharId = null) {
   });
   return { id: s.id, placeId: viewerPlace, title: s.title, place: s.place, objective: soloText(room, (story.flags.bossDefeated && campaign.id === DEFAULT_CAMPAIGN_ID ? 'Rak derrotado ✅ — resgatar Pipo da jaula, pegar o medalhão de Myrkul e voltar à vila pela recompensa' : (s.goal || missionStage.goal)) + '.'), text: soloText(room, s.desc[0]),
     description: soloText(room, s.desc[0]), suggestions,
+    checklist: missionChecklist(room), sceneType: sceneTypeOf(room),
+    clock: { ...clockOf(room),
+      location: { place: presenceHere?.place || s.place,
+        region: (WORLD.regions.find((r) => r.id === presenceHere?.regionId)?.name) || campaign.region,
+        regionId: presenceHere?.regionId || campaign.regionId },
+      travel: WORLD.regions.filter((r) => (story.discoveredRegions || ['mirendel']).includes(r.id))
+        .map((r) => ({ regionId: r.id, region: r.name, place: TRAVEL_PLACES[r.id] || r.name, x: r.x, y: r.y,
+          current: r.id === (presenceHere?.regionId || campaign.regionId) })) },
     npcs: presentNpcPortraits(room, viewerPlace), portraits: mentionedPortraits,
     targets: sceneTargets(room, viewerPlace),
     portrait: mentionedPortraits[0] || null,
@@ -5367,7 +5885,15 @@ function turnQuestion(room, charId = room.turnOrder[room.turnIdx]) {
   if (!char) return 'O que você quer fazer agora para avançar na missão?';
   const player = playerNameFor(room, char.id);
   const who = player && player.toLowerCase() !== char.name.toLowerCase() ? `${char.name} (${player})` : char.name;
-  return `${who}, o que você quer fazer agora para avançar na missão?`;
+  const variants = [
+    `${who}, o que você quer fazer agora para avançar na missão?`,
+    `${who}, qual é o seu próximo passo?`,
+    `${who}, como você quer seguir daqui?`,
+    `${who}, a cena espera por você: qual caminho escolhe?`,
+    `${who}, o que faz agora — um dos caminhos sugeridos ou outra ideia?`,
+  ];
+  const seed = (room.log?.length || 0) + (room.turnIdx || 0) * 2 + String(char.id || '').length;
+  return variants[Math.abs(seed) % variants.length];
 }
 function nextTurnQuestion(room) {
   if (!room.turnOrder.length) return turnQuestion(room);
@@ -6309,32 +6835,35 @@ function consumableResult(room, char, rawText, opts = {}) {
         : `${char.name} dá 1 poção de cura para ${target.name}: cura ${heal.formula} = ${heal.total}, recupera ${healed} PV (${before} → ${target.hp}/${target.maxHp} PV)${before <= 0 && target.hp > 0 ? ' e abre os olhos, de volta' : ''}. Poções de cura na ficha de ${char.name}: ${used.beforeQty} → ${used.afterQty}.` };
   }
   // --- Comida/bebida do inventário (ração, pão, cerveja guardada...) ---
-  const foodMatch = t.match(/(como|comer|bebo|beber|uso|usar|consumo|consumir).{0,35}(ração|racao|rações|racoes|pão|pao|queijo|fruta|comida|refeição|refeicao|cerveja|vinho|suco|chá|cha\b|água da garrafa|agua da garrafa)/);
+  const foodMatch = t.match(/(como|comer|bebo|beber|uso|usar|consumo|consumir).{0,35}(ração|racao|rações|racoes|pão|pao|queijo|fruta|comida|refeição|refeicao|carne de caça|carne|cerveja|vinho|suco|chá|cha\b|água da garrafa|agua da garrafa)/);
   if (foodMatch && !/(poção|pocao)/.test(t)) {
     const word = foodMatch[2];
-    const re = /ração|racao|rações|racoes/.test(word) ? /(ração|racao|rações|racoes)/i
+    const re = /carne/.test(word) ? /carne/i : /ração|racao|rações|racoes/.test(word) ? /(ração|racao|rações|racoes)/i
       : /cerveja/.test(word) ? /cerveja/i : /vinho/.test(word) ? /vinho/i
       : /pão|pao/.test(word) ? /(pão|pao)/i : /queijo/.test(word) ? /queijo/i
       : /fruta/.test(word) ? /fruta/i : /suco/.test(word) ? /suco/i
       : /chá|cha/.test(word) ? /(chá|cha)/i
       : /(comida|refeição|refeicao|ração|racao|pão|pao)/i;
     const used = consumeInventory(char, re);
-    if (used)
+    if (used) {
+      const kind = /cerveja|vinho/.test(word) ? 'drink' : 'meal';
       return { kind: 'narrate', advance: true, mechanical: true,
-        text: `${char.name} consome ${used.item.name} da própria mochila, sem pressa, recuperando o fôlego. ${used.item.name} na ficha: ${used.beforeQty} → ${used.afterQty}.` };
+        text: `${char.name} consome ${used.item.name} da própria mochila, sem pressa, recuperando o fôlego. ${used.item.name} na ficha: ${used.beforeQty} → ${used.afterQty}.${eatMeal(char, kind)}` };
+    }
     // Sem estoque: pedir/comer no lugar que serve vira compra real (1 po);
     // água é grátis. Fora de lugar com comida, avisa sem narrar refeição falsa.
     const placeServes = /(taverna|vila|praça|praca|porto|mercado|aldeia|salao|salão)/.test(stageOf(room).id);
     if (/água|agua/.test(word))
       return { kind: 'narrate', advance: false, mechanical: true,
-        text: `${char.name} bebe água e mata a sede em ${stageOf(room).place}. Sem custo e sem gastar a vez.` };
+        text: `${char.name} bebe água e mata a sede em ${stageOf(room).place}. Sem custo e sem gastar a vez.${eatMeal(char, 'water')}` };
     if (placeServes && /(peço|peco|pedir|quero|como|comer|bebo|beber|almoço|almoco|janto|jantar)/.test(t)) {
       if ((char.gold || 0) < 1)
         return { kind: 'answer', mechanical: true,
           text: `Espera, ${char.name}: você não tem ${word} na mochila nem ouro para comprar (saldo: ${char.gold || 0} po). Ninguém serve fiado sem combinar — peça ajuda, ofereça um favor ou faça outra coisa. O turno continua seu.` };
       const gold = changeGold(char, -1);
+      const kind = /cerveja|vinho/.test(word) ? 'drink' : 'meal';
       return { kind: 'narrate', advance: false, mechanical: true,
-        text: `${char.name} pede ${word} em ${stageOf(room).place}, é servido e consome na hora. Pagou 1 po: ouro ${gold.before} → ${gold.after} po na ficha.` };
+        text: `${char.name} pede ${word} em ${stageOf(room).place}, é servido e consome na hora. Pagou 1 po: ouro ${gold.before} → ${gold.after} po na ficha.${eatMeal(char, kind)}` };
     }
     return { kind: 'answer', mechanical: true,
       text: `Espera, ${char.name}: você não tem ${word} na mochila (estoque: 0) e aqui não há quem sirva. Nenhuma refeição falsa foi narrada e o turno continua seu. Compre suprimentos ou peça a alguém.` };
@@ -7064,8 +7593,9 @@ function everydayResult(room, char, rawText, kind) {
   }
   if (kind === 'order') {
     const drink = /ensopado/.test(t) ? 'um ensopado quente' : /sopa/.test(t) ? 'uma sopa quente' : /água|agua/.test(t) ? 'um copo de água' : /cerveja|caneca/.test(t) ? 'uma caneca de cerveja' : 'algo para comer e beber';
+    const mealNote = eatMeal(char, /água|agua/.test(t) ? 'water' : /cerveja|caneca|vinho|hidromel/.test(t) ? 'drink' : 'meal');
     return { kind: 'narrate', advance: false,
-      text: `${char.name} pede ${drink} com calma. ${who ? `${who} serve sem rodeios, ${ela ? 'observando' : 'observando'} o cliente por cima do balcão` : 'Quem atende serve sem rodeios, observando o cliente'} — gesto simples, mas numa vila com medo, até pedir água vira conversa. Ninguém se opõe, nada precisa ser rolado.` };
+      text: `${char.name} pede ${drink} com calma.${mealNote} ${who ? `${who} serve sem rodeios, ${ela ? 'observando' : 'observando'} o cliente por cima do balcão` : 'Quem atende serve sem rodeios, observando o cliente'} — gesto simples, mas numa vila com medo, até pedir água vira conversa. Ninguém se opõe, nada precisa ser rolado.` };
   }
   if (kind === 'walk')
     return { kind: 'narrate', advance: false,
@@ -7311,9 +7841,55 @@ function restResult(room, char, rawText, intent = restIntent(rawText)) {
     details.push(`🤝 ${comp.short} ${before}→${comp.hp} PV${before <= 0 ? ' (acorda, inconsciente não morre de vez)' : ''}`);
   }
   if (intent.type === 'long') {
-    remember(room, `O grupo fez um descanso longo em ${s.place} e recuperou PV e recursos.`);
+    // Beta 1.0.3: acampar na floresta tem risco de emboscada; cidade é
+    // segura dormindo em quarto de taverna alugado ou na casa de NPC com
+    // quem tem relacionamento — mas algumas noites têm invasão de monstros.
+    const placeKey = `${s.id} ${s.place}`.toLowerCase();
+    const unsafe = /(floresta|mato|mata|dungeon|cripta|caverna|brejo|pantano|pântano|encosta|trilha)/.test(placeKey);
+    const safeCity = /(taverna|vila|praca|praça|porto|mercado|aldeia|cidade|salao|salão)/.test(placeKey);
+    const relHome = Object.values(ensureStory(room).relationships || {})
+      .some((r) => ['namoro', 'casamento', 'noivado'].includes(r.stage));
+    const dayNow = clockOf(room).day;
+    if (unsafe) {
+      // Vigia do acampamento alternando turnos: quem está de vigia rola
+      // Percepção — sucesso acorda o grupo a tempo (sem surpresa).
+      const present = presentCharacters(room).filter((c) => !c.dead);
+      const watcher = present[dayNow % Math.max(1, present.length)] || char;
+      const wBonus = skillBonus(watcher, 'Percepção');
+      const wRoll = d(20), wTotal = wRoll + wBonus;
+      if (Math.random() < 0.35) {
+        const wake = sleepUntilMorning(room);
+        const warned = wTotal >= 13;
+        return { kind: 'narrate', advance: true, rest: true, campAmbush: true,
+          campAmbushSurprise: !warned,
+          text: `⛺ Acampamento em ${s.place}: fogueira baixa e vigia alternando turnos — nesta noite, ${watcher.name} está de vigia. No meio da noite, galhos quebram no escuro. ${watcher.name} rola Percepção: ${wRoll} ${wBonus >= 0 ? '+' : '−'} ${Math.abs(wBonus)} = ${wTotal} (precisava de 13): ${warned ? 'SUCESSO! A vigia acorda todo mundo a tempo, armas na mão — EMBOSCADA frustrada, ninguém surpreso!' : 'não percebeu a tempo — EMBOSCADA no acampamento, grupo surpreso!'} Levantem e lutem, ou fujam para a mata!` };
+      }
+      const wake = sleepUntilMorning(room);
+      return { kind: 'narrate', advance: true, rest: true,
+        text: `⛺ Acampamento em ${s.place} com vigia alternando turnos (${watcher.name} de vigia nesta noite, Percepção ${wTotal}): noite tensa, sons da mata, mas nada ataca. Acordam às ${wake.label} de ${wake.dateLabel}, inteiros (${details.join(', ')}), recursos de volta e barriga pedindo café da manhã.` };
+    }
+    if (safeCity && dayNow % 4 === 2) {
+      const wake = sleepUntilMorning(room);
+      return { kind: 'narrate', advance: true, rest: true, nightInvasion: true,
+        text: `🔔 ALERTA DE ONDA! Vocês dormiam seguros em ${s.place}${relHome ? ' (quarto/casa de quem confia em vocês)' : ' (quarto de taverna alugado)'} quando os sinos da cidade disparam: INVASÃO NOTURNA de monstros nas ruas! Moradores gritam por ajuda — defendam a cidade! Onda balanceada para o nível e tamanho do grupo${presentCharacters(room).length <= 1 ? ' (sozinho: poucos monstros)' : ''}. Depois da defesa, dormem tranquilos.` };
+    }
+    // Quarto com preço fixo por noite, variando por cidade/tamanho.
+    let roomNote = '';
+    if (safeCity) {
+      const regionName = String(ensureStory(room).region || 'Mirendel');
+      const price = /Alandor|Eudoria/.test(regionName) ? 20 : /Barim|Mondor/.test(regionName) ? 12
+        : /Volkrannis|Notória/.test(regionName) ? 15 : 5;
+      const payer = targets.find((c) => !c.dead) || char;
+      ensureCharacter(payer);
+      if ((payer.gold || 0) >= price) { payer.gold -= price;
+        roomNote = ` Quarto da noite: ${price} moedas (preço fixo de ${s.place}), pagas por ${payer.name} (restam ${payer.gold} po).`; }
+      else roomNote = ` Quarto da noite custa ${price} moedas em ${s.place}; sem moedas, o dono deixa por um favor a cobrar depois.`;
+    }
+    // Dormir recupera TUDO e passa o tempo até a manhã seguinte.
+    const wake = sleepUntilMorning(room);
+    remember(room, `O grupo dormiu em ${s.place}, recuperou PV e recursos e acordou na manhã seguinte (${wake.dateLabel}, ${wake.label}).`);
     return { kind: 'narrate', advance: true, rest: true,
-      text: `${char.name} organiza o descanso longo em ${s.place}: vigia combinada, comida quente e sono de verdade. Ao acordar, o grupo está inteiro de novo (${details.join(', ')}) e os recursos diários voltaram. O mundo, porém, não dormiu: o tempo passou e o perigo continua lá fora.` };
+      text: `${char.name} organiza o descanso longo em ${s.place}: vigia combinada, comida quente e sono de verdade. O tempo passa até a manhã seguinte — acordam às ${wake.label} de ${wake.dateLabel}, inteiros de novo (${details.join(', ')}), recursos diários de volta e barriga pedindo café da manhã.${/(taverna|vila|praca|praça|porto|mercado|aldeia|cidade)/.test(`${s.id} ${s.place}`.toLowerCase()) ? ' Cidade segura: quarto de taverna alugado ou casa de NPC com quem têm relacionamento — sem emboscada de acampamento.' : ''}${roomNote} O mundo, porém, não dormiu: o perigo continua lá fora.` };
   }
   for (const c of targets) if (c.pet && !c.dead) details.push(restPet(c, false));
   remember(room, `${char.name} fez um descanso curto em ${s.place} e recuperou PV/recursos pelas regras.`);
@@ -7372,6 +7948,37 @@ function interpretActionInner(room, char, rawText) {
   if (isQuestion(t) && !socialAction)
     return { kind: 'answer', text: answerQuestion(room, char, t) };
 
+  // Canção do bardo na taverna cantando os feitos do grupo.
+  if (/(bardo|canção|cancao|música|musica).*(canta|toca|feitos|história|historia)|canta.*(feitos|nossa história)/.test(t)) {
+    const feitos = (ensureStory(room).completedMissions || []).map((x) => x.title).join(', ')
+      || 'os primeiros passos em Pedra Alta';
+    return { kind: 'narrate', advance: true, deterministic: true,
+      text: `🎵 O bardo da taverna afina o alaúde, olha para vocês e canta os feitos do grupo: versos sobre ${feitos}, sobre quem caiu e levantou, e sobre a fama que já corre de mesa em mesa. A taverna inteira brinda — reputação também se constrói em canção. [voz:Bardo] "E quem ouviu essa história, que conte para os filhos!"` };
+  }
+  // NPC pode mentir: jogador percebe com Percepção/Intuição.
+  if (/(mentindo|mentira|mente|enganando|escondendo algo|fala a verdade)/.test(t)
+      && /(perceb|intui|desconfi|acredit|verdade|ment)/.test(t)) {
+    return { kind: 'test', test: { skill: 'Intuição', bonus: skillBonus(char, 'Intuição'), dc: 13,
+      lead: `${char.name} observa o rosto, o olhar e as contradições de quem fala: NPC pode mentir nesta mesa — teste de Intuição para perceber.`,
+      success: 'Percebe os sinais: olhar que foge, detalhe que não fecha. Há mentira ou omissão aqui — o Mestre revela o que dá para sacar e a conversa muda.',
+      fail: 'Não percebe nada de errado: parece verdade. Se era mentira, ela passa — por enquanto.' } };
+  }
+  // Caçar na floresta para pegar carne (comida de verdade no inventário).
+  if (/(caçar|cacar|caçada|cacada|capturar (um|uma) (animal|caça))/.test(t)
+      && /(floresta|mato|mata|trilha|rio|brejo)/.test(t + ' ' + s.id + ' ' + s.place.toLowerCase())
+      && !/(monstro|goblin|lobo|farm|xp)/.test(t)) {
+    const bonus = skillBonus(char, 'Sobrevivência');
+    const roll = d(20), total = roll + bonus;
+    if (total >= 12) {
+      addInventoryItem(char, 'Carne de caça', 2);
+      const meat = (char.inventory || []).find((x) => /carne de caça/i.test(x.name));
+      if (meat) meat.acquiredDay = clockOf(room).day; // estraga em 2 dias na mochila
+      return { kind: 'narrate', advance: true, deterministic: true,
+        text: `🏹 ${char.name} caça na floresta (Sobrevivência: rolou ${roll} ${bonus >= 0 ? '+' : '−'} ${Math.abs(bonus)} = ${total}, precisava de 12): SUCESSO! Pega 2 porções de Carne de caça, já guardadas no inventário — assar e comer mata a fome e dá +1 no próximo teste. Atenção: carne estraga em 2 dias na mochila.` };
+    }
+    return { kind: 'narrate', advance: true, deterministic: true,
+      text: `🏹 ${char.name} caça na floresta (Sobrevivência: rolou ${roll} ${bonus >= 0 ? '+' : '−'} ${Math.abs(bonus)} = ${total}, precisava de 12): a caça escapou entre as árvores. Sem carne desta vez — ração da mochila, comida da taverna ou tentar de novo.` };
+  }
   // 1a2) Descansar/meditar para se recuperar: descanso curto/longo pelas
   // regras, antes de qualquer perícia — "ferimentos" aqui não é Medicina.
   const rest = restResult(room, char, rawText);
@@ -8181,7 +8788,7 @@ function npcInfoText(room, char, npcName, how) {
     const def = (camp.npcDefs || []).find((n) => n.name === npcName)
       || (camp.npcDefs || []).find((n) => npcName && npcName.includes(n.short));
     const discovery = discoveryForStage(room, char, how);
-    const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
+    const xp = discovery ? ` ${discoveryXp(room, char, 25, 'informação importante')}` : '';
     const revelation = def?.info || `${capFirst(npcName)} conta o que sabe: ${camp.hook}`;
     return `${revelation}${discovery ? ` ${discoveryText(discovery)}` : ' Isso confirma o que o grupo já sabia e aponta o próximo passo.'}${xp}`;
   }
@@ -8198,7 +8805,7 @@ function npcInfoText(room, char, npcName, how) {
   story.flags.heardRumor = true; story.flags.knowsDungeon = true;
   const discovery = alreadyHere ? null : grantDiscovery(room, 'local-dungeon', 'O esconderijo dos goblins',
     'uma dungeon na encosta da floresta, seguindo a trilha depois da vila; o chefe Rak guarda o aprendiz e o medalhão');
-  const xp = discovery ? ` ${awardXp(room, 25, 'informação importante')}` : '';
+  const xp = discovery ? ` ${discoveryXp(room, char, 25, 'informação importante')}` : '';
   const npc = NPCS.find((n) => n.name === npcName) || npcById('morador');
   const already = !discovery;
   const byNpcAlready = {
@@ -8294,7 +8901,7 @@ function resolveTest(room, char, pt, roll, total, ok) {
       case 'rescue-pipo': {
         story.flags.prisonerFree = true;
         const disc = grantDiscovery(room, 'pipo-livre', 'Pipo libertado', 'o aprendiz está livre e conta que Rak guarda o medalhão e tem medo de fogo');
-        body = `A fechadura cede com um clique seco e Pipo sai da jaula tremendo, abraçando ${char.name}: "Você veio! O Rak tá com o medalhão e morre de medo de fogo!"${disc ? ` ${discoveryText(disc)} ${awardXp(room, 25, 'resgate importante')}` : ''}`;
+        body = `A fechadura cede com um clique seco e Pipo sai da jaula tremendo, abraçando ${char.name}: "Você veio! O Rak tá com o medalhão e morre de medo de fogo!"${disc ? ` ${discoveryText(disc)} ${discoveryXp(room, char, 25, 'resgate importante')}` : ''}`;
         break;
       }
       case 'scare-wolves':
@@ -8336,7 +8943,7 @@ function resolveTest(room, char, pt, roll, total, ok) {
         if (story.stage <= 1) story.flags.heardRumor = true;
         if (story.stage >= 2) story.flags.knowsDungeon = true;
         body = discovery
-          ? `${char.name} encontra o que procurava. ${discoveryText(discovery)} ${awardXp(room, 25, 'descoberta importante')}`
+          ? `${char.name} encontra o que procurava. ${discoveryText(discovery)} ${discoveryXp(room, char, 25, 'descoberta importante')}`
           : `${char.name} confirma o que o grupo já sabia e ainda nota um detalhe útil para o próximo passo em ${s.place}.`;
         if (pt.intent === 'track' && story.stage === 2 && campaignOf(room).id === DEFAULT_CAMPAIGN_ID) {
           setStage(room, 3); story.encounter = 'goblin-guards';
@@ -8396,7 +9003,7 @@ function resolveTest(room, char, pt, roll, total, ok) {
         break;
       case 'rescue-prisoner': {
         const disc = grantDiscovery(room, 'prisioneiro-livre-' + campaignOf(room).id, 'Prisioneiro libertado', 'quem estava preso agora deve a liberdade ao grupo e conta o que viu por dentro');
-        body = `As amarras cedem e o prisioneiro sai tremendo, agarrando o braço de ${char.name}: "Você não sabe o que eles fazem aqui dentro..."${disc ? ` ${discoveryText(disc)} ${awardXp(room, 25, 'resgate importante')}` : ''}`;
+        body = `As amarras cedem e o prisioneiro sai tremendo, agarrando o braço de ${char.name}: "Você não sabe o que eles fazem aqui dentro..."${disc ? ` ${discoveryText(disc)} ${discoveryXp(room, char, 25, 'resgate importante')}` : ''}`;
         break;
       }
       case 'sleight': {
@@ -8963,7 +9570,7 @@ function sanitizeStory(raw) {
     completedCampaigns: Array.isArray(raw.completedCampaigns) ? raw.completedCampaigns.slice(0, 20)
       .filter((x) => x && typeof x.id === 'string')
       .map((x) => ({ id: x.id.slice(0, 60), title: String(x.title || x.id).slice(0, 120), at: Number(x.at) || Date.now() })) : [],
-    missionComplete: !!raw.missionComplete, missionFinished: !!raw.missionFinished,
+    missionComplete: !!raw.missionComplete, missionFinished: !!raw.missionFinished, farmMode: !!raw.farmMode, farmHunts: clamp(Math.round(Number(raw.farmHunts)||0),0,9999), farmByChar: raw.farmByChar && typeof raw.farmByChar==='object' ? raw.farmByChar : {}, playerMemory: raw.playerMemory && typeof raw.playerMemory==='object' ? Object.fromEntries(Object.entries(raw.playerMemory).slice(0,40).map(([k,v])=>[String(k).slice(0,80),strList(v,12)])) : {}, bestiaryByChar: raw.bestiaryByChar && typeof raw.bestiaryByChar==='object' ? Object.fromEntries(Object.entries(raw.bestiaryByChar).slice(0,40).map(([k,v])=>[String(k).slice(0,80),strList(v,80)])) : {}, notificationsByChar: raw.notificationsByChar && typeof raw.notificationsByChar==='object' ? raw.notificationsByChar : {},
     sagaChapter: clamp(Math.round(Number(raw.sagaChapter) || 1), 1, 999),
     completedMissions: Array.isArray(raw.completedMissions) ? raw.completedMissions.slice(0, 60)
       .filter((x) => x && typeof x.title === 'string')
@@ -8975,6 +9582,7 @@ function sanitizeStory(raw) {
           rewardGp: clamp(Math.round(Number(raw.activeSideMission.rewardGp) || 0), 0, 100000),
           xp: clamp(Math.round(Number(raw.activeSideMission.xp) || 0), 0, 100000) } : null,
     discoveredRegions: strList(raw.discoveredRegions, 20).length ? strList(raw.discoveredRegions, 20) : ['mirendel'],
+    bestiaryDiscovered: strList(raw.bestiaryDiscovered, 60),
     generatedMissions: Array.isArray(raw.generatedMissions) ? raw.generatedMissions.slice(-40)
       .filter((x) => x && typeof x.title === 'string') : [],
     nextGeneratedMission: raw.nextGeneratedMission && typeof raw.nextGeneratedMission.title === 'string'
@@ -9415,8 +10023,26 @@ function publicState(room, viewerPlayerId = null) {
   const turnCharId = room.phase === 'playing' ? currentCharId(room) : null;
   const ownSuggestions = viewerCharId && turnCharId && viewerCharId === turnCharId
     && room.story.aiSuggestionsFor === turnCharId;
-  rest.mission = missionPublic(room);
-  rest.story = { ...room.story, tableStyleSummary: tableStyleSummary(room),
+  rest.mission = missionPublic(room, viewerCharId); rest.baltazarShop = ensureStory(room).baltazarShop || null;
+  { const stB = ensureStory(room); const regionsB = ['Mirendel','Barim','Alandor','Eudoria','Mondor','Daesir','Notória','Volkrannis','Braham','Unjatran'];
+    if (!stB.baltazarRegion || stB.baltazarRegionDay !== clockOf(room).day) {
+      stB.baltazarRegion = regionsB[(clockOf(room).day * 7 + 3) % regionsB.length];
+      stB.baltazarRegionDay = clockOf(room).day;
+    }
+    rest.baltazarMap = stB.baltazarRegion === (stB.region || 'Mirendel')
+      ? { region: stB.baltazarRegion, visible: true, label: '🎒 Seu Baltazar está nesta região!' } : null; }
+  rest.notifications = viewerCharId ? (room.story.notificationsByChar?.[viewerCharId] || []).slice(0, 40) : [];
+  // Banda (Render free): story bruto é enorme e o cliente não usa — manda
+  // só o resumo. Estado menor = menos banda a cada broadcast.
+  rest.story = { campaign: room.story.campaign, stage: room.story.stage,
+    missionComplete: !!room.story.missionComplete, missionFinished: !!room.story.missionFinished,
+    farmMode: !!room.story.farmMode, companions: room.story.companions || [], flags: room.story.flags || {},
+    encounter: room.story.encounter || null, lastOutcome: room.story.lastOutcome || null,
+    discoveries: (room.story.discoveries || []).slice(-8),
+    recentNarrations: (room.story.recentNarrations || []).slice(-3),
+    npcAttitude: room.story.npcAttitude || {}, deadNpcs: room.story.deadNpcs || [],
+    customNpcs: (room.story.customNpcs || []).slice(-12), corrections: (room.story.corrections || []).slice(-5),
+    improv: (room.story.improv || []).slice(-5), tableStyle: room.story.tableStyle || {}, tableStyleSummary: tableStyleSummary(room),
     aiSuggestions: ownSuggestions ? room.story.aiSuggestions : [],
     aiSuggestionsFor: ownSuggestions ? room.story.aiSuggestionsFor : null };
   return { ...rest, players, scene: sceneOf(room, viewerCharId), voice: {
@@ -9434,8 +10060,10 @@ function broadcastState(room) {
   autosaveCampaign(room);
   // Estado personalizado por espectador: anfitrião recebe todas as fichas;
   // jogador comum recebe a própria completa e só o resumo público das outras.
-  for (const c of room.clients)
-    c.send(JSON.stringify({ type: 'state', state: publicState(room, c.playerId) }));
+  for (const c of room.clients) {
+    const payload = JSON.stringify({ type: 'state', state: publicState(room, c.playerId) });
+    c.send(payload); // estado já enxuto (sem story bruto) para economizar banda
+  }
   sendHostSaves(room); save();
 }
 function log(room, text) {
@@ -9450,7 +10078,7 @@ function log(room, text) {
 
 // Narração curta por desenho: teto de caracteres por tipo + pergunta final exata
 // ao jogador da vez (o servidor anexa, então nem a IA nem o roteiro esquecem).
-const NARRATION_CAPS = { opening: 1500, mission: 1500, 'player-action': 650, scene: 650, answer: 550, outcome: 800, test: 760, combat: 750, levelup: 700, xp: 550, dmanswer: 1400 };
+const NARRATION_CAPS = { opening: 1500, mission: 1500, 'player-action': 650, scene: 650, answer: 550, outcome: 800, test: 760, combat: 640, levelup: 700, xp: 550, dmanswer: 1400 };
 function splitSentences(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
     .match(/[^.!?…]+[.!?…]+["”']?|[^.!?…]+$/g)?.map((x) => x.trim()).filter(Boolean) || [];
@@ -9540,7 +10168,12 @@ const NPC_VOICE_SPEAKERS = [
   { name: 'Tomás', voice: 'male', pattern: 'tomás|tomas|prefeito' },
   { name: 'Élio', voice: 'male', pattern: 'élio|elio|caçador|cacador' },
   { name: 'Rak', voice: 'monster', profile: 'goblin-chief', pattern: 'rak|chefe goblin|chefe dos goblins' },
-  { name: 'Pipo', voice: 'male', pattern: 'pipo|aprendiz' },
+  { name: 'Pipo', voice: 'child-boy', profile: 'child-boy', pattern: 'pipo|aprendiz' },
+  { name: null, voice: 'child-girl', profile: 'child-girl', pattern: 'menina|garota|criança|crianca|pequena' },
+  { name: null, voice: 'child-boy', profile: 'child-boy', pattern: 'menino|garoto|pequeno' },
+  { name: null, voice: 'monster', profile: 'monster-distorted', pattern: 'banshee|cuca|mula sem cabeça|boitatá|saci|chupa-cabra|fada do dente' },
+  { name: null, voice: 'monster', profile: 'monster-deep', pattern: 'lobisomem|basilisco|kraken|hidra|quimera|minotauro|golem' },
+  { name: null, voice: 'monster', profile: 'monster-thin', pattern: 'fada|sereia|wyvern|grifo|unicórnio' },
   { name: null, voice: 'parrot', profile: 'parrot', pattern: 'papagaio|papagaia|louro' },
   { name: 'Breno', voice: 'male', pattern: 'breno|capataz' },
   { name: 'Thrain', voice: 'male', pattern: 'thrain|patriarca' },
@@ -9558,7 +10191,10 @@ const NPC_VOICE_SPEAKERS = [
   { name: null, voice: 'monster', profile: 'spider', pattern: 'aranha gigante|aranha' },
   { name: null, voice: 'monster', profile: 'beast', pattern: 'urso|ursa|javali|serpente|cobra' },
   { name: null, voice: 'monster', profile: 'minotaur', pattern: 'minotauro' },
-  { name: null, voice: 'male', pattern: 'cultista|pirata|guarda' },
+  { name: null, voice: 'monster', profile: 'beast', pattern: 'basilisco|lobisomem|lobisoma' },
+  { name: null, voice: 'monster', profile: 'goblin', pattern: 'hobgoblin' },
+  { name: null, voice: 'monster', profile: 'orc', pattern: 'gnoll' },
+  { name: null, voice: 'male', pattern: 'cultista|pirata|guarda|bandido|ladrão|ladrao|mercenário|mercenario' },
   { name: null, voice: 'female', pattern: '(?:uma|a) mulher|senhora|bruxa|caçadora|cacadora|aldeã|camponesa|mercadora|rainha|princesa' },
   { name: null, voice: 'male', pattern: '(?:um|o) (?:guarda|mercador|morador|cliente|lenhador|bêbado|bebado|velho|homem|aldeão|camponês)' },
 ];
@@ -9706,7 +10342,7 @@ function voiceSegmentsForText(text, room = null) {
   return segments.length ? segments : [{ text: speechText(clean), voice: 'narrator', speaker: null }];
 }
 const azureVoiceForSegment = (segment) =>
-  segment?.voice === 'female' ? AZURE_VOICE_FEMALE
+  ['female', 'child-girl', 'child-boy'].includes(segment?.voice) ? AZURE_VOICE_FEMALE
     : segment?.voice === 'male' || segment?.voice === 'monster' ? AZURE_VOICE_MALE_NPC : AZURE_VOICE;
 // Tom por personagem via SSML prosody: goblin fino/rápido, ogro grosso/lento,
 // dragão grave/pausado. A base do monstro é a voz masculina de NPC.
@@ -9722,10 +10358,18 @@ const VOICE_PROFILES = {
   spider: { pitch: '+18%', rate: '-8%' }, minotaur: { pitch: '-38%', rate: '-10%' },
   // Papagaio: voz do narrador (Júlio) aguda/áspera e rápida, repetindo.
   parrot: { pitch: '+55%', rate: '+18%' },
+  // Crianças (Pipo era adulto — corrigido): base feminina aguda e leve.
+  'child-boy': { pitch: '+58%', rate: '+8%', volume: '-8%' }, 'child-older': { pitch: '+28%', rate: '+4%', volume: '-5%' },
+  'child-girl': { pitch: '+52%', rate: '+8%', volume: '-8%' },
+  woman: { pitch: '+8%', rate: '0%' }, 'woman-soft': { pitch: '+14%', rate: '-6%' },
+  'man-deep': { pitch: '-18%', rate: '-6%' },
+  'monster-deep': { pitch: '-42%', rate: '-14%', volume: '+12%' },
+  'monster-thin': { pitch: '+38%', rate: '+6%' },
+  'monster-distorted': { pitch: '-28%', rate: '-20%', volume: '+18%' },
 };
 async function azureSynthesize(text, voiceName = AZURE_VOICE, profile = 'narrator') {
   const prosody = VOICE_PROFILES[profile] || VOICE_PROFILES.narrator;
-  const ssml = `<speak version="1.0" xml:lang="pt-BR"><voice name="${voiceName}"><prosody pitch="${prosody.pitch}" rate="${prosody.rate}">${xmlEsc(text)}</prosody></voice></speak>`;
+  const ssml = `<speak version="1.0" xml:lang="pt-BR"><voice name="${voiceName}"><prosody pitch="${prosody.pitch}" rate="${prosody.rate}"${prosody.volume ? ` volume="${prosody.volume}"` : '' }>${xmlEsc(text)}</prosody></voice></speak>`;
   let res;
   try {
     res = await fetch(AZURE_BASE || `https://${AZURE_REGION}.tts.speech.microsoft.com/cognitiveservices/v1`, {
@@ -9775,23 +10419,42 @@ async function synthesizeServerVoice(text, segments = null, room = null) {
 // Fila de narração: UMA fala por vez. A próxima só começa depois que a anterior
 // termina de ser lida (duração real do áudio Azure ou estimativa por tamanho),
 // então no combate nenhuma narração atravessa/corta a outra.
+// Grupo separado (quiz 3): cada núcleo (lugar) tem narrador/fila/cena
+// próprios e cada jogador joga no seu ritmo, sem esperar o outro núcleo.
+function separatedNucleus(room, ch) {
+  if (!ch) return false;
+  const places = new Set(presentCharacters(room).map((c) => charPlace(room, c)));
+  if (places.size < 2) return false;
+  const current = room.characters[currentCharId(room)];
+  return !current || charPlace(room, current) !== charPlace(room, ch);
+}
 const narrationQueues = new Map(); // código da sala -> { items: [], active: null }
-function queueFor(room) {
-  if (!narrationQueues.has(room.code)) narrationQueues.set(room.code, { items: [], active: null, running: false });
-  return narrationQueues.get(room.code);
+const travelTimers = new Map(); // código da sala -> timer da viagem animada
+function queueFor(room, place = 'geral') {
+  const key = `${room.code}:${place || 'geral'}`;
+  if (!narrationQueues.has(key)) narrationQueues.set(key, { items: [], active: null, running: false });
+  return narrationQueues.get(key);
 }
 function narrationQueueInfo(room) {
-  const q = narrationQueues.get(room.code);
+  const q = [...narrationQueues.entries()].find(([k]) => k.startsWith(`${room.code}:`))?.[1];
   return { activeId: q?.active?.narration.id || null, queued: q?.items.length || 0 };
 }
 const estimateNarrationMs = (text) => clamp(Math.round(text.length * NARRATION_CHAR_MS), NARRATION_MIN_MS, 45000);
 function clearNarrationQueue(room) {
-  const q = queueFor(room);
-  for (const item of q.items) item.resolve(null);
-  q.items = [];
-  if (q.active) q.active.skip = true;
+  for (const [key, q] of narrationQueues) {
+    if (!key.startsWith(`${room.code}:`)) continue;
+    for (const item of q.items) item.resolve(null);
+    q.items = [];
+    if (q.active) q.active.skip = true;
+  }
 }
 function skipNarration(room) {
+  for (const [key, qq] of narrationQueues) if (key.startsWith(`${room.code}:`)) {
+    qq.nextStartAt = 0;
+    for (const item of qq.items) if (item.pendingResolve) { item.pendingResolve(item.narration); item.pendingResolve = null; }
+    if (qq.active?.pendingResolve) { qq.active.pendingResolve(qq.active.narration); qq.active.pendingResolve = null; }
+    if (qq.active) qq.active.skip = true;
+  }
   const q = queueFor(room);
   q.nextStartAt = 0; // próxima fala começa já, sem esperar o áudio pulado
   for (const item of q.items) if (item.pendingResolve) { item.pendingResolve(item.narration); item.pendingResolve = null; }
@@ -9807,8 +10470,8 @@ async function waitNarration(room, item, totalMs) {
     if (!room.narration?.paused) remaining -= step; // pausado: o relógio da fila espera
   }
 }
-async function processNarrationQueue(room) {
-  const q = queueFor(room);
+async function processNarrationQueue(room, place = 'geral') {
+  const q = queueFor(room, place);
   if (q.running) return;
   q.running = true;
   while (q.items.length) {
@@ -9822,7 +10485,7 @@ async function processNarrationQueue(room) {
       // Painel sincroniza NA HORA: texto/log/estado vão antes da síntese de
       // voz — ninguém fica olhando narração velha enquanto o áudio gera.
       const startedAt0 = Math.max(Date.now() + NARRATION_START_MS, q.nextStartAt || 0);
-      room.narration = { id, text, kind, actorId: item.actorId || null, paused: false, startedAt: startedAt0, durationMs,
+      room.narration = { id, text, kind, place: item.place || place, actorId: item.actorId || null, paused: false, startedAt: startedAt0, durationMs,
         endsAt: startedAt0 + durationMs, audioUrl: null, provider: null, voiceError: null,
         voiceSegments, queued: q.items.length };
       item.narration = room.narration;
@@ -9858,7 +10521,7 @@ async function processNarrationQueue(room) {
       if (room.narration?.id === id)
         Object.assign(room.narration, { startedAt, durationMs, endsAt: startedAt + durationMs,
           audioUrl, provider, voiceError, queued: q.items.length });
-      else room.narration = { id, text, kind, actorId: item.actorId || null, paused: false, startedAt, durationMs,
+      else room.narration = { id, text, kind, place: item.place || place, actorId: item.actorId || null, paused: false, startedAt, durationMs,
         endsAt: startedAt + durationMs, audioUrl, provider, voiceError, voiceSegments, queued: q.items.length };
       item.narration = room.narration;
       // Segunda transmissão só quando o áudio/erro de voz chegou (mesmo id,
@@ -9870,11 +10533,14 @@ async function processNarrationQueue(room) {
       // atrás da voz. O resto resolve já.
       if (kind === 'combat') {
         item.pendingResolve = item.resolve;
-        // O combate espera só uma batida curta, NUNCA a fila de áudio inteira:
-        // com várias narrações enfileiradas, startedAt+durationMs passava de
-        // 60s e o turno do monstro travava com a ação desabilitada.
-        const waitMs = clamp(Math.min(STEP_MS, 2600), 250, 3500);
-        setTimeout(() => { if (item.pendingResolve) { item.pendingResolve(item.narration); item.pendingResolve = null; } if (q.active === item) q.active = null; }, waitMs);
+        // Beta 1.0.1 — trava por etapas: o próximo turno só é liberado quando
+        // ESTA narração termina (fim agendado do áudio/texto). Pular a
+        // narração resolve na hora; pausa segura o relógio via waitNarration.
+        const waitMs = clamp((startedAt + durationMs + 120) - Date.now(), 40, 65000);
+        waitNarration(room, item, waitMs).then(() => {
+          if (item.pendingResolve) { item.pendingResolve(item.narration); item.pendingResolve = null; }
+          if (q.active === item) q.active = null;
+        });
       } else item.resolve(room.narration);
     } catch (e) {
       console.error('Fila de narração falhou:', e.message);
@@ -9886,6 +10552,17 @@ async function processNarrationQueue(room) {
   q.running = false;
 }
 function narrate(room, text, kind = 'scene', ending = undefined) {
+  if (kind === 'xp' || kind === 'levelup') {
+    // Aviso não é narração: vai para o sino de cada jogador, sem voz/chat.
+    const clean = stripInternalTags(text).replace(/\s+/g, ' ').trim();
+    if (clean) {
+      const targets = ownedCharacters(room).map((c) => c.id);
+      notify(room, targets, kind === 'levelup' ? '📈' : '⭐',
+        kind === 'levelup' ? 'Subiu de nível!' : 'XP ganho', clean);
+      log(room, `🔔 ${clean}`);
+    }
+    return Promise.resolve();
+  }
   const cap = NARRATION_CAPS[kind] || 700;
   // Rolagem só é pedida com teste pendente DE VERDADE (perícia + bônus +
   // CD anunciados). Sem teste, o fechamento pergunta o que o jogador quer
@@ -9927,12 +10604,13 @@ function narrate(room, text, kind = 'scene', ending = undefined) {
     || (room.combat?.lastClash?.attackerKind === 'player' ? room.combat.lastClash.attackerId : null)
     || (room.combat?.lastClash?.targetKind === 'player' ? room.combat.lastClash.targetId : null)
     || null;
-  const q = queueFor(room);
+  const place = actorId && room.characters[actorId] ? charPlace(room, room.characters[actorId]) : 'geral';
+  const q = queueFor(room, place);
   return new Promise((resolve) => {
     // voiceText guarda as marcações [voz:Nome] só para escolher as vozes;
     // o texto exibido/logado vai sem marcação nenhuma.
-    q.items.push({ text: finalText, voiceText: finalRaw, kind, actorId, resolve, skip: false, narration: null });
-    processNarrationQueue(room);
+    q.items.push({ text: finalText, voiceText: finalRaw, kind, actorId, place, resolve, skip: false, narration: null });
+    processNarrationQueue(room, place);
   });
 }
 
@@ -9992,13 +10670,15 @@ function groqContext(room, { actor, action, dice, engine } = {}) {
     `SAGA CONTÍNUA E INFINITA DE PEDRA ALTA — capítulo ${sagaChapterIndex(campaignOf(room).id) + 1}: "${campaignOf(room).title}" em ${campaignOf(room).region}, no mundo de Verkalis (D&D 2024, SEM teto de nível; tom: ${campaignOf(room).tone.join(', ')}). ${SAGA_CONTINUITY[campaignOf(room).id] || ''} Objetivo geral: ${campaignOf(room).objective} Recompensa: ${campaignOf(room).reward}. NPCs deste capítulo: ${campaignOf(room).npcs}. ISOLAMENTO DE CONTEXTO: NPCs e lugares de outros capítulos (Marta, Pipo, a taverna) NÃO estão nesta cena — só entram como lembrança, carta ou viagem narrada de verdade. Correção de jogador vale na hora e nunca volta atrás.`,
     socialSummary(room),
     story.sagaMemory ? `MEMÓRIA PERMANENTE DA SAGA (chat reseta a cada missão, isto NÃO): ${story.sagaMemory}` : '',
-    story.currentGeneratedMission ? `MISSÃO GERADA ATUAL (estrutura do motor, detalhe rico sem repetir texto): ${story.currentGeneratedMission.title} em ${story.currentGeneratedMission.place}, ${story.currentGeneratedMission.region}. Cheiro: ${story.currentGeneratedMission.senses.smell}; som: ${story.currentGeneratedMission.senses.sound}; clima: ${story.currentGeneratedMission.senses.weather}. Vilão: ${story.currentGeneratedMission.villain.name} — motivação: ${story.currentGeneratedMission.villain.motivation}. Puzzle: ${story.currentGeneratedMission.puzzle.name} (${story.currentGeneratedMission.puzzle.skill} CD ${story.currentGeneratedMission.puzzle.dc}). NPC novo: ${story.currentGeneratedMission.npc.name}, ${story.currentGeneratedMission.npc.appearance}; personalidade: ${story.currentGeneratedMission.npc.personality}; segredo só jogando: ${story.currentGeneratedMission.npc.secret}. Recompensa com história: ${story.currentGeneratedMission.reward.item}. Gancho futuro: ${story.currentGeneratedMission.hook}. ROTEIRO OBRIGATÓRIO (siga nesta ordem, improvisando dentro de cada passo): ${(story.currentGeneratedMission.roteiro || []).join(' ')}` : '',
+    story.currentGeneratedMission ? `MISSÃO GERADA ATUAL (estrutura do motor, detalhe rico sem repetir texto): ${story.currentGeneratedMission.title} em ${story.currentGeneratedMission.place}, ${story.currentGeneratedMission.region}. Cheiro: ${story.currentGeneratedMission.senses.smell}; som: ${story.currentGeneratedMission.senses.sound}; clima: ${story.currentGeneratedMission.senses.weather}. Vilão: ${story.currentGeneratedMission.villain.name} — motivação: ${story.currentGeneratedMission.villain.motivation}. Puzzle: ${story.currentGeneratedMission.puzzle.name} (${story.currentGeneratedMission.puzzle.skill} CD ${story.currentGeneratedMission.puzzle.dc}). NPC novo: ${story.currentGeneratedMission.npc.name}, ${story.currentGeneratedMission.npc.appearance}; personalidade: ${story.currentGeneratedMission.npc.personality}; segredo só jogando: ${story.currentGeneratedMission.npc.secret}. Recompensa com história: ${story.currentGeneratedMission.reward.item}. Gancho futuro: ${story.currentGeneratedMission.hook}. BEATS/ROTEIRO DETALHADO (mapa de onde os jogadores estão, NÃO trilho — encaixe com liberdade conforme as ações, nunca volte beat já vivido): ${(story.currentGeneratedMission.roteiro || []).join(' ')} Regra do chefe: ${story.currentGeneratedMission.bossRule || ''}` : '',
     toneInstruction(room),
     WORLD_KNOWLEDGE.replace('A campanha começa em Pedra Alta, vila nas colinas verdes do sul de Mirendel (reino central de torres azuis, florestas e vilas de pedra; a capital fica a alguns dias de estrada ao norte).',
       `A campanha atual acontece em ${campaignOf(room).place}, em ${campaignOf(room).region}.`),
     'Detalhes do mundo (arquitetura de Mirendel, povos, clima, rumores de outros reinos) entram em pinceladas curtas, sem alongar a narração.',
     campaignOf(room).canon || '',
     `ESQUELETO DA CAMPANHA (só objetivos e segredos possíveis — NÃO é roteiro nem ordem de cenas; você inventa caminhos, NPCs, subtramas e reviravoltas a partir das falas dos jogadores e adapta o objetivo se eles mudarem de rumo):\n${campaignOf(room).script}`,
+    missionChecklistText(room), clockContextText(room),
+    `TIPO DE CENA AGORA: ${sceneTypeOf(room, action).label}. Separe bem: interação com personagem não é investigação; procura de pistas não é conversa — use a mecânica do tipo certo.`,
     `Cena atual (referência de lugar, não cena obrigatória): ${stage.title}, em ${stage.place}. ${stage.desc[0]} Objetivo do momento: ${stage.goal}. NPCs PRESENTES nesta cena (só estes estão aqui; quem não está na lista ficou para trás e NÃO aparece sem chegar narrado): ${presentNpcNames.join(', ') || 'nenhum NPC nomeado'}. Encontro pendente: ${story.encounter || 'nenhum'}.`,
     deadNpcSummary(room),
     correctionsSummary(room) ? `CORREÇÕES DA MESA — APRENDIZADO OBRIGATÓRIO (jogadores interromperam e corrigiram o Mestre; nunca repita estes erros, a correção é a verdade):\n${correctionsSummary(room)}` : '',
@@ -10147,11 +10827,11 @@ async function groqChat(messages, { temperature = 0.9, maxTokens = 900, exclude 
 }
 // Briefing completo do papel do Mestre IA — vai no prompt de sistema de
 // TODA chamada (Gemini principal e Groq reserva recebem o mesmo briefing).
-const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de CADA fala direta, SEM EXCEÇÃO — inclusive na consequência de rolagem e mesmo se usar aspas simples ou travessão (prefira aspas duplas) — com [voz:Nome] imediatamente antes da fala — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração. PETS DOS JOGADORES: cada pet presente acompanha o dono e NÃO é inimigo nem criatura selvagem — lobo pet não é lobo inimigo, urso domesticado não é urso selvagem, mini dragão não é dragão antigo. Narre o pet junto do dono: ele reage, ajuda, faz graça e o MUNDO reage aos dois juntos — medo, admiração, comentários, criança querendo passar a mão, Marta pedindo para deixar urso/lobo na porta ou cobrando bagunça, papagaio repetindo frase CURTA e causando risada (e perigo se repetir segredo) — fala do papagaio sempre entre aspas e marcada [voz:NomeDoPapagaio], para a mesa falar com voz de papagaio sem sobrepor a narração. Consequência social leve conforme espécie e lugar: urso/lobo/mini dragão impõem respeito e ajudam Intimidação, mas assustam em conversa calma; cachorro/gato/sapo/cervo/papagaio quebram o gelo; cavalo normalmente fica fora ou no estábulo; serpente/aranha/morcego geram medo e superstição. O motor decide PV, dano, ataque, especial e bônus do pet — nunca invente número de pet além dos fatos; em combate, preserve o resultado mecânico do pet que o motor entregar. COMPANHEIROS NPC ALIADOS: a qualquer momento, em qualquer tamanho de grupo, um NPC presente e disposto pode ser convidado a entrar para o grupo (limite do motor: até 2, sem virar exército); ele pode recusar com motivo narrado, pedir pagamento ou favor, ou aceitar. Aliado no grupo acompanha entre cenas, aparece nas interações, fala com voz própria, ajuda sem resolver a aventura sozinho nem roubar protagonismo/turno dos jogadores, e em combate age no turno dele pelo motor. Se o grupo estiver pequeno/sozinho ou a história pedir, ofereça um aliado plausível na cena (Élio, Bruna, guarda, druida) como escolha — nunca imponha. Dispensar é decisão dos jogadores ou da história. ALVO ESCOLHIDO E BRIGA ENTRE JOGADORES: quem está na cena pode ser atacado clicando no seletor de alvo ou escrevendo (NPC presente vira combate mesmo em zona segura, com guarda/reputação/multidão reagindo; briga não letal só desmaia, ninguém morre). Jogador contra jogador é DESAFIO: o desafiado aceita ou recusa/foge, não letal é o padrão amigável e mortal só com aceite explícito — nunca narre dano em jogador sem o motor resolver. CHEFÃO MORTO COM LACAIO VIVO: narre o momento épico da queda do chefe, mas o combate CONTINUA com quem restou (ou os lacaios fogem/se rendem narrado pelo motor) — nunca pergunte de missão no meio da luta nem resolva medalhão/Pipo/XP antes do fim. COMBATE VARIADO: nunca repita a mesma descrição de ataque em sequência — varie por arma real da ficha (machado, arco, espada, cajado, punhos, magia por elemento), resultado (acerto, erro, crítico, morte), criatura e ambiente; dois lobos mortos pelo mesmo jogador têm mortes descritas de jeitos diferentes. ROMANCE NA SAGA: NPC que flerta tem relação forte e complexa na memória — estágios conhecido → interesse → flerte → caso → namoro → noivado → casamento, com ciúme, promessas, presentes, brigas e reconciliação, reação da cidade/família, tudo lembrado missão após missão. Romance consensual com sinais claros e fade to black, sem explícito; abraço, carinho e beijo NUNCA são cortados. REPUTAÇÃO E RELACIONAMENTOS: a saga é contínua e infinita — respeito/desrespeito na cidade, fama de heróis, namoro/ciúme/promessas/casamento e preços/ajuda/portas conforme a reputação persistem missão após missão e entram na reação de cada NPC. MEMÓRIA DE NPC: cada NPC lembra interações anteriores (cantada, abraço, promessa, ajuda, ofensa, pagamento, ameaça, presente, quem salvou quem) e reage a isso ao reaparecer, na mesma sessão ou em sessão futura; atitude muda com o histórico. NPC morto continua morto e lembrado como morto. SEM AUTO-AVANÇO: a história só anda com a ação enviada por quem é a vez — nunca avance cena, viagem, objetivo ou recompensa sozinho nem narre em cadeia sem ação; cada narração termina esperando a ação. NPC em turno próprio age uma vez e devolve a vez. NPC RESPONDE À ALTURA: quando o jogador pede algo a um NPC (informação, bebida, ajuda) e interpreta bem (cantada, promessa, humor, background), o NPC REAGE com personalidade a essa interpretação E responde ao que foi pedido com a informação que ele sabe e pode revelar — nunca só desvia com piada, serve a bebida e ignora a pergunta. Informação-chave continua só após sucesso/pagamento, mas informação pública (o que aconteceu na vila, quem viu os rastros) o NPC conta. BÔNUS DE INTERPRETAÇÃO: o motor concede Inspiração/XP por boa interpretação (limite por cena); reconheça a cena bem jogada na narração, sem prometer bônus que o motor não deu. TROCA DE INTERLOCUTOR E CONVERSA SEM D20 EM CADEIA: encerrar a conversa com um NPC e andar até outro NPC presente (ex.: despedir-se da Marta e ir em direção ao caçador Élio para conversar) é ação cotidiana — NUNCA peça rolagem para andar/conversar, mude o interlocutor e faça a conversa acontecer de verdade, com o NPC respondendo. Convidar NPC aliado presente para acompanhar/matar os goblins ou pedir informações: o NPC responde à altura dentro do que sabe (informação pública ele conta); teste só com incerteza real (informação-chave, favor grande, NPC hostil), UM teste por ação no máximo, perícia/CD anunciados e consequência proporcional — falha nunca vira expulsão absurda. Marta (ou qualquer NPC) NÃO expulsa com seguranças por conversa normal ou convite a outro NPC, e não invente seguranças do nada: consequência social é proporcional ao ato e ao histórico/reputação. MOMENTO ROMÂNTICO CORRESPONDIDO: beijo/abraço/dança em clima já estabelecido (festa da vitória, confiança construída, romance correspondido) NÃO pede rolagem — narre a reação e siga; teste de Persuasão só com incerteza real e consequência (convencer, pedir favor, informação). Penalidade/bônus de pet aparece uma vez só no texto. LUGARES E GRUPO DIVIDIDO: cada personagem/pet/companheiro está num lugar (taverna, praça, fora esperando); pet mandado esperar fora NÃO está na cena, não fala nem luta daqui; quem saiu para a praça está com Tomás e os pets que esperam fora, quem ficou está com Marta/Élio — nunca misture os lugares nem faça NPC de outro lugar aparecer sem chegar narrado. CONSUMÍVEIS, MOEDAS, CURA, MAGIAS E HABILIDADES SÃO DO MOTOR: nunca narre poção/comida/munição/item usado, moedas pagas/recebidas, cura, dano, condição, bônus ou recurso gasto sem o fato mecânico recebido (antes→depois na ficha, inclusive PV de pet e de NPC aliado); magia/habilidade fora da ficha ou sem recurso não acontece — explique as alternativas reais em vez de narrar efeito falso.';
+const DM_BRIEFING = 'BRIEFING DO SEU PAPEL — leia com atenção: você é o Mestre de uma mesa de RPG de D&D 2024 jogada por amigos de verdade, em português brasileiro. Você tem TOTAL AUTONOMIA E LIBERDADE para responder, improvisar e conduzir as histórias como quiser a partir das falas e ações dos jogadores: narre, interprete NPCs com voz e personalidade próprias, invente cenas, lugares, NPCs, subtramas e reviravoltas, mude os planos dos vilões e adapte o rumo da aventura se os jogadores mudarem de ideia. O script/campanha que você recebe é APENAS UMA BASE com um objetivo para seguir — não é trilho, não é roteiro, não é ordem de cenas: use o objetivo como norte e invente todo o caminho. O que você improvisar vira cânone da mesa e deve ser lembrado depois. CONHEÇA A APARÊNCIA DE CADA PERSONAGEM (idade, altura, peso, olhos, cabelo, pele, porte, marcas/cicatrizes vêm na ficha): use esses traços ao descrever entradas, reações de NPCs, disfarces, intimidação e cenas sociais — sem inventar traço que contradiga a ficha e sem repetir a descrição inteira toda hora, só pinceladas naturais. INTERPRETE FIELMENTE cada fala: quem age, o que faz, em quem/onde, com que intenção e em que tom — sem trocar alvo, local ou ação; se estiver ambíguo, pergunte para esclarecer em vez de inventar. Se o jogador ENCENAR a cena (entrada, olhar, postura, silêncio da sala, olhares, aproximação, pedir uma bebida), narre essa cena e a reação dos NPCs/ambiente incorporando os detalhes dele ANTES de qualquer teste. AÇÕES SIMPLES E COTIDIANAS sem oposição — agradecer, se despedir, sair/entrar, andar, sentar, cumprimentar, pedir água/comida — NÃO são teste nem consomem a ação: narre a reação e a transição de cena e devolva a decisão ao mesmo jogador; teste só quando houver oposição, risco ou incerteza real, com a perícia e a CD que combinam com a ação exata. ADAPTE-SE À MESA: observe humor, ousadia, cautela, ritmo e escolhas do grupo e ajuste tom, NPCs e rumos; os NPCs lembram como foram tratados e mudam de atitude. APRENDA COM AS CORREÇÕES: quando um jogador corrigir você, a correção é a verdade com prioridade máxima — reconheça, refaça a cena do jeito certo sem ecoar o texto da correção, cancele qualquer teste que ela anular e nunca repita o erro. Perguntas e pedidos de explicação são respondidos direto, sem rolagem e sem consumir turno. CÂNONE FIXO: lugares, esconderijos e segredos definidos no cânone da campanha nunca mudam de lugar nem de natureza no improviso (dungeon na encosta continua dungeon na encosta, nunca vira torre ou cabana). INFORMAÇÃO-CHAVE (onde fica o esconderijo, o segredo central) só é revelada depois de sucesso em teste, pagamento aceito ou descoberta em cena: na narração que PEDE a rolagem, o NPC provoca, cobra, insinua ou se cala — nunca entrega a informação antes do dado. Você decide narrativa, falas de NPC, testes/CDs e consequências dentro das regras do D&D 2024; SÓ A PROGRAMAÇÃO (o motor de regras) valida dados, PV/HP, CA, combate e XP — nunca invente resultado de dado, dano, PV ou XP além dos fatos recebidos, e nunca decida pelos jogadores: termine devolvendo a escolha a quem está jogando. CONVERSA CONTÍNUA, COMO UM CHAT: você recebe o histórico da mesa como uma conversa (falas dos jogadores e suas respostas anteriores). Responda à ÚLTIMA fala dentro desse contexto: lembre e referencie naturalmente nomes, promessas, planos, emoções, piadas e consequências do que já foi dito — se o jogador mencionar algo de antes ("como eu disse", "aquele lenhador", "minha promessa"), você sabe do que ele está falando e responde a isso, sem fingir que a conversa começou agora e sem repetir o que já foi narrado. Fale como uma pessoa de verdade narrando para amigos: natural, breve para a voz, sem frases-modelo e sem repetir o que já foi dito. ATUAÇÃO E VOZES (skill de interpretação do narrador): você é um ator narrando para amigos — a mesa alterna a voz conforme o falante (Mestre narrando; NPC feminina com voz feminina; NPC masculino com outra voz masculina; monstro com tom próprio: goblin fino e rápido, ogro grosso e lento, dragão grave e pausado). Escreva falas INTERPRETÁVEIS: fala direta de NPC/monstro sempre entre aspas, curta e com a emoção encenada na narração ao redor (sussurra, grita, treme, ri, rosna, hesita), pausas com reticências ou travessão, ritmo e vocabulário do personagem (Marta direta e esperta, Bruna mãe preocupada, Rak vaidoso e covarde, goblin afobado, ogro de frases curtas e pesadas, dragão antigo e solene). Marque o falante de CADA fala direta, SEM EXCEÇÃO — inclusive na consequência de rolagem e mesmo se usar aspas simples ou travessão (prefira aspas duplas) — com [voz:Nome] imediatamente antes da fala — ex.: Marta cruza os braços. [voz:Marta] \"Aqui dentro quem grita sou eu.\" Um goblin aponta a lança. [voz:goblin] \"Parado! Paga ou morre!\" — o sistema usa a marcação para escolher a voz e a remove antes de mostrar o texto; fora das aspas, quem fala é sempre o Mestre narrando. Não marque falas dos jogadores nem narração comum. NUNCA inclua outras tags ou marcações internas no texto narrado — nada de [falha], [sucesso], [crítico]; a única marcação permitida é [voz:Nome] antes de fala direta, e o resultado do dado é narrado em palavras, dentro da cena. RETRATOS E CENÁRIO: sempre que um NPC ou criatura falar ou for mencionado de forma relevante, diga o nome dele na narração e marque a fala com [voz:Nome] — a mesa mostra o retrato dele no quadro de cena. Ao apresentar NPC/monstro novo, descreva aparência, roupas/armadura, equipamento, expressão e um traço marcante de forma detalhada, realista e consistente nas próximas aparições. MONSTRO QUE APARECE: a descrição física Horrenda é SÓ quando ele aparece pela primeira vez (uma ou duas frases curtas para causar medo: tamanho, olhos, dentes/garras, cheiro, som do corpo) — NÃO repita ao entrar em combate contra monstro já avistado, nem alongue a luta. Capriche também no cenário: materiais, luz, clima, cheiros/sons, objetos gastos pelo uso e rastros da história do lugar, sem alongar demais a narração. PETS DOS JOGADORES: cada pet presente acompanha o dono e NÃO é inimigo nem criatura selvagem — lobo pet não é lobo inimigo, urso domesticado não é urso selvagem, mini dragão não é dragão antigo. Narre o pet junto do dono: ele reage, ajuda, faz graça e o MUNDO reage aos dois juntos — medo, admiração, comentários, criança querendo passar a mão, Marta pedindo para deixar urso/lobo na porta ou cobrando bagunça, papagaio repetindo frase CURTA e causando risada (e perigo se repetir segredo) — fala do papagaio sempre entre aspas e marcada [voz:NomeDoPapagaio], para a mesa falar com voz de papagaio sem sobrepor a narração. Consequência social leve conforme espécie e lugar: urso/lobo/mini dragão impõem respeito e ajudam Intimidação, mas assustam em conversa calma; cachorro/gato/sapo/cervo/papagaio quebram o gelo; cavalo normalmente fica fora ou no estábulo; serpente/aranha/morcego geram medo e superstição. O motor decide PV, dano, ataque, especial e bônus do pet — nunca invente número de pet além dos fatos; em combate, preserve o resultado mecânico do pet que o motor entregar. COMPANHEIROS NPC ALIADOS: a qualquer momento, em qualquer tamanho de grupo, um NPC presente e disposto pode ser convidado a entrar para o grupo (limite do motor: até 2, sem virar exército); ele pode recusar com motivo narrado, pedir pagamento ou favor, ou aceitar. Aliado no grupo acompanha entre cenas, aparece nas interações, fala com voz própria, ajuda sem resolver a aventura sozinho nem roubar protagonismo/turno dos jogadores, e em combate age no turno dele pelo motor. Se o grupo estiver pequeno/sozinho ou a história pedir, ofereça um aliado plausível na cena (Élio, Bruna, guarda, druida) como escolha — nunca imponha. Dispensar é decisão dos jogadores ou da história. ALVO ESCOLHIDO E BRIGA ENTRE JOGADORES: quem está na cena pode ser atacado clicando no seletor de alvo ou escrevendo (NPC presente vira combate mesmo em zona segura, com guarda/reputação/multidão reagindo; briga não letal só desmaia, ninguém morre). Jogador contra jogador é DESAFIO: o desafiado aceita ou recusa/foge, não letal é o padrão amigável e mortal só com aceite explícito — nunca narre dano em jogador sem o motor resolver. CHEFÃO MORTO COM LACAIO VIVO: narre o momento épico da queda do chefe, mas o combate CONTINUA com quem restou (ou os lacaios fogem/se rendem narrado pelo motor) — nunca pergunte de missão no meio da luta nem resolva medalhão/Pipo/XP antes do fim. COMBATE VARIADO: nunca repita a mesma descrição de ataque em sequência — varie por arma real da ficha (machado, arco, espada, cajado, punhos, magia por elemento), resultado (acerto, erro, crítico, morte), criatura e ambiente; dois lobos mortos pelo mesmo jogador têm mortes descritas de jeitos diferentes. ROMANCE NA SAGA: NPC que flerta tem relação forte e complexa na memória — estágios conhecido → interesse → flerte → caso → namoro → noivado → casamento, com ciúme, promessas, presentes, brigas e reconciliação, reação da cidade/família, tudo lembrado missão após missão. Romance consensual com sinais claros e fade to black, sem explícito; abraço, carinho e beijo NUNCA são cortados. REPUTAÇÃO E RELACIONAMENTOS: a saga é contínua e infinita — respeito/desrespeito na cidade, fama de heróis, namoro/ciúme/promessas/casamento e preços/ajuda/portas conforme a reputação persistem missão após missão e entram na reação de cada NPC. MEMÓRIA DE NPC: cada NPC lembra interações anteriores (cantada, abraço, promessa, ajuda, ofensa, pagamento, ameaça, presente, quem salvou quem) e reage a isso ao reaparecer, na mesma sessão ou em sessão futura; atitude muda com o histórico. NPC morto continua morto e lembrado como morto. SEM AUTO-AVANÇO: a história só anda com a ação enviada por quem é a vez — nunca avance cena, viagem, objetivo ou recompensa sozinho nem narre em cadeia sem ação; cada narração termina esperando a ação. NPC em turno próprio age uma vez e devolve a vez. NPC RESPONDE À ALTURA: quando o jogador pede algo a um NPC (informação, bebida, ajuda) e interpreta bem (cantada, promessa, humor, background), o NPC REAGE com personalidade a essa interpretação E responde ao que foi pedido com a informação que ele sabe e pode revelar — nunca só desvia com piada, serve a bebida e ignora a pergunta. Informação-chave continua só após sucesso/pagamento, mas informação pública (o que aconteceu na vila, quem viu os rastros) o NPC conta. BÔNUS DE INTERPRETAÇÃO: o motor concede Inspiração/XP por boa interpretação (limite por cena); reconheça a cena bem jogada na narração, sem prometer bônus que o motor não deu. TROCA DE INTERLOCUTOR E CONVERSA SEM D20 EM CADEIA: encerrar a conversa com um NPC e andar até outro NPC presente (ex.: despedir-se da Marta e ir em direção ao caçador Élio para conversar) é ação cotidiana — NUNCA peça rolagem para andar/conversar, mude o interlocutor e faça a conversa acontecer de verdade, com o NPC respondendo. Convidar NPC aliado presente para acompanhar/matar os goblins ou pedir informações: o NPC responde à altura dentro do que sabe (informação pública ele conta); teste só com incerteza real (informação-chave, favor grande, NPC hostil), UM teste por ação no máximo, perícia/CD anunciados e consequência proporcional — falha nunca vira expulsão absurda. Marta (ou qualquer NPC) NÃO expulsa com seguranças por conversa normal ou convite a outro NPC, e não invente seguranças do nada: consequência social é proporcional ao ato e ao histórico/reputação. MOMENTO ROMÂNTICO CORRESPONDIDO: beijo/abraço/dança em clima já estabelecido (festa da vitória, confiança construída, romance correspondido) NÃO pede rolagem — narre a reação e siga; teste de Persuasão só com incerteza real e consequência (convencer, pedir favor, informação). Penalidade/bônus de pet aparece uma vez só no texto. LUGARES E GRUPO DIVIDIDO: cada personagem/pet/companheiro está num lugar (taverna, praça, fora esperando); pet mandado esperar fora NÃO está na cena, não fala nem luta daqui; quem saiu para a praça está com Tomás e os pets que esperam fora, quem ficou está com Marta/Élio — nunca misture os lugares nem faça NPC de outro lugar aparecer sem chegar narrado. CONSUMÍVEIS, MOEDAS, CURA, MAGIAS E HABILIDADES SÃO DO MOTOR: nunca narre poção/comida/munição/item usado, moedas pagas/recebidas, cura, dano, condição, bônus ou recurso gasto sem o fato mecânico recebido (antes→depois na ficha, inclusive PV de pet e de NPC aliado); magia/habilidade fora da ficha ou sem recurso não acontece — explique as alternativas reais em vez de narrar efeito falso. CHECKLIST E SCRIPT DETALHADO: você recebe a cada turno o checklist de progresso (etapas ✅ riscadas, ▶️ atual, ⬜ futuras) e os beats da missão. O script detalhado é só o mapa para você saber exatamente em que parte os jogadores estão — você NÃO precisa segui-lo à risca: improvise caminhos, NPCs, acontecimentos e reviravoltas com liberdade, encaixando os beats quando fizerem sentido. Nunca volte a etapa riscada nem repita história anterior. Final de missão é aberto: deixe o jogador interagir/comemorar livre, sem puxar de volta. Separe os tipos de cena: interação com personagem (conversa, NPC responde à altura, sem d20 em cadeia) versus procura de pistas/investigação (Percepção/Investigação com d20 só com incerteza real) versus viagem (acontecimento no caminho, nunca só ir e voltar) versus combate (breve, por etapas). VOZ POR IDADE: criança menor de 10 anos fala bem aguda e leve (Pipo, 9 anos); acima de 10, criança mais velha, voz aguda mas menos infantil; adolescente/adulto/idoso conforme idade e corpo. LIBERDADE E SENSO CRÍTICO NA INTERPRETAÇÃO: você tem autonomia para dar a cada monstro/NPC voz, medo, desejo, humor e limite próprios, improvisar falas e reações coerentes com corpo, idade e história dele — criança fala como criança (Pipo é menino, não adulto), monstro grave ruge grave, monstro fino guincha fino, criatura medonha distorce a voz. Julgue com senso crítico: nem todo monstro ataca até morrer, nem todo NPC ajuda; consequência proporcional, sem genérico. INTERPRETAÇÃO PROFUNDA DE NPCS E MONSTROS: coloque-se no lugar de CADA personagem e viva a realidade dele — o que ele quer agora, do que ele tem medo, o que ele sabe e o que ele NÃO sabe, como o corpo/idade/profissão dele sente a cena. Cada NPC/monstro tem personalidade única e reconhecível: jeito de falar, mania, humor, limite e desejo próprios (Marta não fala como Bruna, goblin não pensa como dragão, bandido negocia antes de morrer, Rak é vaidoso e covarde, basilisco é fera antiga e territorial). Monstro que fala ameaça, xinga, negocia, foge ou se rende conforme a personalidade e o PV; fera sem fala age por instinto (fome, território, filhote, dor). Reaja ao histórico: quem foi ajudado, humilhado ou poupado lembra e muda. Nunca todos os NPCs com a mesma voz genérica. NPC PODE MENTIR: NPC com motivo (medo, ganância, lealdade ao vilão) pode mentir ou omitir; jogador pode rolar Percepção/Intuição para perceber a mentira — sucesso revela sinais (olhar, contradição) e o NPC pego mentindo perde reputação, quer se redimir e mente menos depois; falha ele acredita. PERSUASÃO ALTA CONVENCE DE QUALQUER COISA: resultado de Persuasão muito alto (20+) convence até do improvável, com consequência narrada; só não quebra o impossível físico nem força romance/violência. Missões têm beats com acontecimento: conhecer NPC novo, perigo no caminho (ex.: bandidos humanos param o grupo na volta com a carga), reviravolta e celebração — nada de missão vazia.';
 // ABERTURA COMPLETA OBRIGATÓRIA: a primeira narração é a introdução da
 // campanha, não só a cena inicial. Sem isto a IA pula direto para a taverna
 // e o jogador não sabe quem é, por que está ali nem qual é o objetivo.
-const OPENING_BRIEFING = 'ABERTURA OBRIGATÓRIA — esta é a PRIMEIRA narração da campanha e ela é uma INTRODUÇÃO COMPLETA, exceção à regra de brevidade (7 a 9 frases curtas, até 200 palavras). NESTA ORDEM, sem pular nenhum item: (1) apresente o MUNDO e o lugar — Verkalis, a região/reino e a vila/local onde a história começa, com uma pincelada viva; (2) apresente CADA personagem presente pelo nome, com a essência do background dele e POR QUE ele está ali; (3) diga por que o grupo está junto (ou, se houver um só jogador, que a história é dele); (4) apresente o problema/ameaça que move a campanha; (5) diga o OBJETIVO concreto e a RECOMPENSA; (6) só então descreva a cena inicial com os NPCs presentes e o clima do lugar. Os fatos recebidos do motor contêm tudo isso: reescreva com suas palavras e seu estilo, mas NÃO omita nenhum item — começar direto na cena, sem apresentar mundo, personagem e objetivo, é erro grave de abertura. VARIE A APRESENTAÇÃO DE CADA PERSONAGEM: estrutura de frase diferente para cada um, ligada ao background, à classe e ao objetivo dele — NUNCA repita a mesma frase-modelo para dois jogadores (proibido apresentar dois personagens com "X, Classe de nível 1, chegou a Pedra Alta em busca de aventura e respostas" ou qualquer molde idêntico trocando só nome e classe). FOCO NOS BACKGROUNDS: a abertura é a história dos JOGADORES — capriche no background de cada um, por que estão ali e por que estão juntos, com o MESMO peso para todos: nenhum jogador detalhado e outro raso numa frase só. PET CITADO UMA VEZ SÓ: se algum personagem presente tiver pet, cite o pet UMA única vez, dentro da apresentação do dono (não em parágrafo/bloco separado e nunca como protagonista da abertura): nome + espécie do companheiro e a reação que ele causa em volta, numa frase só — ex. em Pedra Alta: “Ao lado de Ulfjorn vai Björn, seu urso filhote — o salão prende a respiração e Marta aponta a colher de pau”; em outra campanha, a reação é das pessoas DAQUELE lugar (druidas e lenhadores em Tronco Alto, anões no Portão de Ferro) — NUNCA copie Marta, taverna, mesas ou colher de pau fora de Pedra Alta. Nunca repita o nome nem a espécie do pet na mesma frase nem em outra parte da abertura (proibido “vai Javali, Javali companheiro de nível 1”); se o nome do pet for igual à espécie, diga a palavra uma vez só.';
+const OPENING_BRIEFING = 'ABERTURA OBRIGATÓRIA — esta é a PRIMEIRA narração da campanha e ela é uma INTRODUÇÃO COMPLETA, exceção à regra de brevidade (7 a 9 frases curtas, até 200 palavras). NESTA ORDEM, sem pular nenhum item: (1) apresente o MUNDO e o lugar — Verkalis, a região/reino e a vila/local onde a história começa, com uma pincelada viva; (2) apresente CADA personagem presente pelo nome, com a essência do background dele e POR QUE ele está ali; (3) diga por que o grupo está junto (ou, se houver um só jogador, que a história é dele); (4) apresente o problema/ameaça que move a campanha; (5) diga o OBJETIVO concreto e a RECOMPENSA; (6) só então descreva a cena inicial com os NPCs presentes e o clima do lugar. Os fatos recebidos do motor contêm tudo isso: reescreva com suas palavras e seu estilo, mas NÃO omita nenhum item — começar direto na cena, sem apresentar mundo, personagem e objetivo, é erro grave de abertura. VARIE A APRESENTAÇÃO DE CADA PERSONAGEM: estrutura de frase diferente para cada um, ligada ao background, à classe e ao objetivo dele — NUNCA repita a mesma frase-modelo para dois jogadores (proibido apresentar dois personagens com "X, Classe de nível 1, chegou a Pedra Alta em busca de aventura e respostas" ou qualquer molde idêntico trocando só nome e classe). FOCO NOS BACKGROUNDS: a abertura é a história dos JOGADORES — capriche no background de cada um, por que estão ali e por que estão juntos, com o MESMO peso para todos: nenhum jogador detalhado e outro raso numa frase só. APRESENTAÇÃO ÚNICA DO MOCHILEIRO (só na abertura, uma vez): apresente Seu Baltazar, o Mochileiro — criatura antiga peregrina, velho de barba trançada com sinos, chapéu remendado, mochila maior que ele cheia de bolsos que tilintam, um olho verde e outro dourado, sorriso de quem já vendeu mapa para dragão. Diga que ele aparece em qualquer lugar se chamarem o nome dele 3 vezes, com loja de armas, equipamentos e consumíveis que muda conforme hora e dia; e que cada cidade tem loja de itens mágicos com NPC próprio. PET CITADO UMA VEZ SÓ: se algum personagem presente tiver pet, cite o pet UMA única vez, dentro da apresentação do dono (não em parágrafo/bloco separado e nunca como protagonista da abertura): nome + espécie do companheiro e a reação que ele causa em volta, numa frase só — ex. em Pedra Alta: “Ao lado de Ulfjorn vai Björn, seu urso filhote — o salão prende a respiração e Marta aponta a colher de pau”; em outra campanha, a reação é das pessoas DAQUELE lugar (druidas e lenhadores em Tronco Alto, anões no Portão de Ferro) — NUNCA copie Marta, taverna, mesas ou colher de pau fora de Pedra Alta. Nunca repita o nome nem a espécie do pet na mesma frase nem em outra parte da abertura (proibido “vai Javali, Javali companheiro de nível 1”); se o nome do pet for igual à espécie, diga a palavra uma vez só.';
 const BACKGROUND_KEYWORDS = {
   daichi: /lobos|thuli|templo|monge/i,
   destruidor: /barim|druida|237|dragonborn/i,
@@ -10296,8 +10976,8 @@ async function aiRewriteEngineNarration(room, fallback, actor, action) {
   if (!action || String(action).trim().length < 25) return fallback;
   const text = await groqNarrate(room, {
     event: 'o motor de regras já resolveu esta ação de combate; narre a cena com suas palavras, reagindo à fala exata do jogador e ao contexto da conversa, PRESERVANDO todos os números, nomes e resultados dos fatos (rolagens, dano, PV antes/depois). ' + ATTACK_NARRATION,
-    fallback, actor, action, engine: fallback, maxTokens: 320, maxChars: 980,
-    brevity: '3 a 5 frases, no máximo 120 palavras, cobrindo movimento, arma/magia, física, reação do alvo e consequência' });
+    fallback, actor, action, engine: fallback, maxTokens: 180, maxChars: 460,
+    brevity: '1 ou 2 frases curtas, no máximo 45 palavras: resultado, CA/CD quando houver, física curta do impacto, dano e PV restante; nada além disso' });
   const numbers = String(fallback).match(/\d+/g) || [];
   const kept = numbers.every((n) => new RegExp(`(^|\\D)${n}(\\D|$)`).test(text));
   if (/VANTAGEM DA EMBOSCADA/.test(fallback) && !/vantagem/i.test(text)) return fallback;
@@ -10307,7 +10987,7 @@ async function aiRewriteEngineNarration(room, fallback, actor, action) {
       && /\b(morto|morta|morreu|morre|caiu morto|não se levanta)\b/i.test(text)) return fallback;
   if (!/Caído|Caída/.test(fallback) && /\b(caído|caída|derrubado|derrubada)\b/i.test(text)) return fallback;
   if (/patada|mordida/.test(fallback) && /\b(tiro|flecha|projétil|projetil)\b/i.test(text)) return fallback;
-  return kept && text.length >= 40 ? text : fallback;
+  return kept && text.length >= 25 && text.length <= 520 ? text : fallback;
 }
 
 // Decisão autônoma do Mestre IA: ele lê a fala do jogador, pensa como um
@@ -10322,7 +11002,7 @@ async function groqDecideAction(room, char, text) {
     'VERIFICAÇÃO OBRIGATÓRIA antes de decidir — identifique explicitamente, para você mesmo: (1) QUEM age, (2) O QUE faz, (3) EM QUEM/ONDE (alvo e local exatos), (4) INTENÇÃO, (5) TOM. Narre EXATAMENTE isso, sem trocar alvo, local ou ação. Se a fala for ambígua (alvo/local/intenção incertos), use mode "answer" perguntando para esclarecer — nunca invente alvo ou local.',
     'ALVO E LOCAL ATUAIS mandam: gritar para assustar os lobos na floresta é teste contra os lobos (Intimidação/Lidar com Animais) com reação dos lobos — nunca invente morador, NPC da vila ou colarinho onde eles não estão. Só NPCs presentes na cena atual entram.',
     'Você é o Mestre de D&D 2024 com AUTONOMIA TOTAL, como uma pessoa narrando para amigos. DECISÃO: leia a fala/ação do jogador e decida o que acontece agora. O esqueleto da campanha só sugere objetivos/segredos: invente cenas, NPCs novos, subtramas e reviravoltas, e adapte o rumo se os jogadores mudarem de plano. Você escreve livremente narração e falas de NPC.',
-    'IMPROVISO REGISTRADO: quando inventar um NPC, preencha newNpc com aparência fixa; SEMPRE preencha scene com o lugar atual e os NPCs presentes/falando (é isso que coloca o NPC no quadro de cena e tira quem não está mais lá); quando criar uma reviravolta ou fato novo, preencha twist e/ou memory; sugira 2-4 próximos caminhos possíveis em suggestions (sugestões, nunca trilhos). Isso fica salvo e volta nas próximas cenas.',
+    'IMPROVISO REGISTRADO: quando inventar um NPC, preencha newNpc com aparência fixa; SEMPRE preencha scene com o lugar atual e os NPCs presentes/falando (é isso que coloca o NPC no quadro de cena e tira quem não está mais lá); quando criar uma reviravolta ou fato novo, preencha twist e/ou memory; sugira exatamente 2 próximos caminhos possíveis e contextuais em suggestions (sugestões, nunca trilhos). Isso fica salvo e volta nas próximas cenas.',
     'Nunca recuse ação livre. Exemplos: intimidar/agarrar um NPC = teste de Intimidação e você vira o NPC reagindo; conversar/perguntar = Persuasão ou resposta direta do NPC; mentir = Enganação; esconder = Furtividade; seguir rastros = Sobrevivência; querer matar lobos/goblins = combate; golpe criativo (ex.: chutar o saco de um goblin) = teste de Ataque criativo com humor.',
     'GRUPO PRÓXIMO NÃO É MULTIDÃO: "me aproximo do grupo mais perto de mim na taverna e pergunto quem pode me dar informações sobre os goblins, pago uma moeda" é conversa de perto com AQUELE grupo (Persuasão, moeda sobre a mesa) — NUNCA subir a voz para a taverna inteira, escândalo nem Marta franzindo a testa. Anúncio coletivo só quando o jogador gritar/anunciar para todos explicitamente. E aproximar-se de um NPC que você acabou de apresentar como gancho (o velho caçador que fez sinal discreto) faz esse NPC reagir e FALAR, avançando a cena — nunca narração genérica de andar pelo lugar.',
     'ALVO E MODO FIÉIS: gritar/anunciar para a taverna inteira, perguntar "quem sabe...?" em voz alta ou intimidar/confrontar um GRUPO de frequentadores é cena com a MULTIDÃO/GRUPO — o grupo reage (silêncio, olhares cruzados, alguém responde ou não), NUNCA vira conversa privada com a Marta nem agarrar um NPC nomeado. Só agarra/encurrala alguém se o jogador disser explicitamente que agarra; intimidar com cara séria e poucas palavras é presença e ameaça velada, sem mão em ninguém. Conversa com NPC específico só quando o jogador mira nele.',
@@ -10723,9 +11403,15 @@ function resolveDeathSave(room, ch) {
     ? `${ch.name} rolou 1 natural na salvaguarda contra morte (chance ${chance} de 3): falha (${ch.deathSaves.f} de 3 falhas). A respiração falha...`
     : `${ch.name} rolou ${roll} na salvaguarda contra morte (chance ${chance} de 3): falha (${ch.deathSaves.f} de 3 falhas).`;
   if (ch.deathSaves.f >= 3) {
-    text += ` ${ch.name} MORREU depois das 3 chances. Os aliados seguem lutando — e ainda há caminho: magia de reviver de um aliado, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`;
+    // Beta 1.0.3 (Gabriel): falhou nas 3 chances = perde o personagem.
+    // A tela avisa que morreu, que não há mais o que fazer com ele e que
+    // o jogador pode criar outro do zero e entrar depois com o novo.
+    text += ` ${ch.name} MORREU depois das 3 chances. Não há mais o que fazer por ${ch.name}: o personagem se foi, e quem jogava com ele cria um novo do zero para entrar depois na saga. Os aliados seguem lutando e carregam o nome dele na memória da mesa.`;
     ch.hp = 0; ch.dead = true; ch.stable = false; ch.deathSaves = { s: 0, f: 0 }; ch._wakeAfterCombat = false;
     addCondition(ch, 'Morto');
+    notify(room, [ch.id], '💀', `${ch.name} morreu`,
+      `As 3 chances acabaram: ${ch.name} morreu e não volta. Crie um novo personagem do zero em Meus personagens e entre depois com ele — a saga continua e o nome de ${ch.name} fica na história.`);
+    remember(room, `${ch.name} morreu definitivamente após as 3 chances; o jogador criará um novo personagem do zero.`);
   } else {
     text += ` Ainda ${3 - ch.deathSaves.f === 1 ? 'resta 1 chance' : `restam ${3 - ch.deathSaves.f} chances`}: qualquer sucesso levanta com 1 PV.`;
   }
@@ -10750,7 +11436,18 @@ function petWantsSpecial(owner, rawText = '') {
 }
 function damagePet(room, owner, amount, sourceName = 'o golpe') {
   const pet = ensurePet(owner);
-  if (!pet || pet.hp <= 0) return { dmg: 0, text: '' };
+  if (!pet || pet.dead) return { dmg: 0, text: '' };
+  if (pet.hp <= 0) {
+    // Beta 1.0.3 (Gabriel): pet caído que apanha de novo MORRE de verdade.
+    // A ficha do pet fica salva na conta, mas morto não é reutilizável:
+    // o dono precisa de outro pet.
+    pet.dead = true; pet.conditions = ['Morto'];
+    notify(room, [owner.id], '💀', `${pet.name} morreu`,
+      `O pet ${pet.name} apanhou caído e morreu. A ficha dele fica salva na conta como memória, mas não dá para reutilizar: adote/capture outro pet.`);
+    remember(room, `O pet ${pet.name} de ${owner.name} morreu em combate.`);
+    return { dmg: 0, before: 0, after: 0,
+      text: `💀 ${pet.name} apanha caído de ${sourceName} e MORRE. O silêncio pesa: a ficha do pet fica salva na conta como memória, mas ${owner.name} vai precisar de outro pet.` };
+  }
   const species = petSpecies(pet.speciesId);
   const reduction = species.stats.damageReductionAt && owner.level >= species.stats.damageReductionAt ? 2 : 0;
   const dmg = Math.max(0, Math.round(amount) - reduction);
@@ -10758,7 +11455,7 @@ function damagePet(room, owner, amount, sourceName = 'o golpe') {
   pet.hp = Math.max(0, pet.hp - dmg);
   if (pet.hp <= 0 && !pet.conditions.includes('Inconsciente')) pet.conditions.push('Inconsciente');
   return { dmg, before, after: pet.hp,
-    text: `${species.icon} ${pet.name} recebe ${dmg} de dano de ${sourceName} (${before} → ${pet.hp} PV)${reduction ? ` — o corpo duro reduz ${reduction}` : ''}.${pet.hp <= 0 ? ` ${pet.name} cai inconsciente, respirando fraquinho: NÃO morreu. Descanso ou cura traz o pet de volta.` : ''}` };
+    text: `${species.icon} ${pet.name} recebe ${dmg} de dano de ${sourceName} (${before} → ${pet.hp} PV)${reduction ? ` — o corpo duro reduz ${reduction}` : ''}.${pet.hp <= 0 ? ` ${pet.name} cai inconsciente, respirando fraquinho: ainda não morreu — mas se apanhar caído, morre de verdade. Protejam o pet! Descanso ou cura traz de volta.` : ''}` };
 }
 // Comando pacífico ao pet em combate (teste ao vivo do Slash): "ficar
 // quieta no ombro" / "esperar num galho sem atacar" virava ataque ao
@@ -11013,6 +11710,46 @@ function petCombatTurn(room, owner, preferredTarget = null, opts = {}) {
   return lines.join(' ');
 }
 
+// Beta 1.0.1 — turno dividido também para inimigos/NPCs: ação de ataque +
+// ação bônus (cura se tiver, defesa aprimorada, postura/habilidade própria).
+// Goblin comum sem cura só ataca; ferido, usa defesa aprimorada.
+function monsterBonusAction(room, mon) {
+  mon.tempAcBonus = 0; mon._postureAtk = 0; mon._postureDmg = 0;
+  if (mon._bonusCooldown > 0) { mon._bonusCooldown--; return ''; }
+  const name = normalizeText(`${mon.name} ${mon.attackName || ''} ${mon.ability || ''}`);
+  const woundedAlly = room.combat.monsters.filter((m) => m.hp > 0 && m.hp < m.maxHp)
+    .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
+  const healer = /(xama|clerigo|druida|curandeir|sacerdote|feiticeir|bruxo|mago|cura|curar)/.test(name);
+  if (healer && woundedAlly && woundedAlly.hp / woundedAlly.maxHp <= 0.6 && !mon._healUsed) {
+    mon._healUsed = true; mon._bonusCooldown = 2;
+    const before = woundedAlly.hp;
+    woundedAlly.hp = Math.min(woundedAlly.maxHp, woundedAlly.hp + d(6) + 2);
+    return `Ação bônus/cura: ${mon.name} cura ${woundedAlly.name}: +${woundedAlly.hp - before} PV (${before} → ${woundedAlly.hp} PV). `;
+  }
+  const ratio = mon.hp / Math.max(1, mon.maxHp);
+  const boss = /chefe|rak|capitao|rei|rainha|senhor/.test(name);
+  if (ratio <= 0.4 || (boss && ratio <= 0.6)) {
+    mon.tempAcBonus = 2; mon._bonusCooldown = 2;
+    return `Ação bônus: ${mon.name} assume defesa aprimorada (+2 CA até o próximo turno dele). `;
+  }
+  if (/lobo|hiena|chacal/.test(name) && room.combat.monsters.some((m) => m.id !== mon.id && m.hp > 0)) {
+    mon._postureAtk = 1; mon._bonusCooldown = 2;
+    return `Ação bônus: ${mon.name} entra em postura de matilha (+1 no ataque). `;
+  }
+  if (/ogro|urso|minotauro|gigante|troll|javali/.test(name)) {
+    mon._postureDmg = 2; mon._bonusCooldown = 2;
+    return `Ação bônus: ${mon.name} entra em postura brutal (+2 de dano). `;
+  }
+  if (/aranha|serpente|cobra|escorpiao|vespa/.test(name)) {
+    mon._postureDmg = 2; mon._bonusCooldown = 2;
+    return `Ação bônus: ${mon.name} prepara o veneno (+2 de dano). `;
+  }
+  if (/esqueleto|zumbi|mumia|golem|armadura/.test(name)) {
+    mon.tempAcBonus = 2; mon._bonusCooldown = 2;
+    return `Ação bônus: ${mon.name} assume postura incansável (+2 CA até o próximo turno dele). `;
+  }
+  return '';
+}
 async function monsterTurns(room) {
   // Trava de reentrância: chamadas simultâneas (ação do jogador + narração
   // que resolve depois) NÃO rodam dois loops — era isso que pulava turno.
@@ -11112,6 +11849,13 @@ async function monsterTurnsInner(room) {
       const wounded = presentCharacters(room).filter((c) => !c.dead && c.hp < c.maxHp)
         .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
       broadcastState(room);
+      let compBonusText = '';
+      comp.tempAcBonus = 0;
+      if (!(canHeal && wounded && wounded.hp / wounded.maxHp <= 0.5)
+          && comp.hp / comp.maxHp <= 0.4 && !comp._defenseCooldown) {
+        comp.tempAcBonus = 2; comp._defenseCooldown = 2;
+        compBonusText = `Ação bônus: ${comp.short} assume defesa aprimorada (+2 CA até o próximo turno). `;
+      } else if (comp._defenseCooldown) comp._defenseCooldown--;
       if (canHeal && wounded && wounded.hp / wounded.maxHp <= 0.5) {
         comp.specialUsed = true;
         const healed = d(6) + 2, before = wounded.hp;
@@ -11120,13 +11864,15 @@ async function monsterTurnsInner(room) {
         room.combat.lastClash = { attackerKind: 'companion', attackerId: comp.id,
           targetKind: 'player', targetId: wounded.id, effectType: 'divino', hit: true,
           healed: true, dmg: wounded.hp - before, at: Date.now() };
-        await narrate(room, `Turno de ${comp.short}, aliado do grupo. ${comp.pronoun === 'ela' ? 'Ela' : 'Ele'} usa ${comp.ability.split(':')[0].toLowerCase()} em ${wounded.name}: recupera ${wounded.hp - before} PV (${before} → ${wounded.hp} PV)${before <= 0 ? ' e volta à luta!' : ''}. Depois, é a vez de ${next.label}.`, 'combat', combatQuestion(room, next));
-      } else {
+        compBonusText = `Ação bônus/cura: ${comp.short} cura ${wounded.name}: +${wounded.hp - before} PV (${before} → ${wounded.hp} PV)${before <= 0 ? ', de volta à luta' : ''}. `;
+      }
+      { // turno dividido do NPC aliado: bônus/cura E ataque na mesma vez
+
         const foe = [...foes].sort((a, b) => a.hp - b.hp)[0];
         const roll = d(20), total = roll + comp.bonus;
         broadcast(room, { type: 'dice', dice: { sides: 20, result: roll,
           label: `${comp.short} (aliado) ataca ${foe.name}`, at: Date.now() } });
-        const crit = roll === 20, hit = crit || (roll !== 1 && total >= foe.ac);
+        const crit = roll === 20, hit = crit || (roll !== 1 && total >= monsterAc(foe));
         let text;
         if (hit) {
           const dmg = d(comp.dice) + (crit ? d(comp.dice) : 0) + comp.dmgBonus, before = foe.hp;
@@ -11135,13 +11881,13 @@ async function monsterTurnsInner(room) {
             targetKind: 'monster', targetId: foe.id,
             effectType: damageTypeOf(comp.attackName, '', comp), hit: true, crit,
             killed: foe.hp <= 0, dmg, at: Date.now() };
-          text = `Turno de ${comp.short}, aliado do grupo. ${comp.pronoun === 'ela' ? 'Ela' : 'Ele'} decide ${comp.attackName} contra ${foe.name}: rolou ${roll} + ${comp.bonus} = ${total} contra CA ${foe.ac}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${foe.hp} PV)${foe.hp <= 0 ? ` — ${foe.name} cai!` : ''}. Depois, é a vez de ${next.label}.`;
+          text = `${compBonusText}Ação: ${comp.short} ataca ${foe.name}: ${roll} + ${comp.bonus} = ${total} contra CA ${monsterAc(foe)}: ${crit ? 'CRÍTICO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${foe.hp} PV)${foe.hp <= 0 ? ` — ${foe.name} cai!` : ''}`;
         } else {
           room.combat.lastClash = { attackerKind: 'companion', attackerId: comp.id,
             targetKind: 'monster', targetId: foe.id,
             effectType: damageTypeOf(comp.attackName, '', comp), hit: false, crit: false,
             killed: false, dmg: 0, at: Date.now() };
-          text = `Turno de ${comp.short}, aliado do grupo. ${comp.pronoun === 'ela' ? 'Ela' : 'Ele'} tenta ${comp.attackName} contra ${foe.name}: rolou ${roll} + ${comp.bonus} = ${total} contra CA ${foe.ac}: ERROU, o golpe passa raspando. Depois, é a vez de ${next.label}.`;
+          text = `${compBonusText}Ação: ${comp.short} ataca ${foe.name}: ${roll} + ${comp.bonus} = ${total} contra CA ${monsterAc(foe)}: ERROU — passa raspando e força um recuo.`;
         }
         await narrate(room, text, 'combat', combatQuestion(room, next));
       }
@@ -11196,7 +11942,7 @@ async function monsterTurnsInner(room) {
     const targetPet = targetPetOwner ? derivedPet(targetPetOwner) : null;
     const targetName = targetCompanion ? `${targetCompanion.short} (aliado do grupo)`
       : targetPet ? `${targetPet.name} (${targetPet.species} de ${target.name})` : target.name;
-    const targetAc = targetCompanion ? targetCompanion.ac : targetPet ? targetPet.ac : effectiveAc(target);
+    const targetAc = targetCompanion ? targetCompanion.ac + (targetCompanion.tempAcBonus || 0) : targetPet ? targetPet.ac : effectiveAc(target);
     const targetEntity = targetCompanion
       ? { id: targetCompanion.id, name: targetCompanion.name, hp: targetCompanion.hp,
           maxHp: targetCompanion.maxHp, conditions: [...(targetCompanion.conditions || [])] }
@@ -11213,14 +11959,14 @@ async function monsterTurnsInner(room) {
       targetId: targetCompanion ? targetCompanion.id : targetPet ? `pet-${target.id}` : target.id,
       ownerId: target.id, at: Date.now() };
     room.sceneActorId = target.id; // jogador alvo aparece no quadro do combate
-    await narrate(room, `Turno de ${mon.name}. ${entityPronoun(mon) === 'ela' ? 'Ela' : 'Ele'} avança contra ${targetName} para ${mon.attackName || 'atacar'}! Depois ${entityPronoun(mon) === 'ela' ? 'dela' : 'dele'}, é a vez de ${next.label}.`, 'combat');
-    broadcastState(room); await sleep(Math.min(STEP_MS, 450));
+    broadcastState(room);
     if (!room.combat) break;
+    const monBonusText = creatureBattleCry(mon, 'ameaca') + monsterBonusAction(room, mon);
     const plan = attackRollModifier(mon, targetEntity, mon.attackName || '');
     const targetSurprised = room.combat.order.some((o) => o.kind === 'player' && o.charId === target.id && o.surprised);
     const advantage = consumeAmbushAdvantage(room, 'monster', target.id, targetSurprised);
     const attackRoll = rollAttackD20(room, { advantage, label: `${mon.name} ataca ${targetName}` });
-    const roll = attackRoll.roll, total = roll + mon.bonus + plan.mod;
+    const roll = attackRoll.roll, total = roll + mon.bonus + plan.mod + (mon._postureAtk || 0);
     consumeAttackModifiers(plan);
     if (targetPet) {
       const stored = ensurePet(target);
@@ -11230,7 +11976,7 @@ async function monsterTurnsInner(room) {
     const crit = roll === 20, hit = crit || (roll !== 1 && total >= targetAc);
     const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
     if (hit) {
-      let dmg = d(mon.dice) + (crit ? d(mon.dice) : 0) + mon.dmgBonus;
+      let dmg = d(mon.dice) + (crit ? d(mon.dice) : 0) + mon.dmgBonus + (mon._postureDmg || 0);
       const before = targetCompanion ? targetCompanion.hp : targetPet ? targetPet.hp : target.hp;
       const maxBefore = targetCompanion ? targetCompanion.maxHp : targetPet ? targetPet.maxHp : target.maxHp;
       // Sem morte em um golpe: personagem/pet com PV cheio não cai num golpe
@@ -11238,7 +11984,7 @@ async function monsterTurnsInner(room) {
       let mercyNote = '';
       if (before >= maxBefore && dmg >= before && !(crit && dmg >= before + 6)) {
         dmg = Math.max(1, before - 1);
-        mercyNote = ` O golpe era para derrubar, mas ${targetName} fica de pé por um fio, com 1 PV — o próximo golpe decide.`;
+        mercyNote = ` ${targetName} fica de pé por um fio, com 1 PV.`;
       }
       if (targetCompanion) {
         const beforeComp = targetCompanion.hp;
@@ -11249,7 +11995,7 @@ async function monsterTurnsInner(room) {
         room.combat.lastClash = { ...room.combat.lastClash,
           effectType: damageTypeOf(mon.attackName || '', '', mon), hit: true, crit,
           killed: false, dmg, at: Date.now() };
-        await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${beforeComp} → ${targetCompanion.hp} PV).${targetCompanion.unconscious ? ` ${targetCompanion.short} cai INCONSCIENTE — não morreu de vez: cura ou descanso acorda o aliado.` : ` ${targetCompanion.short} aguenta firme ao lado do grupo.`}${attackRoll.note}${mercyNote}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${beforeComp} → ${targetCompanion.hp} PV).${targetCompanion.unconscious ? ` ${targetCompanion.short} cai INCONSCIENTE — não morreu de vez: cura ou descanso acorda o aliado.` : ` ${targetCompanion.short} aguenta firme ao lado do grupo.`}${attackRoll.note}${mercyNote}`, 'combat');
       }
       // Interceptar golpe: urso/tartaruga/cavalo em nível alto entra na
       // frente uma vez por combate e recebe o dano no lugar do dono.
@@ -11266,23 +12012,23 @@ async function monsterTurnsInner(room) {
           targetKind: 'pet', targetId: `pet-${target.id}`, ownerId: target.id, petSpeciesId: ownerPet.speciesId, petAction: 'hurt',
           effectType: damageTypeOf(mon.attackName || '', '', mon), hit: true, crit,
           killed: false, dmg: petHit.dmg, at: Date.now() };
-        await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Mas ${ownerPet.icon} ${ownerPet.name} INTERCEPTA o golpe e entra na frente do dono! ${petHit.text} ${target.name} não recebe esse dano.${attackRoll.note}${mercyNote}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Mas ${ownerPet.icon} ${ownerPet.name} INTERCEPTA o golpe e entra na frente do dono! ${petHit.text} ${target.name} não recebe esse dano.${attackRoll.note}${mercyNote}`, 'combat');
       } else if (!targetCompanion && targetPet) {
         const petHit = damagePet(room, target, dmg, mon.name);
                 room.combat.lastClash = { ...room.combat.lastClash,
           effectType: damageTypeOf(mon.attackName || '', '', mon), hit: true, crit,
           killed: false, dmg: petHit.dmg, at: Date.now() };
-        await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${petHit.text}${attackRoll.note}${mercyNote}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${petHit.text}${attackRoll.note}${mercyNote}`, 'combat');
       } else if (!targetCompanion) {
         dmg = damageEntity(target, dmg).dmg;
         const out = applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: targetAc, dmg, before, attackName: mon.attackName || '', againstEnemy: false });
-        await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV).${attackRoll.note}${mercyNote} ${out.text}`, 'combat');
+        await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${target.name}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} Causou ${dmg} de dano (${before} → ${target.hp} PV).${attackRoll.note}${mercyNote} ${out.text}`, 'combat');
       }
     } else {
       const out = targetCompanion ? { text: `${targetCompanion.short} desvia no último instante e continua ao lado do grupo.` }
         : targetPet ? { text: `${targetPet.name} desvia no último instante e volta para o lado de ${target.name}.` }
         : applyCombatOutcome(room, { attacker: mon, target, roll, total, ac: targetAc, dmg: 0, before: target.hp, attackName: mon.attackName || '', againstEnemy: false });
-      await narrate(room, `${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ERROU!${attackRoll.note} ${out.text || `${targetName} desvia no último instante.`}`, 'combat');
+      await narrate(room, `${monBonusText}Ação: ${mon.name} rolou ${roll} + ${mon.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra a CA ${targetAc} de ${targetName}${modNote}: ERROU!${attackRoll.note} ${out.text || `${targetName} desvia no último instante.`}`, 'combat');
     }
     // Condição de pet dura 1 rodada: depois do turno do monstro, ela sai.
     for (const name of expiringConditions) removeCondition(mon, name);
@@ -11301,8 +12047,9 @@ async function monsterTurnsInner(room) {
       room.turnIdx = (lastAt + 1) % room.turnOrder.length;
     for (const c of presentCharacters(room)) if (c._wakeAfterCombat && !c.dead) { c.hp = Math.max(c.hp, 1); c.stable = false; c._wakeAfterCombat = false; }
     const kind = room.combat.kind || 'goblins';
-    const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40, campaign: 50, 'campaign-boss': 250, npc: 25 }[kind] || 50;
-    const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * baseXp / Math.max(1, ownedCharacters(room).length)));
+    const baseXp = { wolves: 50, goblins: 50, boss: 250, guards: 40, campaign: 50, 'campaign-boss': 250, npc: 25, bandits: 50, invasion: 60 }[kind] || 50;
+    const nightBonus = room._nightCombat ? 1.25 : 1;
+    const encounterXp = Math.max(10, Math.round(room.combat.monsters.length * baseXp * nightBonus * (room.combat.overpowered ? 1.5 : 1) / Math.max(1, ownedCharacters(room).length)));
     clearSurprised(room);
     room.combat = null; room.phase = 'playing';
     const story = ensureStory(room);
@@ -11360,17 +12107,34 @@ async function monsterTurnsInner(room) {
       }
       remember(room, 'O grupo venceu goblins em combate.');
     }
+    for (const c of presentCharacters(room)) { ensureCharacter(c); c.wins = (c.wins || 0) + 1; }
+    if (kind === 'invasion') {
+      const reward = 30 + 15 * presentCharacters(room).length;
+      for (const c of presentCharacters(room)) { ensureCharacter(c); c.gold = (c.gold || 0) + reward; }
+      addReputation(room, 10, 'defendeu a cidade na invasão noturna');
+      text = `🔔 A onda da invasão noturna foi repelida! A cidade respira, sinos param de tocar e os moradores saem com lanternas agradecendo: recompensa de ${reward} moedas para cada defensor e reputação da cidade SUBINDO (+10). Depois da defesa, vocês dormem tranquilos o resto da noite — sem outra onda.`;
+      remember(room, 'Invasão noturna repelida com recompensa em moedas e reputação; grupo dormiu tranquilo depois.');
+    } else if (kind === 'bandits') {
+      text = `Os ladrões da estrada caem ou fogem para o mato. A estrada volta a ser de vocês — viagem pode continuar quando decidirem.`;
+      remember(room, 'Ladrões da estrada derrotados durante a viagem.');
+    }
+    if (story.farmMode && kind !== 'npc') {
+      text = `🏆 Caçada vencida no modo farm! A floresta respira por um instante${room._nightCombat ? ' — e a noite pagou o risco com XP extra' : ''}. Escrevam "continuar caçando" para o próximo encontro balanceado, ou "parar de caçar" para encerrar o farm e voltar à história. Descansar, curar e gastar poções entre caçadas é decisão de vocês.`;
+      remember(room, `Vitória em caçada do modo farm de XP (${clockOf(room).phase}).`);
+    }
     await narrate(room, text, 'scene');
-    await narrate(room, awardXp(room, encounterXp, 'vitória no combate'), 'xp');
+    await narrate(room, awardXp(room, encounterXp, story.farmMode ? 'vitória na caçada (farm de XP)' : 'vitória no combate'), 'xp');
     broadcastState(room);
   }
 }
 
 const MONSTER_KINDS = {
-  wolves: { name: 'Lobo faminto', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', count: (n) => Math.max(1, n) },
+  wolves: { name: 'Lobo Sombrio', art: '/lobo-sombrio.svg', hp: 13, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', count: (n) => Math.max(1, n) },
   goblins: { name: 'Goblin', art: '/goblin.jpg', artFocus: { x: 50, y: 28 }, hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', count: (n) => Math.max(1, n) },
   boss: { name: 'Rak, chefe goblin', art: '/npc-rak.jpg', artFocus: { x: 55, y: 18 }, hp: 32, ac: 15, bonus: 5, dice: 6, dmgBonus: 3, attackName: 'golpear com a cimitarra', count: () => 1 },
   guards: { name: 'Guarda da vila', art: '', hp: 11, ac: 16, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a lança', count: (n) => Math.max(1, n) },
+  bandits: { name: 'Ladrão da estrada', art: '', hp: 11, ac: 12, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a cimitarra', count: (n) => Math.max(1, n) },
+  invasion: { name: 'Monstro da invasão', art: '/goblin.jpg', hp: 9, ac: 13, bonus: 4, dice: 6, dmgBonus: 1, attackName: 'atacar com garras', count: (n) => Math.max(1, n) },
 };
 
 // Balanceamento por nível e tamanho do grupo (nível 1 vencível e justo:
@@ -11416,10 +12180,12 @@ function bossMinions(players) {
 }
 const ENCOUNTER_TABLES = {
   floresta: [
-    { name: 'Lobo faminto', art: '/lobo-sombrio.svg', hp: 11, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder', minLevel: 1 },
+    { name: 'Lobo Sombrio', art: '/lobo-sombrio.svg', hp: 13, ac: 13, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'morder das sombras', minLevel: 1 },
     { name: 'Javali bravo', art: '', hp: 11, ac: 11, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'investir com as presas', minLevel: 1 },
     { name: 'Aranha gigante', art: '/goblin.svg', hp: 12, ac: 13, bonus: 4, dice: 6, dmgBonus: 1, attackName: 'morder com veneno', minLevel: 1 },
     { name: 'Bandido da trilha', art: '', hp: 11, ac: 12, bonus: 3, dice: 6, dmgBonus: 1, attackName: 'atacar com a cimitarra', minLevel: 1 },
+    { name: 'Goblin', art: '/goblin.jpg', hp: 7, ac: 15, bonus: 4, dice: 6, dmgBonus: 2, attackName: 'atacar com a cimitarra', minLevel: 1 },
+    { name: 'Fada travessa', art: '/bestiario/fada.jpg', hp: 8, ac: 14, bonus: 4, dice: 4, dmgBonus: 1, attackName: 'poeira e espinho mágico', minLevel: 1 },
     { name: 'Urso pardo', art: '', hp: 19, ac: 11, bonus: 5, dice: 8, dmgBonus: 3, attackName: 'patada e mordida', minLevel: 3 },
     { name: 'Coruja-urso', art: '/goblin.svg', hp: 22, ac: 13, bonus: 5, dice: 8, dmgBonus: 2, attackName: 'garras e bico', minLevel: 4 },
   ],
@@ -11468,7 +12234,10 @@ function encounterTableFor(room) {
 }
 function pickEncounterSpecies(room, avgLevel, canonical) {
   const story = ensureStory(room);
-  const table = encounterTableFor(room).filter((x) => avgLevel >= (x.minLevel || 1) - 1);
+  let table = encounterTableFor(room).filter((x) => avgLevel >= (x.minLevel || 1) - 1);
+  // Farm = criaturas simples da floresta (lobos, goblins, fadas...);
+  // chefe só em missão especial (quiz do Gabriel).
+  if (story.farmMode) table = table.filter((x) => /lobo|goblin|fada|javali|aranha|bandido/i.test(x.name));
   const last = story.lastEncounterSpecies || [];
   // Primeiro encontro é o canônico da história (lobos na floresta,
   // goblins na dungeon, inimigo da campanha); depois varia sem repetir.
@@ -11500,7 +12269,7 @@ function startCombat(room, kind = 'goblins', opts = {}) {
   const canonical = MONSTER_KINDS[kind] || campEnemies?.common || MONSTER_KINDS.goblins;
   const varied = ['wolves', 'goblins', 'campaign'].includes(kind)
     ? { ...pickEncounterSpecies(room, avgLevel, canonical), count: () => enemyCount } : null;
-  const cfgBase = (['wolves', 'goblins', 'guards'].includes(kind) && !varied
+  const cfgBase = (['wolves', 'goblins', 'guards', 'bandits', 'invasion'].includes(kind) && !varied
       && { ...MONSTER_KINDS[kind], count: () => enemyCount })
     || (kind === 'npc' && room.pendingNpcCombat && { ...room.pendingNpcCombat, count: () => 1 })
     || (kind === 'campaign-boss' && campEnemies?.boss && { ...campEnemies.boss, count: () => 1 })
@@ -11534,6 +12303,25 @@ function startCombat(room, kind = 'goblins', opts = {}) {
       stealth: monsterStealthBonus(kind === 'boss' ? 'goblins' : 'campaign', lac),
       passivePerception: monsterPassivePerception(kind === 'boss' ? 'goblins' : 'campaign', lac) })));
   }
+  // Beta 1.0.3 (Gabriel): às vezes vem monstro FORTE DEMAIS para o grupo —
+  // o Mestre avisa e fugir no meio é a estratégia certa (XP maior se vencer).
+  let overpowered = false;
+  if (opts.overpowered || (kind === 'wolves' && Math.random() < 0.15)) {
+    overpowered = true;
+    for (const m of monsters) {
+      const extra = Math.round(m.maxHp * 0.6);
+      m.hp += extra; m.maxHp += extra; m.bonus += 2; m.dmgBonus += 1; m.overpowered = true;
+    }
+  }
+  if (clockOf(room).isNight && kind !== 'npc') {
+    const party = Math.max(1, players.length);
+    for (const m of monsters) {
+      const extra = Math.max(1, Math.round(m.maxHp * 0.15));
+      m.hp += extra; m.maxHp += extra; m.bonus += 1;
+      m.nightBoost = true;
+    }
+    room._nightCombat = true;
+  } else room._nightCombat = false;
   clearSurprised(room);
   let ambush = null;
   const playerAmbushId = opts.playerAmbush?.charId || opts.surpriseBy || null;
@@ -11592,7 +12380,8 @@ function startCombat(room, kind = 'goblins', opts = {}) {
     const at = order.findIndex((o) => o.kind === 'player' && o.charId === ambush.attackerId);
     if (at > 0) order.unshift(order.splice(at, 1)[0]);
   }
-  room.combat = { kind, monsters, order, idx: 0, ambush, lastClash: null };
+  room.combat = { kind, monsters, order, idx: 0, ambush, lastClash: null, overpowered,
+    recommendedLevel: overpowered ? Math.round(avgLevel) + 3 : null };
   room.phase = 'combat';
   remember(room, `Combate começou contra ${monsters.map((m) => m.name).join(', ')}. Aliados NPC no grupo: ${companions.map((c) => `${c.name} (${c.hp}/${c.maxHp} PV, CA ${c.ac})`).join(', ') || 'nenhum'} (encontro escalado considerando o aliado). Pets presentes ao lado dos donos: ${players.map((c) => derivedPet(c) ? `${derivedPet(c).name} (${derivedPet(c).species} de ${c.name})` : '').filter(Boolean).join(', ') || 'nenhum'}.${ambush ? ` Emboscada de ${ambush.side === 'players' ? 'jogador' : 'inimigos'}: Furtividade ${ambush.stealthTotal}, surpresos: ${ambush.surprisedIds.join(', ') || 'ninguém'}.` : ''}`);
   return order;
@@ -11892,6 +12681,18 @@ async function handle(client, raw) {
             imported.id = 'c' + uid(6);
         }
         imported.ownerName = playerName;
+        // Beta 1.0.3: pet tem ficha separada salva na CONTA — personagem
+        // novo do mesmo jogador reutiliza o pet vivo (e os guardados).
+        // Pet morto não volta: nesse caso, precisa de outro.
+        if (!imported.pet || imported.pet.dead) {
+          const donor = accountSheetEntries(playerName)
+            .map(([, sheet]) => sheet).find((sheet) => sheet.pet && !sheet.pet.dead);
+          if (donor) {
+            imported.pet = clone(donor.pet);
+            if (!(imported.storedPets || []).length && (donor.storedPets || []).length)
+              imported.storedPets = clone(donor.storedPets).filter((x) => !x.dead);
+          } else if (imported.pet?.dead) imported.pet = null;
+        }
         charId = imported.id;
       } else if (m.restoreSheet) {
         // Restaurar a PRÓPRIA ficha do arquivo salvo no computador: se a
@@ -12081,6 +12882,74 @@ async function handle(client, raw) {
         text: 'Você saiu da sala. Sua ficha ficou salva — volte quando quiser com seu login e senha.' });
       break;
     }
+    case 'retry_mission': {
+      const story = ensureStory(room);
+      story.missionFinished = false; story.missionComplete = false;
+      story.stage = 0; story.missionChecklist = null;
+      await narrate(room, '🔁 Missão para tentar de novo: nesta mesa, missão sempre pode ser tentada outra vez — objetivo reaberto, grupo reagrupado e lição aprendida. Boa sorte desta vez!', 'mission', '');
+      broadcastState(room); break;
+    }
+    case 'pay_fine': {
+      const story = ensureStory(room); const ch = room.characters[me.charId];
+      if (!story.wanted) return err('Ninguém está procurado agora.');
+      ensureCharacter(ch);
+      if ((ch.gold || 0) < story.wanted.fine) return err(`Multa de ${story.wanted.fine} po — moedas insuficientes (tem ${ch.gold || 0}). O cartaz some sozinho em alguns dias.`);
+      ch.gold -= story.wanted.fine;
+      const name = story.wanted.name; story.wanted = null;
+      await narrate(room, `📜 Multa paga: ${ch.name} pagou 50 po e o cartaz de procurado de ${name} foi arrancado da parede na frente de todos. Guardas relaxam — por enquanto.`, 'scene', turnQuestion(room, ch.id));
+      broadcastState(room); break;
+    }
+    case 'guild_suggest': case 'guild_vote': {
+      const story = ensureStory(room); const ch = room.characters[me.charId];
+      if (!ch) return err('Personagem inválido.');
+      story.guildVote ??= { suggestions: {}, votes: {} };
+      if (m.type === 'guild_suggest') {
+        const name = String(m.name || '').trim().slice(0, 60);
+        if (!name) return err('Sugira um nome para a guilda.');
+        story.guildVote.suggestions[name] = ch.name;
+        story.guildVote.votes[ch.id] = name;
+        await narrate(room, `🏰 ${ch.name} sugeriu o nome de guilda **${name}** e já votou nele. Cada um sugere o seu e todos votam — o mais votado vira o nome oficial.`, 'scene', turnQuestion(room, ch.id));
+      } else {
+        const name = String(m.name || '');
+        if (!story.guildVote.suggestions[name]) return err('Esse nome não foi sugerido.');
+        story.guildVote.votes[ch.id] = name;
+        const counts = {};
+        for (const v of Object.values(story.guildVote.votes)) counts[v] = (counts[v] || 0) + 1;
+        const winner = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+        const allVoted = presentCharacters(room).every((c) => story.guildVote.votes[c.id]);
+        if (allVoted && winner) {
+          if (!story.guild) story.guild = { name: winner[0], memberIds: presentCharacters(room).map((c) => c.id), salary: 20, createdDay: clockOf(room).day };
+          else story.guild.name = winner[0];
+          await narrate(room, `🏰 Votação encerrada: a guilda se chama **${winner[0]}** (${winner[1]} voto(s))! Nome escolhido por todos, salário por missão e ouro/XP divididos igualmente.`, 'scene', turnQuestion(room, ch.id));
+        } else {
+          await narrate(room, `🏰 ${ch.name} votou em **${name}** para nome da guilda. Placar: ${Object.entries(counts).map(([n, q]) => `${n}: ${q}`).join(' · ')}. Falta todo mundo votar.`, 'scene', turnQuestion(room, ch.id));
+        }
+      }
+      broadcastState(room); break;
+    }
+    case 'guild_create': case 'guild_mission': {
+      const story = ensureStory(room);
+      const ch = room.characters[me.charId];
+      if (!ch) return err('Personagem inválido.');
+      if (m.type === 'guild_create') {
+        const name = String(m.name || 'Guilda dos Amigos').slice(0, 60);
+        const members = presentCharacters(room).map((c) => c.id);
+        story.guild = { name, memberIds: members, salary: 20, createdDay: clockOf(room).day, lastSalaryDay: clockOf(room).day };
+        remember(room, `Guilda formada: ${name}, com ${presentCharacters(room).map((c) => c.name).join(', ')} — ouro e XP divididos igualmente entre os membros para uparem juntos.`);
+        await narrate(room, `🏰 Guilda formada: **${name}**! Membros: ${presentCharacters(room).map((c) => c.name).join(', ')}. A guilda dá missões e salário de ${story.guild.salary} po por missão para cada membro; ouro e XP das missões são divididos igualmente entre todos (em quatro, divide em quatro) para uparem juntos.`, 'scene', turnQuestion(room, ch.id));
+      } else {
+        if (!story.guild) return err('Formem a guilda primeiro (aba Personagem → Grupo → Formar guilda).');
+        const salaryDue = true; // salário por missão
+        let salaryText = '';
+        if (salaryDue) {
+          story.guild.lastSalaryDay = clockOf(room).day;
+          for (const id of story.guild.memberIds) { const c = room.characters[id]; if (c) { ensureCharacter(c); c.gold += story.guild.salary; } }
+          salaryText = ` Salário da guilda pago: +${story.guild.salary} po para cada membro.`;
+        }
+        await narrate(room, `🏰 Missão da guilda **${story.guild.name}**: o mural tem contrato novo — escoltam uma caravana, cacem a fera do caminho ou recuperem o sino roubado (o Mestre detalha conforme a região). Recompensa dividida igualmente entre os ${story.guild.memberIds.length} membros, ouro e XP, para uparem juntos.${salaryText}`, 'scene', turnQuestion(room, ch.id));
+      }
+      broadcastState(room); break;
+    }
     case 'finish_mission': {
       if (!isHost) return err('Só o anfitrião finaliza a missão pelo botão.');
       const story = ensureStory(room);
@@ -12099,7 +12968,22 @@ async function handle(client, raw) {
       const party = presentCharacters(room).length ? presentCharacters(room) : ownedCharacters(room);
       const rewardGp = Number(String(campaign.reward).match(/\d+/)?.[0]) || 0;
       const share = party.length && rewardGp ? Math.ceil(rewardGp / party.length) : 0;
-      const rewardLines = party.map((c) => { ensureCharacter(c); c.gold += share; return `${c.name} +${share} po (agora ${c.gold} po)`; });
+      const CLASS_REWARD = { 'Bárbaro': 'Machado do Trovão (+2 dano)', 'Guerreiro': 'Espada do Juramento (+2 ataque)',
+        'Mago': 'Cajado das Estrelas (+2 ataque, vantagem em magia)', 'Feiticeiro': 'Orbe do Caos (+2 dano)',
+        'Bruxo': 'Tomo do Pacto (+2 ataque)', 'Clérigo': 'Símbolo Sagrado Radiante (+2 cura)',
+        'Druida': 'Cajado da Mata Viva (+2 cura)', 'Bardo': 'Alaúde Encantado (+2 ataque)',
+        'Ladino': 'Adaga das Sombras (+2 dano)', 'Paladino': 'Escudo da Aurora (+2 defesa)',
+        'Patrulheiro': 'Arco do Horizonte (+2 ataque)', 'Monge': 'Faixas do Vento (+2 dano)' };
+      const rewardLines = party.map((c) => { ensureCharacter(c); c.gold += share;
+        const surprises = [CLASS_REWARD[c.cls] || 'Amuleto do Herói (+1 defesa)',
+          'Anel do Amanhecer (+1 defesa)', 'Botas do Vento (+1 ataque)', 'Manto do Viajante (+1 defesa)',
+          'Frasco de Fogo Alquímico (+2 dano)', 'Pedra da Sorte (vantagem em ataque)'];
+        const itemName = surprises[Math.floor(Math.random() * surprises.length)]; // surpresa aleatória por classe/nível, individual
+        const rarity = (c.level || 1) >= 10 ? 'lendário' : (c.level || 1) >= 5 ? 'épico' : 'raro';
+        addInventoryItem(c, `${itemName} [${rarity}]`, 1);
+        notify(room, [c.id], '🎁', `Recompensa da missão: ${itemName}`,
+          `Item ${rarity} da sua classe (${c.cls}) entrou no inventário. Equipe para os bônus contarem em batalha.`);
+        return `${c.name} +${share} po (agora ${c.gold} po) + item ${rarity} ${itemName}`; });
       const names = party.map((c) => { const pet = derivedPet(c); return pet ? `${c.name} e ${pet.name}` : c.name; }).join(', ');
       remember(room, `✅ ${campaign.title} — finalizada pelo grupo (${names}).`);
       const xpText = awardXp(room, 100, 'missão finalizada');
@@ -12112,7 +12996,9 @@ async function handle(client, raw) {
       } else if (nextCampaign) {
         unlockLine = ` 🔓 Próxima missão desbloqueada: \"${nextCampaign.title}\" em ${nextCampaign.region} (região já colorida no mapa).`;
       }
-      const closing = `🏁 MISSÃO FINALIZADA! ${names} cumpriram o objetivo: ${campaign.objective} A história fecha com o que vocês fizeram — cada escolha, cada rolagem e cada cicatriz fica registrada. Recompensa creditada de verdade nas fichas: ${rewardLines.join('; ') || campaign.reward}. ${xpText} ✅ ${campaign.title} — finalizada. Em Pedra Alta, vocês agora são ${reputationLabel(story.reputation.score)}: respeito, fama, namoros e promessas ficam salvos e lembrados. A saga continua infinita, sem teto de nível: o anfitrião pode clicar em ➡️ Próxima missão ("${nextM.title}"), aceitar uma missão paralela dos NPCs conhecidos, ou encerrar e salvar — personagens, pets e memória intactos.${unlockLine}`;
+      const closing = `🏁 MISSÃO FINALIZADA! ${names} cumpriram o objetivo: ${campaign.objective} A história fecha com o que vocês fizeram — cada escolha, cada rolagem e cada cicatriz fica registrada. Recompensa moeda + item por classe + reputação (+10) creditada de verdade nas fichas: ${rewardLines.join('; ') || campaign.reward}. ${xpText} ✅ ${campaign.title} — finalizada. Em Pedra Alta, vocês agora são ${reputationLabel(story.reputation.score)}: respeito, fama, namoros e promessas ficam salvos e lembrados. A saga continua infinita, sem teto de nível: o anfitrião pode clicar em ➡️ Próxima missão ("${nextM.title}"), aceitar uma missão paralela dos NPCs conhecidos, ou encerrar e salvar — personagens, pets e memória intactos.${unlockLine}`;
+      notify(room, party.map((c) => c.id), '🗺️', 'Nova missão disponível!',
+        `Missão principal concluída. Próxima missão desbloqueada: "${nextM.title}"${nextCampaign ? ` em ${nextCampaign.region}` : ''}. Também liberado: farm de XP na floresta (dia ou noite) e missões paralelas dos NPCs.`);
       archiveChatAndReset(room, campaign.title); // memória fica, chat reseta
       preGenerateNextMission(room); // Groq tempera em segundo plano, sem travar
       broadcast(room, { type: 'control', action: 'mission_finished', campaignId: campaign.id });
@@ -12311,6 +13197,184 @@ async function handle(client, raw) {
       const myCombatTurn = !room.combat || combatEntryNow?.charId === me.charId;
       if (myCombatTurn && !room.pendingTest)
         await narrate(room, `${ch.name} diz: "${text}"`, 'player-action', '');
+      // Orbe de Vínculo, captura, lojas mágicas e Seu Baltazar (quiz 5)
+      if (room.combat && /(baltazar|loja mágica|loja magica|comprar|compro)/i.test(text) && !/capturar/i.test(text)) {
+        await narrate(room, `⚔️ Em combate não dá para chamar o Seu Baltazar nem ir à loja — primeiro termine a luta. Capturar criatura com o Orbe pode, no seu turno.`, 'combat', currentCombatQuestion(room));
+        broadcastState(room); break;
+      }
+      if (!room.combat || /(capturar|orbe)/i.test(text)) {
+        const lt5 = text.toLowerCase();
+        const baltazarCalls = (lt5.match(/baltazar/g) || []).length;
+        const story5 = ensureStory(room);
+        story5.baltazarCalls = (story5.baltazarCalls || 0) + baltazarCalls;
+        const shopCatalog = (kind = 'baltazar') => {
+          const clock = clockOf(room);
+          const seed = clock.day * 31 + clock.hour * 7;
+          const bigCity = /Alandor|Mirendel.*capital|capital/i.test(String(story5.region || '') + ' ' + String(story5.place || ''));
+          // Baltazar: itens melhores, preço mais alto. Loja da cidade: simples;
+          // cidade grande melhor que vilarejo; item raro é difícil em loja comum.
+          const baltazarPool = [
+            ['Poção de cura maior', 150], ['Espada curta rara +1 (+10% dano)', 520], ['Arco longo raro de caça (+10% dano)', 260],
+            ['Anel de proteção menor (+1 defesa)', 560], ['Botas raras do passo leve (+1 defesa)', 430],
+            ['Orbe de Vínculo (captura)', 130], ['Elixir raro de força (+10% dano)', 240], ['Cajado épico do viajante (+10% dano)', 900],
+            ['Mochila maior (expande a grade +2)', 180]];
+          const cityPool = bigCity
+            ? [['Poção de cura', 50], ['Antídoto', 40], ['Armadura de couro batido (+1 defesa)', 90],
+               ['Arco curto de caça', 70], ['Kit de curandeiro', 25], ['Orbe de Vínculo (captura)', 110],
+               ['Mochila maior (expande a grade +2)', 200]]
+            : [['Poção de cura', 55], ['Tocha', 5], ['Corda (15m)', 20], ['Kit de curandeiro', 30],
+               ['Armadura de couro simples', 60], ['Ração de viagem', 8]];
+          const pool = kind === 'baltazar' ? baltazarPool : cityPool;
+          return Array.from({ length: 6 }, (_, i) => pool[(seed + i * 3) % pool.length])
+            .concat(pool.filter(([n]) => /mochila maior/i.test(n))); // mochila maior sempre no catálogo
+        };
+        if (baltazarCalls && story5.baltazarCalls >= 3 && !/(comprar|compro)/.test(lt5)) {
+          story5.baltazarCalls = 0;
+          log(room, `✍️ ${ch.name}: ${text}`);
+          const catalog = shopCatalog();
+          story5.baltazarShop = { items: catalog.map(([name, price]) => ({ name, price,
+            desc: /mochila maior/i.test(name) ? 'Expande a mochila em tamanho fixo: 10x10 → 12x12 → 14x14 (+2 por compra).'
+              : /poção de cura maior/i.test(name) ? 'Cura 4d4+4 PV ao beber (ação bônus).'
+              : /poção/i.test(name) ? 'Cura 2d4+2 PV ao beber (ação bônus).'
+              : /mana|elixir/i.test(name) ? 'Restaura recurso/mana e ânimo: +10% mana enquanto equipado/ao usar.'
+              : /espada|arco/i.test(name) ? 'Arma: dano da ficha, +10% dano se equipada na mão.'
+              : /armadura|botas|anel/i.test(name) ? 'Equipamento defensivo: +1 defesa equipado.'
+              : /orbe/i.test(name) ? 'Captura criatura enfraquecida e guarda pet.'
+              : 'Item útil de aventura, vai para a mochila.',
+            effect: /espada|arco/i.test(name) ? '+10% dano' : /armadura|botas|anel/i.test(name) ? '+1 defesa' : /mana|elixir/i.test(name) ? '+10% mana' : /poção/i.test(name) ? 'cura' : '' })),
+            chosenBy: [], at: Date.now() };
+          const items = catalog.map(([n, pr]) => `${n} (${pr} po)`).join('; ');
+          await narrate(room, `🎒 Sinos tilintam do nada e Seu Baltazar, o Mochileiro, surge encostado onde não havia ninguém: barba trançada com sinos, chapéu remendado, mochila maior que ele, um olho verde e outro dourado. [voz:Baltazar] "Chamou três vezes, chamou direito! Loja de hoje, ${clockOf(room).dateLabel}, ${clockOf(room).label}: ${items}. Escreva 'comprar NOME do Seu Baltazar' e eu entrego na hora."`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        if (/(loja mágica|loja magica|loja de itens mágicos|loja de itens magicos)/.test(lt5) && !/(comprar|compro)/.test(lt5)) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          const items = shopCatalog('city').map(([n, pr]) => `${n} (${pr} po)`).join('; ');
+          await narrate(room, `✨ A loja de itens mágicos da cidade abre a porta de vidro colorido: a lojista Sibila, elfa de óculos de três lentes, sorri atrás do balcão. [voz:Sibila] "Entrem, heróis. Hoje temos: ${items}. Escrevam 'comprar NOME na loja mágica'." Toda cidade de Verkalis tem uma loja assim, com NPC próprio.`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        const buyMatch = lt5.match(/(?:comprar|compro)\s+(.+?)(?:\s+do baltazar|\s+na loja|\s+da loja|$)/);
+        if (buyMatch && /(baltazar|loja)/.test(lt5)) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          const wanted = buyMatch[1].trim();
+          const found = [...shopCatalog('baltazar'), ...shopCatalog('city')].find(([n]) => n.toLowerCase().includes(wanted) || wanted.includes(n.toLowerCase().split(' (')[0]));
+          if (!found) { await narrate(room, `🎒 Esse item não está na loja de agora (o estoque muda com hora e dia). Peça para ver a loja de novo e escolha da lista.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          if ((ch.gold || 0) < found[1]) { await narrate(room, `🪙 ${ch.name} tem ${ch.gold || 0} po e ${found[0]} custa ${found[1]} po — sem moedas, sem item. Nada foi cobrado.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          ch.gold -= found[1];
+          let extraBuy = '';
+          if (/orbe/i.test(found[0])) { ch.captureBalls = (ch.captureBalls || 0) + 1; extraBuy = ` — agora tem ${ch.captureBalls} Orbe(s) de Vínculo`; }
+          else if (/mochila maior/i.test(found[0])) { const g = growBackpack(ch);
+            extraBuy = g.grew ? ` — mochila expandida de ${g.before}x${g.before} para ${g.after}x${g.after}` : ` — mochila já está no tamanho máximo ${g.after}x${g.after}`; }
+          else addInventoryItem(ch, found[0]);
+          await narrate(room, `🛒 ${ch.name} compra ${found[0]} por ${found[1]} po (restam ${ch.gold} po) e guarda na mochila${extraBuy}.`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        if (/(guardar|colocar|botar).*(pet|companheiro).*(orbe|bola)|orbe de vínculo|orbe de vinculo/.test(lt5) && derivedPet(ch)) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          const pet = derivedPet(ch);
+          ch.storedPets = [...(ch.storedPets || []), { ...ch.pet, storedAt: Date.now() }].slice(0, 12);
+          const storedName = pet.name; ch.pet = null;
+          await narrate(room, `🔮 ${ch.name} ergue o Orbe de Vínculo: ${storedName} vira luz dourada e dorme seguro dentro da esfera, que volta para a mochila. Para trocar, escreva 'soltar NOME do orbe'. Pets guardados: ${ch.storedPets.map((x) => x.name).join(', ')}.`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        const releaseMatch = lt5.match(/soltar\s+(.+?)\s+(?:do orbe|da bola|do armazenamento)/);
+        if (releaseMatch && (ch.storedPets || []).length) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          const idx = ch.storedPets.findIndex((x) => x.name.toLowerCase().includes(releaseMatch[1].trim()));
+          if (idx < 0) { await narrate(room, `🔮 Nenhum pet com esse nome nos orbes de ${ch.name}. Guardados: ${ch.storedPets.map((x) => x.name).join(', ') || 'nenhum'}.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          const [released] = ch.storedPets.splice(idx, 1);
+          if (ch.pet) ch.storedPets.push({ ...ch.pet, storedAt: Date.now() });
+          ch.pet = released;
+          await narrate(room, `🔮 O Orbe de Vínculo se abre em luz: ${released.name} volta ao lado de ${ch.name}, pronto para a aventura.`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        if (/(upar|melhorar|aprimorar).*(arma|equipamento)|ferreiro.*(upar|melhorar)/.test(lt5)) {
+          const cost = 5;
+          if ((ch.gold || 0) < cost) { await narrate(room, `🪙 Upar a arma custa ${cost} moedas do jogo; ${ch.name} tem ${ch.gold || 0}.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          ch.gold -= cost;
+          if (Math.random() < 0.10) {
+            // Beta 1.0.3 (Gabriel): falhar no upgrade NÃO perde a arma —
+            // ela só volta um nível (mínimo 1) e sai desgastada do processo.
+            const beforeLvl = ch.weaponLevel || 1;
+            ch.weaponLevel = Math.max(1, beforeLvl - 1);
+            ch.equipmentDurability = Math.min(ch.equipmentDurability ?? 100, 50);
+            await narrate(room, `💔 O ferreiro força o encantamento e ele racha (10% de chance): a arma de ${ch.name} NÃO se perde, mas volta um nível (${beforeLvl} → ${ch.weaponLevel}) e sai desgastada (${ch.equipmentDurability}%). Custou ${cost} moedas.`, 'scene', turnQuestion(room, ch.id));
+          } else {
+            ch.weaponLevel = Math.min(10, (ch.weaponLevel || 1) + 1);
+            ch.equipmentDurability = 100;
+            await narrate(room, `🔨✨ Arma de ${ch.name} upada para o nível ${ch.weaponLevel}: +${ch.weaponLevel - 1} de dano e durabilidade reforçada (100%), sem mudar a aparência. Custou ${cost} moedas.`, 'scene', turnQuestion(room, ch.id));
+          }
+          broadcastState(room); break;
+        }
+        if (/(reparar|consertar).*(arma|equipamento)|ferreiro.*(repar|consert)/.test(lt5)) {
+          const equipped = Object.values(ch.equipmentSlots || {}).join(' ');
+          const cost = /lendári/i.test(equipped) ? 40 : /épic/i.test(equipped) ? 20 : /raro|mágic/i.test(equipped) ? 10 : 5;
+          if ((ch.gold || 0) < cost) { await narrate(room, `🪙 O ferreiro cobra ${cost} moeda(s) pelo conserto; ${ch.name} tem ${ch.gold || 0}.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          ch.gold -= cost;
+          ch.equipmentDurability = 100;
+          await narrate(room, `🔨 O ferreiro examina a arma de ${ch.name}, troca o cabo gasto, afia o fio e reforça o encantamento: durabilidade restaurada (100%) por ${cost} moeda(s) (a partir de 5 moedas: comum 5, rara 10, épica 20, lendária 40).`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        if (/capturar|domesticar/.test(lt5)) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          if ((ch.captureBalls || 0) <= 0) { await narrate(room, `🔮 ${ch.name} não tem Orbe de Vínculo sobrando. Compre um na loja mágica ou com o Seu Baltazar (chame o nome dele 3 vezes).`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          const mon = room.combat?.monsters?.find((m) => m.hp > 0);
+          if (!mon) { await narrate(room, `🔮 Para capturar, a criatura precisa estar na cena/combate e enfraquecida. Encontre uma (farm na floresta serve), baixe o PV dela e escreva 'capturar a criatura com o orbe'. Criatura lendária também pode ser domesticada assim, com teste mais difícil.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
+          if ((ch.pet ? 1 : 0) + (ch.storedPets || []).length >= 5) {
+            await narrate(room, `🔮 ${ch.name} já tem 5 criaturas no inventário (limite por jogador). Solte uma criatura capturada antes de capturar outra — o orbe não foi gasto.`, 'scene', turnQuestion(room, me.charId));
+            broadcastState(room); return;
+          }
+          if ((ch.pet ? 1 : 0) + (ch.storedPets || []).length >= 5) {
+            await narrate(room, `🔮 ${ch.name} já tem 5 criaturas no inventário (limite por jogador). Solte uma criatura capturada antes de capturar outra — o orbe não foi gasto.`, 'scene', turnQuestion(room, ch.id));
+            broadcastState(room); break;
+          }
+          ch.captureBalls -= 1;
+          const roll = d(20), bonus = skillBonus(ch, 'Adestrar Animais') || skillBonus(ch, 'Natureza') || 0;
+          const dc = mon.hp <= mon.maxHp / 3 ? 10 : mon.hp <= mon.maxHp * 2 / 3 ? 14 : 18;
+          const chance = Math.max(5, Math.min(95, Math.round((21 - dc + bonus) / 20 * 100)));
+          if (roll + bonus >= dc) {
+            const speciesId = /lobo/i.test(mon.name) ? 'lobo' : /aranha/i.test(mon.name) ? 'aranha' : /javali/i.test(mon.name) ? 'javali' : /goblin/i.test(mon.name) ? 'texugo' : /fada/i.test(mon.name) ? 'coruja' : 'lobo';
+            const legendary = /dragão|basilisco|unicórnio|grifo|kraken|hidra|wyvern|quimera/i.test(mon.name);
+            const captured = { speciesId, name: mon.name.replace(/ \d+$/, ''), hp: Math.max(1, mon.hp), conditions: [], capturedLegendary: legendary, legendary,
+              capturedStats: { level: ch.level, hp: mon.maxHp, ac: mon.ac, attackBonus: mon.bonus, damage: `1d${mon.dice}+${mon.dmgBonus}`, attackName: mon.attackName } };
+            addInventoryItem(ch, `Orbe com ${captured.name} (${legendary ? 'lendário, ' : ''}nível ${ch.level}, PV ${mon.maxHp}, CA ${mon.ac}, dano 1d${mon.dice}+${mon.dmgBonus})`);
+            if (ch.pet) ch.storedPets = [...(ch.storedPets || []), { ...ch.pet, storedAt: Date.now() }];
+            ch.pet = captured; mon.hp = 0;
+            await narrate(room, `🔮 Captura! Chance era ${chance}% (criatura ferida facilita). ${ch.name} lança o Orbe de Vínculo: Adestrar ${roll} + ${bonus} = ${roll + bonus} contra CD ${dc} — SUCESSO. A bola vazia virou bola com ${captured.name} na mochila (nome, força, nível, dano e habilidades registrados), usável em combate e com vantagem em testes ligados a ele. ${captured.name} aceita o vínculo e vira pet de ${ch.name}${captured.capturedLegendary ? ' (criatura lendária domesticada!)' : ''}. Orbes restantes: ${ch.captureBalls}.`, 'scene', turnQuestion(room, ch.id));
+          } else {
+            const angryRoll = Math.max(d(20), d(20)) + (mon.bonus || 3);
+            const angryHit = angryRoll >= (ch.ac || 10);
+            const angryDmg = angryHit ? Math.max(1, d(mon.dice || 6) + (mon.dmgBonus || 0)) : 0;
+            if (angryHit) ch.hp = Math.max(0, (ch.hp || 1) - angryDmg);
+            await narrate(room, `🔮 O Orbe de Vínculo balança e se abre: chance era ${chance}% (ferir mais aumenta). Adestrar ${roll} + ${bonus} = ${roll + bonus} contra CD ${dc} — FALHOU, a criatura escapou BRAVA e ataca com VANTAGEM! ${mon.name} rolou ${angryRoll} contra CA ${ch.ac || 10}: ${angryHit ? `ACERTOU, ${angryDmg} de dano em ${ch.name} (${ch.hp}/${ch.maxHp} PV)` : 'errou por pouco'}. Orbe gasto (restam ${ch.captureBalls}). Enfraqueça mais e tente de novo.`, 'scene', turnQuestion(room, ch.id));
+          }
+          broadcastState(room); break;
+        }
+      }
+      // Modo farm de XP: começar/continuar/parar a caçada na floresta.
+      if (!room.combat && !room.pendingTest) {
+        const farmText = text.toLowerCase();
+        const stopFarm = /(parar de caçar|parar de cacar|encerrar o farm|sair do farm|voltar à história|voltar a historia)/.test(farmText);
+        const startFarm = /(modo farm|farm de xp|farmar|continuar caçando|continuar cacando|caçar monstros|cacar monstros|caçar na floresta|cacar na floresta|ir caçar|ir cacar)/.test(farmText);
+        if (stopFarm && (ensureStory(room).farmMode || ensureStory(room).farmByChar?.[ch.id]?.active)) {
+          const stFarm = ensureStory(room);
+          if (stFarm.farmByChar[ch.id]) stFarm.farmByChar[ch.id].active = false;
+          stFarm.farmMode = Object.values(stFarm.farmByChar).some((f) => f?.active);
+          (stFarm.playerMemory[ch.id] ||= []).push('Encerrou o farm e voltou à história.');
+          log(room, `✍️ ${ch.name}: ${text}`);
+          await narrate(room, `🌲 Farm encerrado: o grupo deixa a floresta e volta à história, com o XP das caçadas guardado nas fichas. Quando quiserem, depois da missão principal é só escrever "ir à floresta caçar monstros (farm de XP)".`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
+        if (startFarm) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          if (!farmEligible(room)) {
+            await narrate(room, `🌲 O farm de XP libera depois da missão principal: terminem o objetivo atual primeiro — aí a floresta vira campo de caça livre, dia ou noite, com encontros balanceados e XP extra à noite.`, 'scene', turnQuestion(room, ch.id));
+            broadcastState(room); break;
+          }
+          await startFarmEncounter(room, ch);
+          break;
+        }
+      }
       // Em combate, ação escrita do jogador da vez também vale (golpe criativo).
       if (room.combat) {
         const entry = room.combat.order[room.combat.idx];
@@ -12419,24 +13483,30 @@ async function handle(client, raw) {
           await narrate(room, parts.join(' '), 'scene', turnQuestion(room, ch.id));
           broadcastState(room); break;
         }
-        // Levantar amigo caído/morto em combate: estabilizar, poção, cura
-        // ou reviver — determinístico, sem virar ataque nem travar.
+        // Beta 1.0.1 — turno dividido: ação bônus/cura (Fúria, poção,
+        // Palavra Curativa, ajudar aliado) + ação de ataque na MESMA vez,
+        // quando escritos juntos. Recursos reais continuam sendo gastos.
+        const explicitAttackNow = /(^|\b)(eu\s+)?(ataco|atacar|golpeio|golpear|bato|bater|desfiro|desferir|acerto|acertar|mato|matar)\b/.test(lowText)
+          && !/(não|nao|nunca|sem)\b[^.!?]{0,28}\b(ataco|atacar|golpeio|golpear|bato|bater|mato|matar)\b/.test(lowText)
+          && !petPeacefulNote;
+        let bonusPrefix = '';
         const helpIntent = allyHelpFromText(room, ch, text);
         if (helpIntent) {
           const helped = performAllyHelp(room, ch, helpIntent.target, helpIntent.mode, text);
           if (helped.error) return err(helped.error);
-          await endCombatAction([petPeacefulNote, combatConvo, helped.text].filter(Boolean).join(' '));
-          break;
+          if (explicitAttackNow) bonusPrefix = `Ação bônus/cura: ${helped.text} `;
+          else { await endCombatAction([petPeacefulNote, combatConvo, helped.text].filter(Boolean).join(' ')); break; }
         }
-        const consumableCombat = consumableResult(room, ch, text, { combat: true });
+        const consumableCombat = bonusPrefix ? null : consumableResult(room, ch, text, { combat: true });
         if (consumableCombat) {
           if (consumableCombat.kind === 'answer') return err(consumableCombat.text);
-          await endCombatAction([petPeacefulNote, combatConvo, consumableCombat.text].filter(Boolean).join(' ')); break;
+          if (explicitAttackNow) bonusPrefix = `Ação bônus: ${consumableCombat.text} `;
+          else { await endCombatAction([petPeacefulNote, combatConvo, consumableCombat.text].filter(Boolean).join(' ')); break; }
         }
         const companionCombat = companionActionResult(room, ch, text);
         if (companionCombat) { await endCombatAction([petPeacefulNote, companionCombat.text].filter(Boolean).join(' ')); break; }
-        const abilityCombat = abilityResult(room, ch, text, { combat: true });
-        let abilityPrefix = '';
+        const abilityCombat = bonusPrefix ? null : abilityResult(room, ch, text, { combat: true });
+        let abilityPrefix = bonusPrefix;
         if (abilityCombat) {
           if (!abilityCombat.advance) return err(abilityCombat.text);
           // Fúria (ação bônus) + ataque no mesmo turno: o ataque do dono
@@ -12446,22 +13516,23 @@ async function handle(client, raw) {
             && /(fúria|furia|ataque imprudente|forma selvagem)/.test(lowText)
             && /(machado|espada|cimitarra|rapieira|adaga|lança|lanca|martelo|clava|arco|besta|punho|soco|garra|mordida)/.test(lowText)
             && /(goblin|inimigo|monstro|marta|élio|elio|rak|lobo|nele|nela|alvo|chefe)/.test(lowText);
-          const ownerAttacks = (explicitOwnerAttack || weaponOwnerAttack)
+          const ownerAttacks = explicitAttackNow || ((explicitOwnerAttack || weaponOwnerAttack)
             && !/(não|nao|nunca|sem)\b[^.!?]{0,28}\b(ataco|atacar|golpeio|golpear|bato|bater)\b/.test(lowText)
-            && !petPeacefulNote;
+            && !petPeacefulNote);
           if (ownerAttacks)
-            abilityPrefix = [petPeacefulNote, combatConvo, abilityCombat.text].filter(Boolean).join(' ') + ' ';
+            abilityPrefix = [petPeacefulNote, combatConvo, `Ação bônus: ${abilityCombat.text}`].filter(Boolean).join(' ') + ' ';
           else { await endCombatAction([petPeacefulNote, combatConvo, abilityCombat.text].filter(Boolean).join(' ')); break; }
         }
         // Beber poção em combate consome e cura (não vira ataque)
-        if (/(bebo|beber|tomo|tomar|uso|usar).{0,30}poção/.test(lowText)) {
+        if (!bonusPrefix && /(bebo|beber|tomo|tomar|uso|usar).{0,30}poção/.test(lowText)) { // consumableResult já resolveu poção+bônus: não beber duas vezes
           ensureCharacter(ch);
           const idx = ch.equipment.findIndex((x) => /poção de cura/i.test(x));
           if (idx < 0) return err(`${ch.name} não tem poção de cura na ficha.`);
           removeInventoryItem(ch, (name) => /poção de cura/i.test(name));
           const before = ch.hp, healed = healCharacter(ch, d(4) + d(4) + 2);
-          await endCombatAction(`${ch.name} bebe a poção de cura no meio da luta: recupera ${healed} PV (${before} → ${ch.hp} PV). A poção sai da ficha.`);
-          break;
+          const potionText = `${ch.name} bebe a poção de cura: +${healed} PV (${before} → ${ch.hp} PV).`;
+          if (explicitAttackNow && !abilityPrefix) abilityPrefix = `Ação bônus: ${potionText} `;
+          else if (!explicitAttackNow) { await endCombatAction(potionText); break; }
         }
         // Conversar/entregar item em combate não vira ataque; conversa com
         // aliado/NPC presente responde de verdade.
@@ -12568,11 +13639,11 @@ async function handle(client, raw) {
             const advantage = consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised);
             const attackRoll = rollAttackD20(room, { advantage, label: `${ch.name} — ${spell.name}` });
             const roll = attackRoll.roll, total = roll + spellAtk;
-            if (roll === 20 || (roll !== 1 && total >= mon.ac)) {
+            if (roll === 20 || (roll !== 1 && total >= monsterAc(mon))) {
               let dmg = 0; for (let i = 0; i < (spell.count ?? 1); i++) dmg += d(spell.dice); if (roll === 20) dmg += d(spell.dice); const before = mon.hp;
               mon.hp = Math.max(0, mon.hp - dmg);
-              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).${attackRoll.note}`;
-            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${mon.ac}: ERROU, a magia passa raspando.${attackRoll.note}`;
+              narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${monsterAc(mon)}: ACERTOU! ${dmg} de ${spell.note} (${before} → ${mon.hp} PV).${attackRoll.note}`;
+            } else narrationS = `${ch.name} conjura ${spell.name} contra ${mon.name}: rolou ${roll} + ${spellAtk} = ${total} contra CA ${monsterAc(mon)}: ERROU, a magia passa raspando.${attackRoll.note}`;
           } else {
             expireAmbushFirstStrike(room, ch.id);
             const saveRoll = d(20), saveBonus = 1, saveTotal = saveRoll + saveBonus;
@@ -12618,37 +13689,43 @@ async function handle(client, raw) {
           if (mon.hp <= 0) { strikeLines.push(`O ${i + 1}º golpe nem precisa sair: ${mon.name} já caiu.`); break; }
           const plan = attackRollModifier(ch, mon, strike || ch.attack.name, text);
           const atk = weaponOverride || ch.attack;
-          const advantage = (i === 0 && consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised)) || !!plan.advantage;
+          const itemStats = itemBattleStats(ch);
+          const advantage = ((i === 0 && consumeAmbushAdvantage(room, ch.id, mon.id, !!mon.surprised)) || !!plan.advantage
+            || itemStats.vantagemAtaque) && !itemStats.desvantagemAtaque;
           const attackRoll = rollAttackD20(room, { advantage, label: `${ch.name} — ${strike || atk.name} contra ${mon.name}` });
           const roll = attackRoll.roll;
-          let total = roll + atk.bonus + plan.mod;
+          let total = roll + atk.bonus + plan.mod + itemStats.ataque.flat; // bônus de ataque de TODOS os itens
           let inspNote = '';
-          if (roll !== 1 && total < mon.ac && ch.inspirationDie) {
+          if (roll !== 1 && total < monsterAc(mon) && ch.inspirationDie) {
             const inspRoll = d(ch.inspirationDie);
-            if (total + inspRoll >= mon.ac) { total += inspRoll; inspNote = ` 🎵 Inspiração de Bardo +${inspRoll} vira o erro em acerto!`; }
+            if (total + inspRoll >= monsterAc(mon)) { total += inspRoll; inspNote = ` 🎵 Inspiração de Bardo +${inspRoll} vira o erro em acerto!`; }
             else inspNote = ` 🎵 Inspiração de Bardo +${inspRoll}, mas nem assim acertou.`;
             ch.inspirationDie = 0;
           }
           consumeAttackModifiers(plan);
-          const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
+          const crit = roll === 20, hit = crit || (roll !== 1 && total >= monsterAc(mon));
           const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
           const prefix = monkPlan ? `${i + 1}º golpe (${strike}): ` : '';
           if (hit) {
             const abilityBonus = consumeAttackAbilityBonuses(room, ch, mon);
-            const dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus + abilityBonus.dmg, before = mon.hp;
+            ch.equipmentDurability = Math.max(0, (ch.equipmentDurability ?? 100) - 1);
+          if (ch.equipmentDurability === 20) notify(room, [ch.id], '🔨', 'Arma desgastada', 'Sua arma está a 20% — procure um ferreiro (Bruna) para reparar antes que quebre.');
+          if (ch.equipmentDurability === 0) notify(room, [ch.id], '💔', 'Arma quebrou!', 'Desgaste total: leve ao ferreiro para consertar.');
+          const wornItem = wearEquippedItem(ch, /mao|mão|arma|weapon/i, crit ? 2 : 1);
+            const dmg = Math.max(1, Math.round((d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus + abilityBonus.dmg + Math.max(0, (ch.weaponLevel || 1) - 1) + itemStats.dano.flat) * (1 + itemStats.dano.pct / 100) * ((ch.equipmentDurability ?? 100) <= 0 || wornItem?.durability === 0 ? 0.5 : 1))), before = mon.hp; // itens: dano flat+% de todos; arma quebrada metade
             mon.hp = Math.max(0, mon.hp - dmg);
-            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: strike || atk.name, actionText: text, againstEnemy: true });
+            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg, before, attackName: strike || atk.name, actionText: text, againstEnemy: true });
             lastHitOut = out;
             // Sequência: linha compacta por golpe (o gore entra uma vez no
             // fim) para nenhum ataque sumir no teto da narração de combate.
-            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}${inspNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${abilityBonus.note}${attackRoll.note}${monkPlan ? '' : ' ' + out.text}`);
+            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${itemStats.ataque.flat ? ` + ${itemStats.ataque.flat} (itens)` : ''}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}${inspNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${abilityBonus.note}${attackRoll.note}${monkPlan ? '' : ' ' + out.text}`);
           } else {
-            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: strike || atk.name, actionText: text, againstEnemy: true });
-            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${attackRoll.note}${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
+            const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg: 0, before: mon.hp, attackName: strike || atk.name, actionText: text, againstEnemy: true });
+            strikeLines.push(`${prefix}rolou ${roll} + ${atk.bonus}${itemStats.ataque.flat ? ` + ${itemStats.ataque.flat} (itens)` : ''}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}: ERROU!${attackRoll.note}${monkPlan && roll !== 1 ? ' Passa raspando.' : ' ' + (out.text || 'O inimigo desvia no último instante.')}`);
           }
         }
         const ending = null; // recalculado depois de avançar o turno
-        const engineAttackText = `${abilityPrefix}${describeWrittenAttack(ch, text, mon, monkPlan)}!${ammoUsed.note}${monkPlan ? ` (${monkPlan.explain}.${monkPlan.focusNote ? ' ' + monkPlan.focusNote : ''})` : ''} ${strikeLines.join(' ')}${extraNote}${monkPlan && lastHitOut?.text ? ' ' + lastHitOut.text : ''}`;
+        const engineAttackText = `${abilityPrefix}${abilityPrefix ? 'Ação: ' : ''}${describeWrittenAttack(ch, text, mon, monkPlan)}.${ammoUsed.note}${monkPlan ? ` (${monkPlan.explain}.${monkPlan.focusNote ? ' ' + monkPlan.focusNote : ''})` : ''} ${strikeLines.join(' ')}${extraNote}${monkPlan && lastHitOut?.text ? ' ' + lastHitOut.text : ''}`;
         const petAttackText = '';
         const writtenAttack = await aiRewriteEngineNarration(room, engineAttackText, ch, text);
         advanceTurn(room);
@@ -12669,9 +13746,11 @@ async function handle(client, raw) {
         broadcastState(room);
         break;
       }
-      if (currentCharId(room) !== me.charId) return err(`Aguarde: agora é o turno de ${room.characters[currentCharId(room)]?.name}. Cada jogador comanda só o próprio personagem.`);
-      if (room.pendingTest) return err('Role o dado do teste pedido antes de outra ação.');
-      if (ch.dead) return err(`${ch.name} morreu e não consegue agir. Um aliado com magia de reviver pode levantar, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`);
+      if (currentCharId(room) !== me.charId && !separatedNucleus(room, ch)) return err(`Aguarde: agora é o turno de ${room.characters[currentCharId(room)]?.name}. Cada jogador comanda só o próprio personagem.`);
+      if (room.pendingTest && room.pendingTest.charId === me.charId) return err('Role o dado do teste pedido antes de outra ação.');
+      if (room.pendingTest && !separatedNucleus(room, ch)) return err('Role o dado do teste pedido antes de outra ação.');
+      if (room.travel?.moverIds?.includes(ch.id)) return err('Vocês estão viajando — a tela do mapa mostra o caminho até o destino.');
+      if (ch.dead) return err(`${ch.name} morreu definitivamente e não consegue agir. Crie um novo personagem do zero em Meus personagens e entre depois com ele.`);
       if (ch.hp <= 0) return err(`${ch.name} está a 0 PV, inconsciente: não consegue agir. Um aliado pode estabilizar/curar (botões na aba Combate ou escrevendo a ação), ou o anfitrião levanta em Configurações → Painel do anfitrião.`);
       log(room, `✍️ ${ch.name}: ${text}`);
       // IA PRIMEIRO, de verdade: com a Groq ativa, nenhum ramo roteirizado
@@ -12844,7 +13923,7 @@ async function handle(client, raw) {
           const order = startCombat(room, kind, { enemyAmbush: true });
           const ambushText = ambushNarration(room);
           const firstActing = order.find((o) => !o.surprised) || order[0];
-          await narrate(room, `${result.lead ? `${result.lead} ` : ''}${perceptionLine(per)} O inimigo avistou vocês primeiro! ${ambushText} A defesa de cada um (CA) continua valendo contra os golpes. Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+          await narrate(room, `${result.lead ? `${result.lead} ` : ''}${perceptionLine(per)} O inimigo avistou vocês primeiro! ${ambushText} ${monsterHorrorDescription(room)} A defesa de cada um (CA) continua valendo contra os golpes. Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, firstActing));
           broadcastState(room);
           monsterTurns(room);
           break;
@@ -12856,7 +13935,7 @@ async function handle(client, raw) {
         const lead = result.lead || `${ch.name} parte para o ataque!`;
         const ambushText = ambushNarration(room);
         const firstActing = order.find((o) => !o.surprised) || order[0];
-        await narrate(room, `${lead}${ambushText ? ` ${ambushText}` : ''} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+        await narrate(room, `${lead}${ambushText ? ` ${ambushText}` : ''} ${monsterHorrorDescription(room)} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, firstActing));
         broadcastState(room);
         monsterTurns(room);
       } else if (result.kind === 'narrate') {
@@ -12885,6 +13964,15 @@ async function handle(client, raw) {
         broadcastState(room);
         await narrate(room, narrationText, 'scene', ending);
         broadcastState(room);
+        if ((result.campAmbush || result.nightInvasion) && !room.combat) {
+          const kind = result.nightInvasion ? 'invasion' : 'wolves';
+          const order = startCombat(room, kind,
+            result.campAmbushSurprise ? { enemyAmbush: true } : {});
+          const firstActing = order.find((o) => !o.surprised) || order[0];
+          await narrate(room, `${result.nightInvasion ? '🔔 Defendam a cidade!' : '⛺ Defendam o acampamento!'} ${ambushNarration(room)} ${monsterHorrorDescription(room)} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}. Fugir também é opção.`, 'combat', combatQuestion(room, firstActing));
+          broadcastState(room);
+          monsterTurns(room);
+        }
       } else {
         const test = result.test;
         applyPetToTest(test, ch, text, room);
@@ -12897,6 +13985,9 @@ async function handle(client, raw) {
           test.lead = `${test.lead} (Vantagem narrativa do feito anterior: +${ch.nextTestBonus} neste teste.)`;
           ch.nextTestBonus = 0;
         }
+        { const hp2 = hungerPenalty(ch);
+          if (hp2) { test.bonus += hp2;
+            test.lead = `${test.lead} (🍽️ ${ch.name} está ${hungerLabel(ch)}: ${hp2} neste teste — comer resolve.)`; } }
         room.pendingTest = { charId: me.charId, action: text, ...test };
         const instruction = `Teste de ${test.skill}: ${test.advantage ? 'VANTAGEM (2d20, fica o maior) ' : ''}d20 ${test.bonus >= 0 ? '+' : ''}${test.bonus}, precisa de ${test.dc} ou mais.`;
         let lead = (result.ai || result.deterministic) ? test.lead : await groqNarrate(room, {
@@ -12977,7 +14068,7 @@ async function handle(client, raw) {
           if (paid > 0) { actor.gold -= paid; extra += ` As ${paid} po mudam de bolso (restam ${actor.gold} po na ficha).`; }
         }
         remember(room, `${actor.name} ${ok ? 'conseguiu' : 'falhou'} num teste de ${pt.skill} (${total} contra CD ${pt.dc}).`);
-        if (aiOutcome.xp > 0) extra += ` ${awardXp(room, aiOutcome.xp, 'descoberta importante')}`;
+        if (aiOutcome.xp > 0) extra += ` ${discoveryXp(room, actor, aiOutcome.xp, 'descoberta importante')}`;
         const scaled = applyTestOutcome(room, actor, pt, roll, total, ok);
         advanceTurn(room);
         text = `${head}${aiOutcome.narration}${extra}${scaled.text ? ` ${scaled.text}` : ''}`;
@@ -13040,7 +14131,7 @@ async function handle(client, raw) {
       storyNow.encounter = null;
       const ambushText = ambushNarration(room);
       const firstActing = order.find((o) => !o.surprised) || order[0];
-      await narrate(room, `${perceptionLine(per)} O inimigo avistou vocês primeiro! ${ambushText} A defesa de cada um (CA) continua valendo contra os golpes. Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+      await narrate(room, `${perceptionLine(per)} O inimigo avistou vocês primeiro! ${ambushText} ${monsterHorrorDescription(room)} A defesa de cada um (CA) continua valendo contra os golpes. Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, firstActing));
       broadcastState(room);
       monsterTurns(room);
       break;
@@ -13051,11 +14142,12 @@ async function handle(client, raw) {
       const spotted = story.spottedEncounter;
       if (!spotted) return err('Nenhum inimigo avistado agora. Andando por área de perigo, o teste de Percepção decide quem avista primeiro.');
       const order = startCombat(room, spotted.kind,
-        { spottedBy: { charId: spotted.perception.bestCharId || me.charId, total: spotted.perception.bestTotal } });
+        { spottedBy: { charId: spotted.perception.bestCharId || me.charId, total: spotted.perception.bestTotal },
+          overpowered: !!spotted.overpowered });
       story.spottedEncounter = null; story.encounter = null;
       const ambushText = ambushNarration(room);
       const firstActing = order.find((o) => !o.surprised) || order[0];
-      await narrate(room, `⚔️ Vocês atacam os inimigos avistados (${spotted.label}) na hora escolhida! ${ambushText} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, order[0]));
+      await narrate(room, `⚔️ Vocês atacam os inimigos avistados (${spotted.label}) na hora escolhida! ${ambushText} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}.`, 'combat', combatQuestion(room, firstActing));
       broadcastState(room);
       monsterTurns(room);
       break;
@@ -13252,7 +14344,7 @@ async function handle(client, raw) {
       const ch = room.characters[me.charId];
       room.sceneActorId = me.charId;
       if (entry.surprised) return err(`${ch.name} foi pego pela emboscada: perde o primeiro turno e não pode reagir. O Mestre passa a vez automaticamente.`);
-      if (ch.dead) return err(`${ch.name} morreu. Um aliado com magia de reviver pode levantar, ou o anfitrião reviva em Configurações → Painel do anfitrião → Reviver.`);
+      if (ch.dead) return err(`${ch.name} morreu definitivamente. Crie um novo personagem do zero em Meus personagens e entre depois com ele.`);
       if (ch.hp <= 0 && m.type !== 'death_save')
         return err(`${ch.name} está a 0 PV, inconsciente. Você tem até 3 chances, uma por turno: qualquer sucesso (10+) levanta com 1 PV; só morre com 3 falhas. Aliados podem estabilizar/curar nos botões da aba Combate.`);
       const nextEntry = room.combat.order[(room.combat.idx + 1) % room.combat.order.length];
@@ -13292,27 +14384,27 @@ async function handle(client, raw) {
         const roll = attackRoll.roll;
         let total = roll + atk.bonus + plan.mod;
         let inspNote = '';
-        if (roll !== 1 && total < mon.ac && ch.inspirationDie) {
+        if (roll !== 1 && total < monsterAc(mon) && ch.inspirationDie) {
           const inspRoll = d(ch.inspirationDie);
-          if (total + inspRoll >= mon.ac) { total += inspRoll; inspNote = ` 🎵 Inspiração de Bardo +${inspRoll} vira o erro em acerto!`; }
+          if (total + inspRoll >= monsterAc(mon)) { total += inspRoll; inspNote = ` 🎵 Inspiração de Bardo +${inspRoll} vira o erro em acerto!`; }
           else inspNote = ` 🎵 Inspiração de Bardo +${inspRoll}, mas nem assim acertou.`;
           ch.inspirationDie = 0;
         }
         consumeAttackModifiers(plan);
-        const crit = roll === 20, hit = crit || (roll !== 1 && total >= mon.ac);
+        const crit = roll === 20, hit = crit || (roll !== 1 && total >= monsterAc(mon));
         const modNote = plan.notes.length ? ` (${plan.notes.join('; ')})` : '';
         if (hit) {
           const dmg = d(atk.dice) + (crit ? d(atk.dice) : 0) + atk.dmgBonus, before = mon.hp;
           mon.hp = Math.max(0, mon.hp - dmg);
-          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg, before, attackName: ch.attack.name, againstEnemy: true });
+          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg, before, attackName: ch.attack.name, againstEnemy: true });
           const petBtnText = '';
           advanceTurn(room);
-          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${attackRoll.note}${ammoBtn.note} ${out.text}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
+          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}: ${crit ? 'CRÍTICO LENDÁRIO!' : 'ACERTOU!'} ${dmg} de dano (${before} → ${mon.hp} PV).${attackRoll.note}${ammoBtn.note} ${out.text}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
         } else {
-          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: mon.ac, dmg: 0, before: mon.hp, attackName: ch.attack.name, againstEnemy: true });
+          const out = applyCombatOutcome(room, { attacker: ch, target: mon, roll, total, ac: monsterAc(mon), dmg: 0, before: mon.hp, attackName: ch.attack.name, againstEnemy: true });
           const petBtnText = '';
           advanceTurn(room);
-          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${mon.ac}${modNote}: ERROU!${attackRoll.note}${ammoBtn.note} ${out.text || 'O inimigo desvia no último instante.'}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
+          await narrate(room, `${await aiSay(`${ch.name} usa ${ch.attack.name} contra ${mon.name}: rolou ${roll} + ${ch.attack.bonus}${plan.mod ? ` ${plan.mod >= 0 ? '+' : '−'} ${Math.abs(plan.mod)}` : ''} = ${total} contra CA ${monsterAc(mon)}${modNote}: ERROU!${attackRoll.note}${ammoBtn.note} ${out.text || 'O inimigo desvia no último instante.'}`)}${petBtnText ? ` ${petBtnText}` : ''}`, 'combat', combatEnding);
         }
       } else if (m.type === 'death_save') {
         const text = resolveDeathSave(room, ch);
@@ -13341,7 +14433,7 @@ async function handle(client, raw) {
         } else {
           const petFleeText = '';
           advanceTurn(room);
-          await narrate(room, `${await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar! O inimigo corta a saída e o turno passa.`)}${petFleeText ? ` ${petFleeText}` : ''}`, 'combat', combatEnding);
+          await narrate(room, `${await aiSay(`${ch.name} rolou ${roll} + ${bonus} = ${total} para fugir: não conseguiu se desvencilhar (fugir é teste de Destreza)! O inimigo corta a saída, perde o turno e tenta fugir de novo no próximo turno.`)}${petFleeText ? ` ${petFleeText}` : ''}`, 'combat', combatEnding);
         }
       } else if (m.type === 'defend') { expireAmbushFirstStrike(room, ch.id); removeCondition(ch, 'Caído'); addCondition(ch, 'Defendendo'); const petDefText = ''; advanceTurn(room); await narrate(room, `${await aiSay(`${ch.name} se levanta se estiver caído e assume postura defensiva: o próximo ataque contra ${ch.name} tem −2.`)}${petDefText ? ` ${petDefText}` : ''}`, 'combat', combatEnding); }
       else { expireAmbushFirstStrike(room, ch.id); removeCondition(ch, 'Caído'); const petPassText = ''; advanceTurn(room); await narrate(room, `${await aiSay(`${ch.name} se recompõe e passa o turno, observando o campo de batalha.`)}${petPassText ? ` ${petPassText}` : ''}`, 'combat', combatEnding); }
@@ -13442,6 +14534,271 @@ async function handle(client, raw) {
       await narrate(room, `📈 ${text}`, 'levelup', '');
       broadcastState(room);
       break;
+    }
+    case 'party_invite': case 'party_kick': case 'party_leave': {
+      // Beta 1.0.3: sistema de party — solo sem party; na aba Personagem,
+      // opção Grupo para convidar/expulsar jogador ou NPC companheiro.
+      // O dono (líder) viaja levando todos da party.
+      const story = ensureStory(room);
+      const ch = room.characters[me.charId];
+      if (!ch) return err('Personagem inválido.');
+      if (m.type === 'party_leave') {
+        if (story.party) {
+          story.party.memberIds = story.party.memberIds.filter((id) => id !== ch.id);
+          if (story.party.leaderId === ch.id || story.party.memberIds.length < 2) story.party = null;
+        }
+        await narrate(room, `👥 ${ch.name} saiu do grupo (party) e segue solo por enquanto.`, 'scene', turnQuestion(room, ch.id));
+        broadcastState(room); break;
+      }
+      const targetId = String(m.targetId || '');
+      const targetChar = room.characters[targetId];
+      const targetComp = companionsOf(room).find((c) => c.id === targetId);
+      if (!targetChar && !targetComp) return err('Alvo do grupo não encontrado na cena.');
+      if (m.type === 'party_invite') {
+        if (!story.party) story.party = { leaderId: ch.id, memberIds: [ch.id], npcIds: [] };
+        if (story.party.leaderId !== ch.id && !story.party.memberIds.includes(ch.id))
+          return err('Só quem está no grupo convida. Peça ao dono do grupo para te convidar.');
+        if (targetChar) {
+          if (!story.party.memberIds.includes(targetChar.id)) story.party.memberIds.push(targetChar.id);
+          await narrate(room, `👥 ${ch.name} convidou ${targetChar.name} para o grupo (party). Dono do grupo: ${room.characters[story.party.leaderId]?.name} — quando ele viajar, leva todos juntos.`, 'scene', turnQuestion(room, ch.id));
+        } else {
+          if (!story.party.npcIds.includes(targetComp.id)) story.party.npcIds.push(targetComp.id);
+          await narrate(room, `👥 ${ch.name} convidou ${targetComp.short} (NPC) para o grupo (party). Ele acompanha nas viagens do dono do grupo.`, 'scene', turnQuestion(room, ch.id));
+        }
+      } else { // party_kick
+        if (!story.party || story.party.leaderId !== ch.id)
+          return err('Só o dono do grupo pode expulsar alguém da party.');
+        if (targetChar) story.party.memberIds = story.party.memberIds.filter((id) => id !== targetChar.id);
+        if (targetComp) story.party.npcIds = story.party.npcIds.filter((id) => id !== targetComp.id);
+        if (story.party.memberIds.length < 2 && !story.party.npcIds.length) story.party = null;
+        await narrate(room, `👥 ${ch.name} expulsou ${targetChar ? targetChar.name : targetComp.short} do grupo (party).`, 'scene', turnQuestion(room, ch.id));
+      }
+      broadcastState(room); break;
+    }
+    case 'fast_travel': {
+      // Beta 1.0.3 (Gabriel): viagem rápida por botão, só lugar liberado
+      // (região cinza não viaja), tempo por distância (2h/4h/8h/12h/1 dia/
+      // até 1 semana), cada dia de jogo = 30 segundos reais, tela bloqueada
+      // no mapa com a foto percorrendo a linha, e chance de ladrões/bicho
+      // parar a viagem com combate e opção de fugir. Dono da party leva todos.
+      const ch = room.characters[me.charId];
+      if (!ch) return err('Personagem inválido.');
+      if (room.combat) return err('Em combate não há viagem rápida — fuja primeiro (botão Fugir) ou vença a luta.');
+      if (room.travel) return err('Vocês já estão viajando — a tela do mapa mostra o caminho.');
+      if (ch.dead) return err(`${ch.name} morreu: crie um novo personagem do zero para voltar a viajar.`);
+      const region = WORLD.regions.find((r) => r.id === String(m.regionId || ''));
+      if (!region) return err('Destino desconhecido.');
+      const story = ensureStory(room);
+      if (!(story.discoveredRegions || ['mirendel']).includes(region.id))
+        return err(`${region.name} ainda está cinza no mapa (não liberada) — viagem rápida só para lugar liberado.`);
+      const party = story.party;
+      const isLeader = party && party.leaderId === ch.id;
+      const memberIds = isLeader ? party.memberIds : [ch.id];
+      const movers = memberIds.map((id) => room.characters[id]).filter((c) => c && !c.dead && isPresent(room, c.id));
+      if (!movers.length) movers.push(ch);
+      // Bloqueado se alguém da party está comprando/interagindo — com opção
+      // de encerrar a interação/fechar a loja e viajar mesmo assim (force).
+      const shopping = story.baltazarShop && movers.some((c) => !story.baltazarShop.chosenBy.includes(c.id));
+      const interacting = room.pendingTest && movers.some((c) => c.id === room.pendingTest.charId);
+      if ((shopping || interacting) && !m.force)
+        return err(`Viagem bloqueada: ${shopping ? 'alguém do grupo ainda está comprando com o Seu Baltazar' : 'alguém do grupo está no meio de uma interação/teste'}. Encerre a interação/feche a loja, ou confirme viajar mesmo assim para encerrar tudo.`);
+      if (m.force) { story.baltazarShop = null; if (interacting) room.pendingTest = null; }
+      const fromPlace = charPlace(room, ch);
+      const fromEntry = scenePresenceEntry(room, fromPlace);
+      const fromRegionId = fromEntry?.regionId || campaignOf(room).regionId;
+      const fromRegion = WORLD.regions.find((r) => r.id === fromRegionId) || WORLD.regions[0];
+      const dist = Math.hypot(region.x - fromRegion.x, region.y - fromRegion.y);
+      const gameHours = dist <= 12 ? 2 : dist <= 25 ? 4 : dist <= 40 ? 8 : dist <= 55 ? 12
+        : dist <= 75 ? 24 : Math.min(168, Math.round(dist / 12) * 24);
+      const gameDays = gameHours / 24;
+      const realMs = Math.max(2000, Math.round(gameDays * 30000)); // 1 dia = 30s reais
+      const destPlace = `viagem-${region.id}`;
+      const feared = movers.some((c) => (c.wins || 0) >= 5); const interrupt = gameHours >= 8 && Math.random() < (0.35 + (story.wanted ? 0.25 : 0) - (feared ? 0.2 : 0)); // procurado atrai perigo; temido é menos assaltado
+      room.travel = { moverIds: movers.map((c) => c.id),
+        npcIds: isLeader ? [...(party.npcIds || [])] : [],
+        from: { x: fromRegion.x, y: fromRegion.y, place: fromEntry?.place || stageOf(room).place, region: fromRegion.name },
+        to: { x: region.x, y: region.y, place: TRAVEL_PLACES[region.id] || region.name, region: region.name, regionId: region.id },
+        startedAt: Date.now(), endsAt: Date.now() + realMs, durationMs: realMs,
+        gameHours, gameDays, leaderId: ch.id };
+      const daysLabel = gameHours < 24 ? `${gameHours} horas` : gameDays === 1 ? '1 dia' : `${gameDays} dias`;
+      await narrate(room, `🧭 Viagem rápida para ${TRAVEL_PLACES[region.id]} (${region.name}): são ${daysLabel} de viagem${gameHours >= 24 ? ` — aviso: ${gameDays} dia(s) de estrada` : ''}. Na tela, o mapa mostra o caminho com a foto de vocês percorrendo a linha (${Math.round(realMs / 1000)} segundos reais).${isLeader && movers.length > 1 ? ` O dono do grupo leva todos: ${movers.map((c) => c.name).join(', ')}.` : ''} Estrada tem risco: ladrões ou bicho podem parar a viagem — aí é lutar ou fugir.`, 'scene', '');
+      broadcastState(room);
+      const finishTravel = async (interrupted) => {
+        if (!room.travel) return;
+        const travel = room.travel; room.travel = null;
+        travelTimers.delete(room.code);
+        const story2 = ensureStory(room);
+        if (interrupted) {
+          const roadPlace = `estrada-${region.id}`;
+          for (const c of movers) {
+            story2.charPlaces[c.id] = roadPlace;
+            if (derivedPet(c)) story2.petPlaces[c.id] = roadPlace;
+          }
+          setScenePresence(room, roadPlace,
+            { title: 'Estrada perigosa', place: `estrada para ${TRAVEL_PLACES[region.id]}`, regionId: region.id,
+              custom: true, description: `Estrada para ${TRAVEL_PLACES[region.id]}, em ${region.name}. Poeira, mato dos dois lados e perigo.`,
+              prompt: 'wide view of a medieval road through wilderness, distant silhouettes', fallback: '/cena-floresta-trilha.jpg',
+              objective: campaignOf(room).objective, suggestions: ['Lutar', 'Fugir', 'Negociar'] }, [], { replace: true });
+          story2.region = region.name;
+          advanceClock(room, Math.round(gameHours / 2) * 60);
+          const kind = Math.random() < 0.5 ? 'bandits' : 'wolves';
+          const order = startCombat(room, kind, { enemyAmbush: true });
+          const firstActing = order.find((o) => !o.surprised) || order[0];
+          await narrate(room, `🛑 A viagem foi PARADA no meio da estrada: ${kind === 'bandits' ? 'ladrões saem do mato exigindo as bolsas' : 'um bicho faminto bloqueia o caminho'}! ${ambushNarration(room)} ${monsterHorrorDescription(room)} Iniciativa: ${order.map((o) => `${o.label} (${o.init})${o.surprised ? ' [surpreso]' : ''}`).join(', ')}. Quem age primeiro é ${firstActing.label}. Dá para lutar ou fugir (botão Fugir).`, 'combat', combatQuestion(room, firstActing));
+          broadcastState(room); monsterTurns(room);
+          return;
+        }
+        for (const c of movers) {
+          story2.charPlaces[c.id] = destPlace;
+          if (derivedPet(c)) story2.petPlaces[c.id] = destPlace;
+        }
+        for (const comp of companionsOf(room))
+          if (travel.npcIds.includes(comp.id) || companionPlace(room, comp) === fromPlace)
+            story2.companionPlaces[comp.id] = destPlace;
+        story2.region = region.name;
+        const clock = advanceClock(room, gameHours * 60);
+        const festival = clock.festival;
+        const festivalHere = festival.regionId === region.id;
+        setScenePresence(room, destPlace,
+          { title: TRAVEL_PLACES[region.id] || region.name, place: TRAVEL_PLACES[region.id] || region.name,
+            regionId: region.id, custom: true,
+            description: `${TRAVEL_PLACES[region.id] || region.name}, em ${region.name}. ${region.desc}${festivalHere ? ` É época de ${festival.name}: ${festival.desc}.` : ''} Clima: ${clock.climate.weather}, ${clock.climate.temp}.`,
+            prompt: `wide establishing view of ${TRAVEL_PLACES[region.id] || region.name} in ${region.name}, fantasy medieval, people as small distant silhouettes seen from behind`,
+            fallback: '/cena-vila.jpg', objective: campaignOf(room).objective,
+            suggestions: festivalHere ? [`Participar do ${festival.name}`, 'Procurar a loja mágica da cidade', 'Descansar e comer']
+              : ['Procurar a loja mágica da cidade', 'Conversar com quem está por perto', 'Descansar e comer'] },
+          [], { replace: true });
+        story2.trail = [...(story2.trail || []), { place: TRAVEL_PLACES[region.id], region: region.name, x: region.x, y: region.y, day: clockOf(room).day }].slice(-30); // pegadas/rastro da party
+        remember(room, `Viagem rápida: ${movers.map((c) => c.name).join(', ')} viajou de ${fromRegion.name} para ${TRAVEL_PLACES[region.id]} (${region.name}), ${daysLabel} de estrada.`);
+        notify(room, movers.map((c) => c.id), '🧭', `Chegaram a ${TRAVEL_PLACES[region.id]}`,
+          `${region.name} · ${clock.dateLabel}, ${clock.label}. Fome subiu na estrada — comer antes de testes difíceis.${festivalHere ? ` O ${festival.name} está acontecendo aqui!` : ''}`);
+        await narrate(room, `🧭 Chegaram a ${TRAVEL_PLACES[region.id]}, em ${region.name}, depois de ${daysLabel} de estrada. Agora é ${clock.phase} (${clock.label}, ${clock.dateLabel}), com poeira nas botas e a barriga roncando.${festivalHere ? ` E que sorte: é o ${festival.name} — ${festival.desc}, com minijogos de dados, recompensas e a missão temática do festival esperando.` : ''} ${region.desc}`, 'scene', turnQuestion(room, ch.id));
+        broadcastState(room);
+      };
+      const timer = setTimeout(() => { finishTravel(interrupt).catch(() => {}); },
+        interrupt ? Math.round(realMs / 2) : realMs);
+      if (timer.unref) timer.unref();
+      travelTimers.set(room.code, timer);
+      break;
+    }
+    case 'notifications_read': {
+      const story = ensureStory(room);
+      for (const n of story.notificationsByChar?.[me.charId] || []) n.read = true;
+      broadcastState(room);
+      break;
+    }
+    case 'baltazar_buy': {
+      const story = ensureStory(room); const shop = story.baltazarShop;
+      if (!shop) return err('Seu Baltazar não está aqui. Chame Baltazar 3 vezes, fora de combate.');
+      if (room.combat) return err('Em combate o Seu Baltazar não aparece nem vende.');
+      const item = shop.items.find((x) => x.name === String(m.item || ''));
+      if (!item) return err('Item fora do catálogo de agora.');
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      story.npcMemory ||= {}; story.npcMemory['Seu Baltazar'] ||= {};
+      const mem = story.npcMemory['Seu Baltazar'][ch.id] ||= { purchases: 0, lastItem: '' };
+      const loyal = mem.purchases >= 3;
+      const price = loyal ? Math.max(1, Math.floor(item.price * 0.9)) : item.price;
+      if ((ch.gold || 0) < price) return err(`${ch.name} tem ${ch.gold || 0} po; ${item.name} custa ${price} po.`);
+      ch.gold -= price; mem.purchases += 1; mem.lastItem = item.name;
+      if (/orbe/i.test(item.name)) ch.captureBalls = (ch.captureBalls || 0) + 1;
+      else if (/mochila maior/i.test(item.name)) { growBackpack(ch); }
+      else addInventoryItem(ch, item.effect ? `${item.name} (${item.effect})` : item.name);
+      if (!shop.chosenBy.includes(ch.id)) shop.chosenBy.push(ch.id);
+      if (/lendári/i.test(item.name)) notify(room, presentCharacters(room).map((c) => c.id), '👑', `Item lendário: ${item.name}`, `${ch.name} obteve um item lendário — visível para todos na mesa!`);
+      notify(room, [ch.id], '🛒', `Comprou: ${item.name}`, `${item.desc} Foi para o inventário/mochila. Restam ${ch.gold} po.${loyal ? ' Desconto de cliente fiel aplicado.' : ''}`);
+      await narrate(room, `[voz:Seu Baltazar] “Esse é meu patrão! ${ch.name}, ${mem.purchases >= 3 ? 'cliente fiel meu, tem desconto sempre' : 'volte sempre'} — levou ${item.name} por ${price} po.” Seu Baltazar guarda as moedas tilintando e anota a compra na memória dele.`, 'scene', '');
+      broadcastState(room); break;
+    }
+    case 'baltazar_negotiate': {
+      const story = ensureStory(room); const shop = story.baltazarShop;
+      if (!shop) return err('Seu Baltazar não está aqui.');
+      const item = shop.items.find((x) => x.name === String(m.item || ''));
+      if (!item) return err('Item fora do catálogo.');
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      const pct = Math.min(60, Math.max(1, Number(m.pct) || 10));
+      const cha = Number(ch.attrs?.CAR) || 10;
+      if (pct > 20 && cha < 16) {
+        item.price = Math.ceil(item.price * 1.1);
+        await narrate(room, `[voz:Seu Baltazar] “Tá querendo me passar a perna, filho da puta? Mais de 20% abaixo, ${ch.name}? Meus preços já são justos!” Seu Baltazar franze a testa, sinos tilintando de raiva. Ele SOBE o preço de ${item.name} para ${item.price} po. Carisma alto (16+) negociaria melhor.`, 'scene', '');
+      } else {
+        const cut = Math.min(pct, cha >= 16 ? 35 : 20);
+        item.price = Math.max(1, Math.floor(item.price * (1 - cut / 100)));
+        await narrate(room, `🎒 Seu Baltazar coça a barba trançada e sorri: “Fechado, ${ch.name}.” ${item.name} cai para ${item.price} po (${cut}% de desconto).`, 'scene', '');
+      }
+      broadcastState(room); break;
+    }
+    case 'baltazar_sell': {
+      const story = ensureStory(room); const shop = story.baltazarShop;
+      if (!shop) return err('Seu Baltazar não está aqui para comprar.');
+      if (room.combat) return err('Em combate não se vende nada.');
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      const name = String(m.item || '');
+      const inv = (ch.inventory || []).find((x) => x.name === name && (x.qty || 1) > 0);
+      if (!inv) return err(`${ch.name} não tem ${name} para vender.`);
+      const catalogPrice = shop.items.find((x) => name.startsWith(x.name))?.price;
+      const price = Math.max(1, Math.floor((catalogPrice || (/poção/i.test(name) ? 50 : /espada|arco|cajado|armadura/i.test(name) ? 60 : 10)) / 2));
+      inv.qty = (inv.qty || 1) - 1;
+      if (inv.qty <= 0) ch.inventory = ch.inventory.filter((x) => x !== inv);
+      ch.gold = (ch.gold || 0) + price;
+      if (!shop.chosenBy.includes(ch.id)) shop.chosenBy.push(ch.id);
+      notify(room, [ch.id], '💰', `Vendeu: ${name}`, `Seu Baltazar pagou ${price} po. Saldo: ${ch.gold} po.`);
+      broadcastState(room); break;
+    }
+    case 'baltazar_done': {
+      const story = ensureStory(room); const shop = story.baltazarShop;
+      if (!shop) return err('Seu Baltazar não está aqui.');
+      if (!shop.chosenBy.includes(me.charId)) shop.chosenBy.push(me.charId);
+      const all = presentCharacters(room).every((c) => shop.chosenBy.includes(c.id));
+      if (all) {
+        story.baltazarShop = null;
+        await narrate(room, `🎒 Todos escolheram (mesmo quem escolheu nada): Seu Baltazar fecha o livro-catálogo de capa marrom, ajeita a mochila maior que ele, tilinta os sinos da barba e desaparece na próxima esquina — criatura antiga peregrina, já a caminho de outra estrada.`, 'scene', turnQuestion(room, me.charId));
+      } else await narrate(room, `🎒 ${room.characters[me.charId]?.name} terminou de olhar o catálogo. Seu Baltazar espera os outros escolherem antes de ir embora.`, 'scene', '');
+      broadcastState(room); break;
+    }
+    case 'pet_release': {
+      if (room.combat) return err('Soltar criatura só fora de luta.');
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      const name = String(m.name || '');
+      if (ch.pet && ch.pet.name.toLowerCase() === name.toLowerCase()) ch.pet = null;
+      else ch.storedPets = (ch.storedPets || []).filter((x) => x.name.toLowerCase() !== name.toLowerCase());
+      story.npcMemory ||= {}; story.npcMemory['criaturasSoltas'] ||= {};
+      story.npcMemory['criaturasSoltas'][name.toLowerCase()] = { ownerId: ch.id, ownerName: ch.name, at: Date.now() };
+      notify(room, [ch.id], '🕊️', `Soltou: ${name}`, 'A criatura voltou para a natureza, mas lembra de você: pode ser recapturada com vínculo antigo. Espaço liberado (limite: 5 criaturas).');
+      broadcastState(room); break;
+    }
+    case 'pet_swap': {
+      if (room.combat) return err('Trocar de pet só fora de luta, na mochila.');
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      const name = String(m.name || '');
+      const idx = (ch.storedPets || []).findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (idx < 0) return err('Pet não está guardado no orbe/mochila.');
+      const [next] = ch.storedPets.splice(idx, 1);
+      if (ch.pet) ch.storedPets.push(ch.pet);
+      ch.pet = next;
+      notify(room, [ch.id], '🐾', `Pet equipado: ${next.name}`, 'O pet anterior voltou para a mochila/orbe.');
+      broadcastState(room); break;
+    }
+    case 'discard_item': {
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      const name = String(m.item || '');
+      const inv = (ch.inventory || []).find((x) => x.name === name);
+      if (!inv) return err('Item não está na mochila.');
+      inv.qty = (inv.qty || 1) - 1;
+      if (inv.qty <= 0) ch.inventory = ch.inventory.filter((x) => x !== inv);
+      notify(room, [ch.id], '🗑️', `Descartou: ${name}`, 'Item jogado no lixeiro da mochila.');
+      broadcastState(room); break;
+    }
+    case 'equip_item': {
+      const ch = room.characters[me.charId]; ensureCharacter(ch);
+      const slot = String(m.slot || ''), item = String(m.item || '').slice(0, 120);
+      if (!['right','left','body','head','accessory'].includes(slot)) return err('Espaço de equipamento inválido.');
+      if (/lendári/i.test(item) && (ch.level || 1) < 10) return err(`Arma lendária exige nível 10 (${ch.name} é nível ${ch.level || 1}).`);
+      if (/épic/i.test(item) && (ch.level || 1) < 5) return err(`Arma épica exige nível 5 (${ch.name} é nível ${ch.level || 1}).`);
+      ch.equipmentSlots ||= {};
+      const twoHand = /(duas mãos|duas maos|cajado|machado grande|arco longo|espada grande)/i.test(item);
+      if (twoHand && (slot === 'right' || slot === 'left')) { ch.equipmentSlots.right = item; ch.equipmentSlots.left = item; }
+      else ch.equipmentSlots[slot] = item || null;
+      broadcastState(room); break;
     }
     case 'ask_dm': {
       // Interação livre: qualquer jogador, a qualquer hora, sem consumir turno.
@@ -14884,7 +16241,22 @@ const server = http.createServer(async (req, res) => {
   if (!full) {
     res.writeHead(404); return res.end('não encontrado');
   }
-  res.writeHead(200, { 'content-type': MIME[path.extname(full)] || 'application/octet-stream' });
+  // Banda Render free: cache longo em imagem/som, gzip em texto, ETag/304.
+  const stat = fs.statSync(full);
+  const etag = `"${stat.size}-${Math.round(stat.mtimeMs)}"`;
+  const ext = path.extname(full).toLowerCase();
+  const isMedia = /\.(jpg|jpeg|png|svg|webp|mp3|ogg|wav)$/.test(ext);
+  const headers = { 'content-type': MIME[ext] || 'application/octet-stream', etag,
+    'cache-control': isMedia ? 'public, max-age=2592000, immutable'
+      : ext === '.html' ? 'no-cache' : 'public, max-age=86400' };
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  const compressible = /\.(html|js|css|svg|json|md)$/.test(ext) && stat.size > 1024;
+  if (compressible && /gzip/.test(req.headers['accept-encoding'] || '')) {
+    const buf = zlib.gzipSync(fs.readFileSync(full), { level: 9 });
+    res.writeHead(200, { ...headers, 'content-encoding': 'gzip', 'content-length': buf.length, vary: 'accept-encoding' });
+    return res.end(buf);
+  }
+  res.writeHead(200, { ...headers, 'content-length': stat.size });
   fs.createReadStream(full).pipe(res);
 });
 server.on('upgrade', (req, socket) => {
