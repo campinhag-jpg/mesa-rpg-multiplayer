@@ -1066,3 +1066,139 @@ main .muted{color:#e8d5a8}
 .backpack-slot small{font-size:.68rem;line-height:1.15;color:#2e1a08;font-weight:600}
 .backpack-icon{font-size:1.35rem;line-height:1}
 .astro-clock .card,.astro-clock .card p,.astro-clock .card span{color:#2e1a08!important}
+
+/* ============================================================
+   Beta 1.0.4 (Gabriel): fundo de manuscrito iluminado (sem foto
+   de taverna), créditos legíveis e relógio recolhível igual sino.
+   ============================================================ */
+body{background:
+  radial-gradient(circle at 4% 6%,rgba(193,39,45,.30) 0 10px,transparent 11px),
+  radial-gradient(circle at 96% 8%,rgba(29,58,143,.32) 0 10px,transparent 11px),
+  radial-gradient(circle at 6% 94%,rgba(46,125,79,.30) 0 10px,transparent 11px),
+  radial-gradient(circle at 94% 92%,rgba(201,162,39,.45) 0 10px,transparent 11px),
+  repeating-linear-gradient(0deg,rgba(138,106,53,.06) 0 1px,transparent 1px 28px),
+  radial-gradient(1100px 620px at 50% -10%,rgba(255,246,221,.9),transparent 62%),
+  linear-gradient(165deg,#f6ead0,#ecd9ae 55%,#e0c48d)}
+.login-wrap{background:
+  radial-gradient(circle at 3% 5%,rgba(193,39,45,.55) 0 14px,transparent 15px),
+  radial-gradient(circle at 97% 6%,rgba(29,58,143,.55) 0 14px,transparent 15px),
+  radial-gradient(circle at 5% 95%,rgba(46,125,79,.5) 0 14px,transparent 15px),
+  radial-gradient(circle at 95% 94%,rgba(201,162,39,.65) 0 14px,transparent 15px),
+  radial-gradient(circle at 12% 18%,rgba(29,58,143,.35) 0 7px,transparent 8px),
+  radial-gradient(circle at 88% 22%,rgba(193,39,45,.35) 0 7px,transparent 8px),
+  radial-gradient(circle at 14% 82%,rgba(201,162,39,.5) 0 7px,transparent 8px),
+  radial-gradient(circle at 86% 80%,rgba(46,125,79,.4) 0 7px,transparent 8px),
+  repeating-linear-gradient(45deg,rgba(138,106,53,.07) 0 2px,transparent 2px 16px),
+  repeating-linear-gradient(-45deg,rgba(110,20,32,.05) 0 2px,transparent 2px 16px),
+  radial-gradient(900px 560px at 50% 0,rgba(255,251,235,.95),transparent 65%),
+  linear-gradient(165deg,#f9efcf,#ecd9ae 58%,#dec08a);
+  border:6px double #8a6a35;outline:3px solid rgba(29,58,143,.55);outline-offset:-14px}
+.hero{background:
+  radial-gradient(circle at 4% 10%,rgba(193,39,45,.45) 0 10px,transparent 11px),
+  radial-gradient(circle at 96% 12%,rgba(29,58,143,.45) 0 10px,transparent 11px),
+  radial-gradient(circle at 8% 90%,rgba(46,125,79,.4) 0 9px,transparent 10px),
+  radial-gradient(circle at 92% 88%,rgba(201,162,39,.55) 0 9px,transparent 10px),
+  repeating-linear-gradient(0deg,rgba(138,106,53,.07) 0 1px,transparent 1px 26px),
+  linear-gradient(165deg,#fbf2d8,#f0dcb2 58%,#e2c98f)}
+.hero h1{color:var(--wine);text-shadow:0 1px 0 #fff6dd,0 3px 0 rgba(201,162,39,.45)}
+.hero .seal,.hero p{color:#4a2c10}
+/* Créditos: pergaminho claro, tinta escura — vermelho só sobre claro */
+.creators-strip{background:linear-gradient(180deg,#fbf0d2,#ecd9ae);color:#3a2410;
+  border-top:3px double #8a6a35;box-shadow:0 -3px 14px rgba(74,48,10,.35)}
+.creators-strip strong{color:#7a1420}
+.creators-strip .game-version{color:#3a2410;border:2px double #8a6a35;border-radius:999px;
+  padding:.12rem .6rem;background:#fff6dd;font-weight:800}
+.login-credits{color:#3a2410}
+.login-credits strong{color:#7a1420}
+.login-credits li span,.login-credits-version{color:#4a2c10}
+/* Relógio recolhível: fechado = botão pequeno igual sino; aberto = painel */
+.astro-clock{bottom:5.2rem;left:.7rem;z-index:1100}
+.astro-clock.closed{padding:0;background:none;border:none;box-shadow:none}
+.astro-clock-toggle{width:56px;height:56px;border-radius:50%;cursor:pointer;
+  border:3px double #8a6a35;font-size:24px;line-height:1;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:0;font-family:Georgia,serif;
+  box-shadow:0 6px 18px rgba(60,38,5,.5)}
+.astro-clock-time{font-size:10px;font-weight:900;letter-spacing:.02em}
+.astro-clock.phase-morning .astro-clock-toggle{background:radial-gradient(circle at 35% 30%,#fff6dd,#f6d978 65%,#d9a83c);color:#4a2c10}
+.astro-clock.phase-afternoon .astro-clock-toggle{background:radial-gradient(circle at 35% 30%,#ffe9a8,#f2a541 62%,#c96a1e);color:#3a1c05}
+.astro-clock.phase-sunset .astro-clock-toggle{background:radial-gradient(circle at 35% 30%,#ffb59a,#c1272d 58%,#5c2e6e);color:#fff6dd}
+.astro-clock.phase-night .astro-clock-toggle{background:radial-gradient(circle at 35% 30%,#5a6ec9,#2b1a3e 62%,#120a24);color:#ffe9a8;border-color:#c9a227}
+.astro-clock.open{max-width:min(92vw,430px);max-height:calc(100vh - 7rem);overflow:auto}
+.astro-clock-close{position:absolute;top:.35rem;right:.45rem;width:30px;height:30px;border-radius:50%;
+  border:2px solid #c9a227;background:rgba(0,0,0,.35);color:#ffe9a8;cursor:pointer;font-weight:900;z-index:2}
+@media(max-width:640px){.astro-clock{bottom:6.4rem;transform:none}.astro-clock-toggle{width:52px;height:52px}}
+/* Beta 1.0.4: bestiário leve — sem virar página pesado; só a foto troca rápido */
+.bestiary-book{animation:none}
+.bestiary-page{perspective:none}
+.bestiary-page.flip-next .bestiary-card,.bestiary-page.flip-prev .bestiary-card{animation:none;transform:none}
+.bestiary-page.flip-next .bestiary-art{animation:photo-swap-next .18s ease-out both}
+.bestiary-page.flip-prev .bestiary-art{animation:photo-swap-prev .18s ease-out both}
+@keyframes photo-swap-next{from{opacity:.25;transform:translateX(14px)}to{opacity:1;transform:none}}
+@keyframes photo-swap-prev{from{opacity:.25;transform:translateX(-14px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.bestiary-art{animation:none!important}}
+/* Beta 1.0.4: inventário leve/rápido/prático — sem sombras pesadas por slot */
+.backpack-grid{box-shadow:none;outline:none;contain:content}
+.backpack-slot{box-shadow:none;content-visibility:auto;cursor:grab}
+.backpack-slot:active{cursor:grabbing}
+/* Beta 1.0.4: performance geral + equipamentos simétricos e menores */
+.world-marker,.weather-vintage{animation:none}
+.scene-figure img,.bestiary-sketch,.bestiary-art{filter:none}
+.card,.login-card{box-shadow:0 8px 22px rgba(60,38,5,.35),inset 0 0 24px rgba(138,106,53,.18)}
+section.card{content-visibility:auto;contain-intrinsic-size:auto 400px}
+.equip-silhouette{max-width:430px;padding:10px;gap:6px;grid-template-columns:1fr 1fr 1fr;
+  grid-template-areas:'. head accessory' 'right body left' 'right body left';margin:6px auto}
+.equip-figure{font-size:92px}
+.equip-silhouette .equip-slot{min-height:52px;padding:6px;font-size:.82rem;text-align:center}
+.equip-body{min-height:84px}
+.backpack-grid{max-width:520px;gap:3px;padding:6px}
+.backpack-slot{min-height:48px;padding:2px}
+.backpack-icon{font-size:1.1rem}
+.equip-grid{gap:6px}
+@media(max-width:640px){.equip-silhouette{max-width:100%}.backpack-grid{grid-template-columns:repeat(5,1fr)}}
+.config-collapsible{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+.config-toggle{background:rgba(255,246,221,.9);color:#6e1420;border:2px solid #c9a227;border-radius:50%;
+  width:34px;height:34px;font-size:18px;font-weight:900;cursor:pointer;flex:none}
+.config-body[hidden]{display:none!important}
+/* Beta 1.0.4: título sem corte, cards legíveis e encaixe na tela */
+.card,.login-card{padding:1rem 1.15rem}
+.card::before,.login-card::before,.card::after,.login-card::after{font-size:.95rem;top:.3rem;opacity:.55;pointer-events:none}
+.card>h1,.card>h2,.card>h3,.login-card>h1{padding:0 2.2rem;text-align:center;overflow-wrap:break-word}
+#gameCampaignLine{padding:0 2.2rem;text-align:center;overflow-wrap:break-word}
+h1{font-size:clamp(1.7rem,5vw,2.6rem);line-height:1.12}
+h2,.section-title{font-size:clamp(1.25rem,3.6vw,1.7rem);line-height:1.2}
+h3{font-size:clamp(1.05rem,3vw,1.3rem);line-height:1.25}
+.char-card,.char-row-detail,.char-sheet{font-size:.94rem;line-height:1.45}
+.char-card h4,.char-sheet h4{font-size:1rem;margin:.75rem 0 .3rem}
+.char-card .char-portrait{max-height:min(46vh,420px)}
+.sheet-grid{grid-template-columns:repeat(auto-fit,minmax(64px,1fr))}
+main{max-width:min(1220px,100vw);padding-left:.7rem;padding-right:.7rem;padding-bottom:7.5rem}
+img{max-width:100%}
+@media(max-width:640px){
+  .card,.login-card{padding:.85rem .8rem}
+  .card>h1,.card>h2,.card>h3,#gameCampaignLine{padding:0 1.6rem}
+  .char-card,.char-row-detail{font-size:.9rem}
+  main{padding-bottom:8.5rem}
+}
+/* Beta 1.0.4: distribuição geral encaixando na tela */
+.tabs{flex-wrap:wrap}
+.tab{flex:1 1 120px;min-width:0;white-space:normal}
+.card,.login-card,section[data-panel]{max-width:100%;overflow-wrap:break-word}
+.row{flex-wrap:wrap}
+.scene-figure img{height:min(46vw,400px)}
+.log{max-height:46vh;overflow:auto}
+table{display:block;max-width:100%;overflow-x:auto}
+@media(max-width:640px){.tab{flex:1 1 30%;padding:.65rem .3rem;font-size:.92rem}}
+.login-card{max-width:680px;margin:0 auto;border:3px double #8a6a35;box-shadow:0 14px 36px rgba(60,38,5,.4)}
+/* Beta 1.0.4: contraste sobre pergaminho + equipamentos simétricos */
+#objective,#missionChecklist,main>p,main>section>p{color:#3a2410}
+.gold-text{color:#7a1420}
+main .muted{color:#5a3d1c}
+.card .muted,.login-card .muted,fieldset .muted{color:#5a3d1c}
+.tab{flex:1 1 100px;font-size:.95rem;padding:.7rem .35rem}
+.equip-silhouette{grid-template-areas:'. head .' 'right body left' '. accessory .'}
+.equip-head{grid-area:head}.equip-accessory{grid-area:accessory}
+.equip-right{grid-area:right}.equip-left{grid-area:left}.equip-body{grid-area:body}
+
+/* Beta 1.0.5: limpar notificações */
+#notifClearBtn{margin:2px 0 4px}
+#notifClearBtn:disabled{opacity:.45;cursor:default}

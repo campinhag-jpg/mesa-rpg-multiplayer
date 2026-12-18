@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=103">
+<link rel="stylesheet" href="/style.css?v=106">
 </head>
 <body>
 <!-- Notificações estilo celular: sino no canto superior direito -->
@@ -13,6 +13,7 @@
 <section id="notifPanel" hidden aria-label="Aba de notificações">
   <h3 class="serif">🔔 Notificações</h3>
   <p class="muted small">XP, level up, missões novas e criaturas do seu bestiário — só suas, fora da narração.</p>
+  <div class="row wrap"><button id="notifClearBtn" class="btn small" type="button">🧹 Limpar notificações</button></div>
   <div id="notifList"></div>
 </section>
 <!-- TELA DE ENTRADA / LOGIN -->
@@ -37,7 +38,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.3</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.6</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -228,7 +229,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.3</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.6</span></p>
     </footer>
   </div>
 </section>
@@ -239,6 +240,8 @@
     <button data-tab="campanha" class="tab active">🎲 Jogo</button>
     <button data-tab="mapa" class="tab">🗺️ Mapa</button>
     <button data-tab="personagens" class="tab">👥 Personagens</button>
+    <button data-tab="inventario" class="tab">🎒 Inventário</button>
+    <button data-tab="pet" class="tab">🐾 Pet</button>
     <button data-tab="combate" class="tab">⚔️ Combate</button>
     <button data-tab="dados" class="tab">🎲 Dados</button>
     <button data-tab="levelup" class="tab">📈 Level Up</button>
@@ -263,7 +266,7 @@
 
     <div class="game-layout">
     <div class="card scene-board">
-      <h3>🖼️ Quadro de cena <span class="muted small">imagem gerada pela IA do jogo conforme a história avança</span></h3>
+      <h3>Quadro de cena <span class="muted small">imagem gerada pela IA do jogo conforme a história avança</span></h3>
       <figure class="scene-figure" id="sceneFigure">
         <img id="sceneImage" src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
         <div id="scenePortraits" class="scene-portraits" hidden></div>
@@ -346,6 +349,14 @@
 
   <section data-panel="personagens" hidden>
     <div id="charCards" class="char-list"></div>
+  </section>
+
+  <section data-panel="inventario" hidden>
+    <div id="inventoryBox"></div>
+  </section>
+
+  <section data-panel="pet" hidden>
+    <div id="petBox"></div>
   </section>
 
   <section data-panel="combate" hidden>
@@ -432,6 +443,7 @@
       </div>
       <p class="muted small" id="soundStatus">Ambiente atual: taverna.</p>
     </div>
+    <h2 class="config-section">🚪 Sair</h2>
     <div class="card" id="leaveRoomCard">
       <h3>🚪 Sair / minhas fichas</h3>
       <p class="muted small">Sai para a tela inicial sem apagar nada: ficha, nível, XP, PV e foto ficam salvos. Para trocar/criar/apagar ficha, entre em <strong>🔐 Já tenho conta</strong> → <strong>👥 Minhas fichas</strong>.</p>
@@ -447,12 +459,12 @@
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
 <div id="toast" hidden></div>
 <script src="/creator-sound.js?v=9"></script>
-<script src="/app.js?v=103"></script>
+<script src="/app.js?v=106"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.0.3</span>
+    <span class="game-version" data-game-version>Beta 1.0.6</span>
   </footer>
 </body>
 </html>

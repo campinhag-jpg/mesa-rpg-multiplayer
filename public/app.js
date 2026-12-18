@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.0.3';
+const GAME_VERSION = 'Beta 1.0.6';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -639,7 +639,7 @@ function onMessage(m) {
     $('#roomCodeLabel').textContent = m.code;
     history.replaceState(null, '', `?sala=${m.code}`);
   }
-  if (m.type === 'state') { state = m.state; render(); }
+  if (m.type === 'state') { state = m.state; scheduleRender(); }
   if (m.type === 'characters_export' || m.type === 'my_character_export') {
     const blob = new Blob([JSON.stringify(m.data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1153,6 +1153,29 @@ function leaveRoom(ev) {
   } else finishLeaveRoom();
 }
 document.querySelectorAll('.leave-room-btn').forEach((b) => b.onclick = (ev) => leaveRoom(ev));
+// Beta 1.0.4: seções de Configurações recolhíveis com setinha
+document.querySelectorAll('.config-section').forEach((h) => {
+  const body = document.createElement('div');
+  body.className = 'config-body'; body.hidden = true;
+  let el = h.nextElementSibling;
+  while (el && !el.classList.contains('config-section')) {
+    const next = el.nextElementSibling; body.appendChild(el); el = next;
+  }
+  h.after(body);
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'config-toggle'; btn.textContent = '▸';
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-label', `Abrir ${h.textContent.trim()}`);
+  h.appendChild(btn);
+  h.classList.add('config-collapsible');
+  const toggle = () => {
+    body.hidden = !body.hidden;
+    btn.textContent = body.hidden ? '▸' : '▾';
+    btn.setAttribute('aria-expanded', String(!body.hidden));
+  };
+  btn.onclick = (e) => { e.stopPropagation(); toggle(); };
+  h.onclick = toggle;
+});
 document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#tabs .tab').forEach((x) => x.classList.toggle('active', x === b));
   document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
@@ -1228,8 +1251,8 @@ function plausibleGeneratedImage(img, expectedRatio = 1) {
 function artImgAttrs(art, fallback, expectedRatio = 1) {
   const fb = fallback || GENERIC_ART;
   if (!isGeneratedArt(art) || generatedImageCache.get(art) === true)
-    return `src="${esc(art || fb)}"`;
-  return `src="${esc(fb)}" data-generated-src="${esc(art)}" data-art-fallback="${esc(fb)}" data-art-ratio="${expectedRatio}"`;
+    return `src="${esc(art || fb)}" loading="lazy" decoding="async"`;
+  return `src="${esc(fb)}" loading="lazy" decoding="async" data-generated-src="${esc(art)}" data-art-fallback="${esc(fb)}" data-art-ratio="${expectedRatio}"`;
 }
 function hydrateGeneratedImages() {
   document.querySelectorAll('img.pet-fallback-art').forEach((img) => {
@@ -1278,6 +1301,7 @@ function currentCharId() {
 
 let lastClockHour = null;
 let travelOpen = false;
+let clockOpen = false; // Beta 1.0.4: relógio recolhível igual sino
 let deathOverlayDismissedFor = null;
 function renderAstroClock() {
   const box = $('#astroClock'); if (!box) return;
@@ -1289,7 +1313,14 @@ function renderAstroClock() {
   const angle = ((c.minutes / 1440) * 360 - 90).toFixed(1);
   const zodiac = ['♈','♉','♊','♋','♌','♍','♎','♏','♐','♑','♒','♓']
     .map((z, i) => `<span class="astro-zodiac" style="transform:rotate(${i * 30}deg) translateY(-34px) rotate(${-i * 30}deg)">${z}</span>`).join('');
-  box.innerHTML = `<div class="astro-dial ${c.isNight ? 'night' : 'day'}">${zodiac}
+  const phaseClass = c.phase === 'noite' ? 'phase-night' : c.phase === 'pôr do sol' ? 'phase-sunset' : c.phase === 'tarde' ? 'phase-afternoon' : 'phase-morning';
+  box.className = `astro-clock ${phaseClass} ${clockOpen ? 'open' : 'closed'}`;
+  if (!clockOpen) {
+    box.innerHTML = `<button type="button" id="astroClockToggle" class="astro-clock-toggle" aria-expanded="false" aria-label="Abrir relógio e clima (${esc(c.label)}, ${esc(c.phase)})" title="${esc(c.label)} · ${esc(c.phase)} — clique para abrir">${c.icon}<span class="astro-clock-time">${esc(c.label)}</span></button>`;
+    document.getElementById('astroClockToggle').onclick = () => { clockOpen = true; renderAstroClock(); };
+    return;
+  }
+  box.innerHTML = `<button type="button" id="astroClockToggle" class="astro-clock-close" aria-expanded="true" aria-label="Fechar relógio e clima" title="Clique para fechar">✕</button><div class="astro-dial ${c.isNight ? 'night' : 'day'}">${zodiac}
       <span class="astro-hand" style="transform:rotate(${angle}deg)">${c.icon}</span>
       <span class="astro-center">${c.isNight ? '🌙' : '☀️'}</span></div>
     <div class="astro-info"><strong>${esc(c.label)}</strong><span>${esc(c.dateLabel || `dia ${c.day}`)} · ${esc(c.phase)}</span>
@@ -1308,6 +1339,7 @@ function renderAstroClock() {
       <span class="weather-hours">${[0,3,6,9].map((h) => `${String((c.hour + h) % 24).padStart(2,'0')}h ${h === 0 ? c.icon : '🌤️'}`).join(' · ')}</span>
       <span class="muted small">Clima e fome afetam testes, não combates.</span></div>` : ''}</div>`;
   document.getElementById('fastTravelBtn')?.addEventListener('click', () => { travelOpen = !travelOpen; renderAstroClock(); });
+  document.getElementById('astroClockToggle')?.addEventListener('click', () => { clockOpen = false; travelOpen = false; renderAstroClock(); });
   box.querySelectorAll('[data-fast-travel]').forEach((b) => b.onclick = () => {
     const t = (c.travel || []).find((x) => x.regionId === b.dataset.fastTravel);
     const cur = (c.travel || []).find((x) => x.current);
@@ -1436,6 +1468,11 @@ document.addEventListener('click', (e) => {
   if (gv) send({ type: 'guild_vote', name: gv.dataset.guildVote });
 });
 
+let renderQueued = false;
+function scheduleRender() { // Beta 1.0.4: junta renders seguidos num só (performance)
+  if (renderQueued) return; renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
+}
 function render() {
   renderNotifications(); renderBaltazarShop(); renderDeathOverlay(); renderTravelOverlay();
   const captureBox = document.getElementById('captureBox');
@@ -1751,6 +1788,8 @@ function render() {
   // Personagens: anfitrião vê a lista compacta de todas as fichas (setinha ▼
   // expande); jogador comum vê APENAS a própria ficha, completa e editável.
   if (!editingSheetId) renderCharList(myPlayer);
+  const petBox = $('#petBox'); if (petBox) petBox.innerHTML = myChar ? petHtml(myChar) : '<div class="card"><p class="muted">Entre com um personagem para ver o pet.</p></div>'; bindPetButtons();
+  const invBox = $('#inventoryBox'); if (invBox) invBox.innerHTML = myChar ? inventoryHtml(myChar) : '<div class="card"><p class="muted">Entre com um personagem para ver o inventário.</p></div>';
   renderTargetSelector(myPlayer);
   renderCombat(myPlayer);
   renderCombatGuide(myPlayer);
@@ -2391,7 +2430,7 @@ function bestiaryHtml() {
           ${b.sound ? `<button class="btn dark small" type="button" data-bestiary-sound="${esc(b.sound)}">🔊 Ouvir</button>` : ''}
         </div>
         <div class="bestiary-page-right">
-          <div class="bestiary-sketch">${b.art ? `<img class="bestiary-art" src="${esc(b.art)}" alt="Desenho oficial de ${esc(b.name)} no bestiário">` : `<span aria-hidden="true">${b.icon}</span>`}<em>desenhado pelo personagem</em></div>
+          <div class="bestiary-sketch">${b.art ? `<img class="bestiary-art" loading="lazy" decoding="async" src="${esc(b.art)}" alt="Desenho oficial de ${esc(b.name)} no bestiário">` : `<span aria-hidden="true">${b.icon}</span>`}<em>desenhado pelo personagem</em></div>
         </div>
       </article>`;
     }).join('') || '<p class="muted">Nenhuma criatura encontrada.</p>'}</div></section>`;
@@ -2529,7 +2568,7 @@ function petCardHtml(c, mine) {
   const allAbilities = (pet.allAbilities || []).map((a) =>
     `<li class="${a.level <= pet.level ? '' : 'muted'}"><strong>Nível ${a.level} · ${esc(a.name)}:</strong> ${esc(a.desc)}${a.level > pet.level ? ' (ainda não liberou)' : ''}</li>`).join('');
   return `<div class="pet-box">
-    <h4>🐾 Pet na mesma ficha — ${esc(pet.icon)} ${esc(pet.name)} <span class="muted small">${esc(pet.species)} · nível ${pet.level} (sobe junto com ${esc(c.name)}) · ${esc(pet.role)}</span></h4>
+    <h4>🐾 Pet — ${esc(pet.icon)} ${esc(pet.name)} <span class="muted small">${esc(pet.species)} · nível ${pet.level} (sobe junto com ${esc(c.name)}) · ${esc(pet.role)}</span></h4>
     <div class="pet-head">
       <img class="pet-photo ${pet.photo?.startsWith('data:image/') ? '' : 'pet-fallback-art'}" src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" style="object-position:${pet.photoFocus?.x ?? 50}% ${pet.photoFocus?.y ?? 42}%" onerror="this.onerror=null;this.src='/pet.svg'">
       <div>
@@ -2656,6 +2695,83 @@ function bindPetButtons() {
     toast('Pet removido da ficha.');
   });
 }
+// Beta 1.0.4: tooltip COMPLETO do item (dano, defesa, bônus, durabilidade)
+function itemTooltip(c, x) {
+  const name = String(x?.name || '');
+  const notes = String(x?.notes || '');
+  const rarity = /lendári/i.test(name) ? 'Lendário — nível mínimo 10' : /épic/i.test(name) ? 'Épico — nível mínimo 5'
+    : /raro|mágic/i.test(name + notes) ? 'Raro/mágico' : /incomum|bom|reforçad/i.test(name) ? 'Incomum' : 'Comum';
+  const weaponDice = [[/machado grande|machado de duas/i,'1d12'],[/espada grande/i,'2d6'],[/arco longo/i,'1d8'],
+    [/machado/i,'1d8'],[/espada longa|katana/i,'1d8'],[/espada curta|adaga/i,'1d6'],[/lança|azagaia/i,'1d6'],
+    [/arco/i,'1d6'],[/cajado|bordão/i,'1d6'],[/maça|martelo/i,'1d6'],[/besta/i,'1d8']];
+  const isWeapon = weaponDice.some(([re]) => re.test(name));
+  const atkMatch = c?.attack && (name.toLowerCase().includes(String(c.attack.name).toLowerCase().split(' ')[0])
+    || String(c.attack.name).toLowerCase().includes(name.toLowerCase().split(' ')[0]));
+  const dice = atkMatch ? `1d${c.attack.dice}` : weaponDice.find(([re]) => re.test(name))?.[1];
+  const dmgBonus = atkMatch && c.attack.dmgBonus ? (c.attack.dmgBonus > 0 ? `+${c.attack.dmgBonus}` : `${c.attack.dmgBonus}`) : '';
+  const bonusText = [...`${name} ${notes}`.matchAll(/([+-]\d+%?\s*(?:de\s*)?(?:ataque|defesa|dano|mana|cura|CA))/gi)].map((m) => m[1]).join(', ');
+  const defense = /escudo/i.test(name) ? '+2 de defesa (CA)' : /armadura pesada|placas/i.test(name) ? 'defesa alta (armadura pesada)'
+    : /armadura/i.test(name) ? 'defesa da armadura equipada' : '';
+  const dur = x?.durability == null ? (isWeapon ? (c?.equipmentDurability ?? 100) : 100) : x.durability;
+  const size = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(name) ? 8
+    : /(arco|machado|lança|alabarda)/i.test(name) ? 6 : 1;
+  return [`${name} ×${x?.qty || 1} — ${rarity}`,
+    dice ? `Dano: ${dice}${dmgBonus}${atkMatch ? ` · ataque ${c.attack.bonus >= 0 ? '+' : ''}${c.attack.bonus}` : ''}` : '',
+    defense ? `Defesa: ${defense}` : '',
+    bonusText ? `Bônus: ${bonusText}` : 'Bônus: nenhum bônus mágico escrito',
+    notes,
+    `Durabilidade: ${dur}% · já usado ${x?.uses || 0} vez(es)${dur <= 0 ? ' · QUEBRADO (dano/defesa reduzidos, ferreiro conserta)' : ''}`,
+    `Ocupa ${size} espaço(s) na mochila${x?.attuned ? ' · sintonizado (bônus conta em batalha)' : ''}. Todos os bônus contam em batalha equipado/sintonizado.`]
+    .filter(Boolean).join('\n');
+}
+// Beta 1.0.4: inventário em aba própria, fora da ficha expansível
+function inventoryHtml(c) {
+  return `<div class="card inventory-card"><h3>🎒 Inventário de ${esc(c.name)}</h3>
+    <h4>🧍 Equipamentos (arraste itens para os espaços)</h4>
+    <div class="equip-silhouette" aria-label="Equipamentos ao redor do personagem">
+      <div class="equip-figure" aria-hidden="true">🧍</div>
+      ${[['head','🎩 Cabeça/capacete'],['accessory','💎 Amuleto/joia'],['right','✋ Mão direita'],['body','🛡️ Armadura/corpo'],['left','🤚 Mão esquerda']].map(([slot,label]) =>
+      `<div class="equip-slot equip-${slot} ${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? 'weapon-broken' : ''}" data-equip-slot="${slot}" title="${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 ? '💔 Arma quebrada — dano reduzido. Leve ao ferreiro (a partir de 5 moedas).' : label}"><span>${label}</span><strong>${esc(c.equipmentSlots?.[slot] || '— vazio —')}${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? ' 💔 QUEBRADA' : ''}</strong></div>`).join('')}
+    </div>
+    <p class="muted small">Arma de duas mãos/cajado ocupa as duas mãos. Bônus escritos no item (+10% dano, +10% mana, +1 defesa, cura) valem de verdade equipados.</p>
+    <h4>🎒 Mochila (grade ${(c.backpackSize || 10)}×${(c.backpackSize || 10)} — ${(c.inventory || []).length}/${(c.backpackSize || 10) * (c.backpackSize || 10)} espaços)</h4>
+    ${(c.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8 : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0) >= (c.backpackSize || 10) * (c.backpackSize || 10) ? '<div class="backpack-full" role="alert">⚠️ Mochila cheia! Esvazie a mochila (venda, descarte no lixeiro ou use itens) ou compre uma mochila maior (10x10 → 12x12 → 14x14).</div>' : ''}
+    <p class="muted small">Arraste um item da mochila para equipar, vender ou descartar. Espaços livres: ${Math.max(0, (c.backpackSize || 10) * (c.backpackSize || 10) - (c.inventory || []).length)}.</p>
+    <div class="backpack-grid">${Array.from({ length: Math.min((c.backpackSize || 10) * (c.backpackSize || 10), Math.max(c.backpackSize || 10, Math.ceil(((c.inventory || []).length + 1) / (c.backpackSize || 10)) * (c.backpackSize || 10))) }, (_, i) => {
+      const it = (c.inventory || [])[i];
+      if (!it) return '<div class="backpack-slot empty"></div>';
+      const icon = /poção|cura/i.test(it.name) ? '🧪' : /espada/i.test(it.name) ? '⚔️' : /arco|flecha/i.test(it.name) ? '🏹'
+        : /cajado/i.test(it.name) ? '🪄' : /armadura/i.test(it.name) ? '🛡️' : /anel|joia|amuleto/i.test(it.name) ? '💎'
+        : /orbe|bola/i.test(it.name) ? '🔮' : /tocha/i.test(it.name) ? '🔦' : /comida|ração|hidromel/i.test(it.name) ? '🍖' : '🎒';
+      const size = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(it.name) ? 8
+        : /(arco|machado|lança|alabarda)/i.test(it.name) ? 6 : 1;
+      const dur = it.durability == null ? 100 : it.durability;
+      const tip = itemTooltip(c, it) + '\nArraste para equipar ou vender.';
+      return `<div class="backpack-slot${dur <= 0 ? ' broken' : ''}" draggable="true" data-equip-item="${esc(it.name)}" style="grid-row:span ${Math.min(size, 4)}" title="${esc(tip)}"><span class="backpack-icon">${icon}</span><small>${esc(it.name.slice(0, 18))}${(it.qty || 1) > 1 ? ` ×${it.qty}` : ''}${size > 1 ? ` (${size} esp.)` : ''}</small><span class="durability-bar" aria-label="Durabilidade ${dur}%"><i style="width:${dur}%"></i></span><small class="durability-label">${dur}% · usado ${it.uses || 0}x</small></div>`;
+    }).join('')}</div>
+    <div id="trashDrop" class="trash-drop" title="Arraste itens aqui para descartar">🗑️</div>
+    <h4>🎒 Inventário e moedas</h4>
+    <p>🪙 CP <strong>${c.coins?.cp || 0}</strong> · SP <strong>${c.coins?.sp || 0}</strong> · EP <strong>${c.coins?.ep || 0}</strong> · GP <strong>${c.gold ?? c.coins?.gp ?? 15} po</strong> · PP <strong>${c.coins?.pp || 0}</strong></p>
+    ${c.inventory?.length ? `<ul class="sheet-list">${c.inventory.map((x) =>
+      `<li><strong>${esc(x.name)}</strong> ×${x.qty || 1}${x.weight ? ` <span class="muted small">(${x.weight} lb cada)</span>` : ''}${x.attuned ? ' ✨ <span class="muted small">item mágico sintonizado</span>' : x.magic ? ' ✨ <span class="muted small">item mágico</span>' : ''}${x.notes ? `<br><span class="muted small">${esc(x.notes)}</span>` : ''}</li>`).join('')}</ul>`
+      : '<p class="muted">Inventário vazio.</p>'}
+    <p class="muted small">Peso carregado: ${c.carry?.weightLb ?? 0} lb (${c.carry?.weightKg ?? 0} kg) · sobrecarga a partir de ${c.carry?.encumberedLb ?? '—'} lb · empurrar/arrastar/levantar até ${c.carry?.pushDragLiftLb ?? '—'} lb</p>
+  </div>`;
+}
+
+// Beta 1.0.4: pet em aba própria, fora da ficha e do inventário
+function petHtml(c) {
+  return `<div class="card pet-card-wrap"><h3>🐾 Pet de ${esc(c.name)}</h3>${petCardHtml(c, true)}
+    <div class="equip-slot" id="petEquipSlot"><span>🐾 Pet equipado (trocar só fora de luta)</span>
+      <strong>${c.pet ? `${esc(c.pet.name)} (${esc(c.pet.species || '')})` : '— nenhum —'}</strong>
+      ${(c.storedPets || []).map((x) => `<button class="btn small" type="button" data-pet-swap="${esc(x.name)}">Equipar ${esc(x.name)} da mochila</button>
+        <button class="btn small" type="button" data-pet-release="${esc(x.name)}">Soltar ${esc(x.name)}</button>`).join('')}
+      <span class="muted small">Criaturas: ${(c.pet ? 1 : 0) + (c.storedPets || []).length}/5</span>
+    </div>
+    <p>🔮 Orbes de Vínculo (captura): <strong>${c.captureBalls ?? 2}</strong>${c.storedPets?.length ? ` · Pets guardados nos orbes: ${c.storedPets.map((x) => esc(x.name)).join(', ')} (escreva "soltar NOME do orbe" para trocar)` : ''}</p>
+  </div>`;
+}
+
 function sheetHtml(c, myPlayer, opts = {}) {
   const mine = c.ownerId === me.playerId;
   return `<div class="${opts.compact ? 'char-sheet' : 'card char-card'}">${opts.compact ? '' : `${avatar(c, 'char-portrait')}<h3>${esc(c.name)}</h3>`}
@@ -2669,7 +2785,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
       : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
     <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.effectiveAc ?? c.ac}${c.pet?.ownerAcBonus ? ` (inclui +${c.pet.ownerAcBonus} do pet)` : ''} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · 🍽️ Fome: ${c.hunger ?? 25}/100 · ${Math.floor((c.minutesSinceMeal ?? 120) / 60)}h sem comer (${(c.minutesSinceMeal ?? 120) < 360 ? 'ainda não afeta testes — afeta após 6h' : (c.hunger ?? 25) >= 70 ? 'faminto: −2 nos testes' : 'com fome: −1 nos testes'}) · 🏆 Vitórias: ${c.wins || 0} (${(c.wins || 0) >= 5 ? 'temido — impõe medo e é menos assaltado' : 'construindo fama'}) · 🌟 Reputação: ${esc(state?.story?.reputation?.label || 'conhecido')} · 🔨 Arma nível ${c.weaponLevel || 1} (durabilidade ${c.equipmentDurability ?? 100}%) · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
     ${xpBarHtml(c)}
-    ${petCardHtml(c, mine)}
+    <p class="muted small">🐾 Seu pet fica na aba <strong>🐾 Pet</strong>.</p>
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
       `<span class="attr-box"><strong>${k}</strong> ${v}<br><span class="muted">${signed(modOf(v))}</span></span>`).join('')}</div>
     <p>Ataque principal: <strong>${esc(c.attack.name)}</strong> ${signed(c.attack.bonus)}, dano d${c.attack.dice}${c.attack.dmgBonus ? signed(c.attack.dmgBonus) : ''}</p>
@@ -2696,42 +2812,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
       <ul class="sheet-list">${c.spellDetails.map((x) => `<li><strong>${esc(x.name)}</strong>${x.prepared === false ? ' <span class="muted small">(não preparada)</span>' : ''}${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).length
         ? `<br><span class="muted small">${[x.source, x.saveAtk, x.time, x.range, x.components, x.duration, x.page, x.notes].filter(Boolean).map(esc).join(' · ')}</span>` : ''}</li>`).join('')}</ul>`
       : c.spells?.length ? `<h4>Magias</h4><p>${c.spells.map(esc).join(' · ')}</p>` : ''}
-    <h4>🧍 Equipamentos (arraste itens para os espaços)</h4>
-    <div class="equip-silhouette" aria-label="Equipamentos ao redor do personagem">
-      <div class="equip-figure" aria-hidden="true">🧍</div>
-      ${[['head','🎩 Cabeça/capacete'],['accessory','💎 Amuleto/joia'],['right','✋ Mão direita'],['body','🛡️ Armadura/corpo'],['left','🤚 Mão esquerda']].map(([slot,label]) =>
-      `<div class="equip-slot equip-${slot} ${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? 'weapon-broken' : ''}" data-equip-slot="${slot}" title="${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 ? '💔 Arma quebrada — dano reduzido. Leve ao ferreiro (a partir de 5 moedas).' : label}"><span>${label}</span><strong>${esc(c.equipmentSlots?.[slot] || '— vazio —')}${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? ' 💔 QUEBRADA' : ''}</strong></div>`).join('')}
-    </div>
-    <div class="row wrap">${(c.inventory || []).map((x) => `<span class="equip-item rarity-${/lendári/i.test(x.name) ? 'legendary' : /épic/i.test(x.name) ? 'epic' : /raro|mágic/i.test(x.name) ? 'rare' : /incomum|bom|reforçad/i.test(x.name) ? 'uncommon' : 'common'}" draggable="true" data-equip-item="${esc(x.name)}" title="${/lendári/i.test(x.name) ? 'Lendária — nível mínimo 10' : /épic/i.test(x.name) ? 'Épica — nível mínimo 5' : /raro|mágic/i.test(x.name) ? 'Raro/mágico' : 'Comum'}">🎒 ${esc(x.name)}</span>`).join('')}</div>
-    <p class="muted small">Arma de duas mãos/cajado ocupa as duas mãos. Bônus escritos no item (+10% dano, +10% mana, +1 defesa, cura) valem de verdade equipados.</p>
-    <h4>🎒 Mochila (grade ${(c.backpackSize || 10)}×${(c.backpackSize || 10)} — ${(c.inventory || []).length}/${(c.backpackSize || 10) * (c.backpackSize || 10)} espaços)</h4>
-    ${(c.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8 : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0) >= (c.backpackSize || 10) * (c.backpackSize || 10) ? '<div class="backpack-full" role="alert">⚠️ Mochila cheia! Esvazie a mochila (venda, descarte no lixeiro ou use itens) ou compre uma mochila maior (10x10 → 12x12 → 14x14).</div>' : ''}
-    <div class="backpack-grid">${Array.from({ length: (c.backpackSize || 10) * (c.backpackSize || 10) }, (_, i) => {
-      const it = (c.inventory || [])[i];
-      if (!it) return '<div class="backpack-slot empty"></div>';
-      const icon = /poção|cura/i.test(it.name) ? '🧪' : /espada/i.test(it.name) ? '⚔️' : /arco|flecha/i.test(it.name) ? '🏹'
-        : /cajado/i.test(it.name) ? '🪄' : /armadura/i.test(it.name) ? '🛡️' : /anel|joia|amuleto/i.test(it.name) ? '💎'
-        : /orbe|bola/i.test(it.name) ? '🔮' : /tocha/i.test(it.name) ? '🔦' : /comida|ração|hidromel/i.test(it.name) ? '🍖' : '🎒';
-      const size = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(it.name) ? 8
-        : /(arco|machado|lança|alabarda)/i.test(it.name) ? 6 : 1;
-      const dur = it.durability == null ? 100 : it.durability;
-      const tip = `${it.name} ×${it.qty || 1} — ocupa ${size} espaço(s). ${it.notes || ''} Durabilidade: ${dur}% · já usado ${it.uses || 0} vez(es)${dur <= 0 ? ' · QUEBRADO (dano/defesa reduzidos, ferreiro conserta)' : ''}${it.attuned ? ' · item mágico sintonizado (bônus conta em batalha)' : ''} Todos os bônus escritos (+ataque/+defesa/+dano/+mana/+cura, vantagem) contam em batalha equipado/sintonizado. Arraste para equipar ou vender.`;
-      return `<div class="backpack-slot${dur <= 0 ? ' broken' : ''}" style="grid-row:span ${Math.min(size, 4)}" title="${esc(tip)}"><span class="backpack-icon">${icon}</span><small>${esc(it.name.slice(0, 18))}${(it.qty || 1) > 1 ? ` ×${it.qty}` : ''}${size > 1 ? ` (${size} esp.)` : ''}</small><span class="durability-bar" aria-label="Durabilidade ${dur}%"><i style="width:${dur}%"></i></span><small class="durability-label">${dur}% · usado ${it.uses || 0}x</small></div>`;
-    }).join('')}</div>
-    <div class="equip-slot" id="petEquipSlot"><span>🐾 Pet equipado (trocar só fora de luta)</span>
-      <strong>${c.pet ? `${esc(c.pet.name)} (${esc(c.pet.species || '')})` : '— nenhum —'}</strong>
-      ${(c.storedPets || []).map((x) => `<button class="btn small" type="button" data-pet-swap="${esc(x.name)}">Equipar ${esc(x.name)} da mochila</button>
-        <button class="btn small" type="button" data-pet-release="${esc(x.name)}">Soltar ${esc(x.name)}</button>`).join('')}
-      <span class="muted small">Criaturas: ${(c.pet ? 1 : 0) + (c.storedPets || []).length}/5</span>
-    </div>
-    <div id="trashDrop" class="trash-drop" title="Arraste itens aqui para descartar">🗑️</div>
-    <p>🔮 Orbes de Vínculo (captura): <strong>${c.captureBalls ?? 2}</strong>${c.storedPets?.length ? ` · Pets guardados nos orbes: ${c.storedPets.map((x) => esc(x.name)).join(', ')} (escreva "soltar NOME do orbe" para trocar)` : ''}</p>
-    <h4>🎒 Inventário e moedas</h4>
-    <p>🪙 CP <strong>${c.coins?.cp || 0}</strong> · SP <strong>${c.coins?.sp || 0}</strong> · EP <strong>${c.coins?.ep || 0}</strong> · GP <strong>${c.gold ?? c.coins?.gp ?? 15} po</strong> · PP <strong>${c.coins?.pp || 0}</strong></p>
-    ${c.inventory?.length ? `<ul class="sheet-list">${c.inventory.map((x) =>
-      `<li><strong>${esc(x.name)}</strong> ×${x.qty || 1}${x.weight ? ` <span class="muted small">(${x.weight} lb cada)</span>` : ''}${x.attuned ? ' ✨ <span class="muted small">item mágico sintonizado</span>' : x.magic ? ' ✨ <span class="muted small">item mágico</span>' : ''}${x.notes ? `<br><span class="muted small">${esc(x.notes)}</span>` : ''}</li>`).join('')}</ul>`
-      : '<p class="muted">Inventário vazio.</p>'}
-    <p class="muted small">Peso carregado: ${c.carry?.weightLb ?? 0} lb (${c.carry?.weightKg ?? 0} kg) · sobrecarga a partir de ${c.carry?.encumberedLb ?? '—'} lb · empurrar/arrastar/levantar até ${c.carry?.pushDragLiftLb ?? '—'} lb</p>
+    <p class="muted small">🎒 Equipamentos, mochila e moedas ficam na aba <strong>🎒 Inventário</strong>.</p>
     ${appearanceLine(c) ? `<h4>🧍 Características físicas</h4><p>${esc(appearanceLine(c))}</p>` : ''}
     ${c.personality?.traits ? `<h4>🎭 Traços de personalidade</h4><p class="muted">${esc(c.personality.traits)}</p>` : ''}
     ${c.personality?.ideals ? `<h4>💡 Ideais</h4><p class="muted">${esc(c.personality.ideals)}</p>` : ''}
@@ -3314,6 +3395,7 @@ function renderNotifications() {
   const badge = document.getElementById('notifBadge');
   const panel = document.getElementById('notifPanel');
   const list = document.getElementById('notifList');
+  const clearBtn = document.getElementById('notifClearBtn');
   if (!bell || !badge || !panel || !list) return;
   const items = state?.notifications || [];
   const unread = items.filter((n) => !n.read).length;
@@ -3321,12 +3403,18 @@ function renderNotifications() {
   badge.textContent = unread > 9 ? '9+' : String(unread);
   bell.classList.toggle('has-unread', unread > 0);
   panel.hidden = !notifOpen;
+  if (clearBtn) clearBtn.disabled = !items.length;
   list.innerHTML = items.length ? items.map((n) => `<article class="notif-item ${n.read ? '' : 'unread'}">
     <strong>${esc(n.icon || '🔔')} ${esc(n.title || '')}</strong>
     <p>${esc(n.text || '')}</p>
     <time>${new Date(n.at || Date.now()).toLocaleString('pt-BR')}</time></article>`).join('')
     : '<p class="muted small">Nenhuma notificação ainda. Jogue: XP, level up, missão nova e criatura nova aparecem aqui.</p>';
 }
+document.getElementById('notifClearBtn')?.addEventListener('click', () => {
+  if (state) state.notifications = [];
+  renderNotifications();
+  send({ type: 'notifications_clear' });
+});
 document.getElementById('notifBell')?.addEventListener('click', () => {
   notifOpen = !notifOpen;
   renderNotifications();
