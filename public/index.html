@@ -2,17 +2,16 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=106">
+<link rel="stylesheet" href="/style.css?v=109">
 </head>
 <body>
 <!-- Notificações estilo celular: sino no canto superior direito -->
-<button id="notifBell" type="button" aria-label="Notificações" title="Notificações">🔔<span id="notifBadge" hidden>0</span></button>
+<button id="notifBell" type="button" hidden aria-expanded="false" aria-controls="notifPanel" aria-label="Notificações" title="Notificações">🔔<span id="notifBadge" hidden>0</span></button>
 <section id="notifPanel" hidden aria-label="Aba de notificações">
   <h3 class="serif">🔔 Notificações</h3>
-  <p class="muted small">XP, level up, missões novas e criaturas do seu bestiário — só suas, fora da narração.</p>
   <div class="row wrap"><button id="notifClearBtn" class="btn small" type="button">🧹 Limpar notificações</button></div>
   <div id="notifList"></div>
 </section>
@@ -38,7 +37,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.6</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.9</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -46,14 +45,13 @@
       <button id="modeJoin" class="tab" type="button">Entrar com código</button>
     </div>
     <label id="codeWrap" hidden>Código da sala <input id="roomCode" placeholder="Ex.: K7QX2P" style="text-transform:uppercase"></label>
-    <div class="row entry-tabs" role="tablist" aria-label="Como você entra">
-      <button id="entryAccount" class="tab active" type="button">🔐 Já tenho conta</button>
-      <button id="entrySignup" class="tab" type="button">✨ Criar conta</button>
+    <div class="row entry-tabs" aria-label="Como você entra">
+      <button id="entryAccount" class="tab active" type="button" aria-pressed="true">🔐 Já tenho conta</button>
+      <button id="entrySignup" class="tab" type="button" aria-pressed="false">✨ Criar conta</button>
     </div>
     <div id="accountForm">
       <label>🔐 Senha da ficha
         <input id="sheetPassword" type="password" autocomplete="current-password" maxlength="64" placeholder="Sua senha"></label>
-      <p class="muted small">O login só funciona se a sua conta já existir neste servidor. Entre com seu <strong>nome de jogador + senha</strong>: abre a tela <strong>👥 Meus personagens</strong>, com as fichas salvas na sua conta. Ainda não tem conta? Use <strong>✨ Criar conta</strong> aqui em cima — depois de criar, você importa ou cria seu personagem.</p>
       <div class="row wrap">
         <button id="accountSheetsBtn" class="btn gold" type="button">🔐 Entrar e ver meus personagens</button>
       </div>
@@ -61,7 +59,6 @@
     </div>
     <div id="signupForm" hidden>
       <h3 class="serif">✨ Criar conta</h3>
-      <p class="muted small">Primeiro a conta, depois o personagem: crie sua conta com o <strong>nome de jogador</strong> (acima) e uma senha. Assim que ela for salva, você escolhe <strong>📥 Importar ficha</strong> ou <strong>🧙 Criar personagem</strong> — ele fica vinculado a esta conta, e o login passa a funcionar.</p>
       <div class="grid2">
         <label>Crie sua senha (letras, números e símbolos)
           <input id="signupPassword" type="password" autocomplete="new-password" maxlength="64" placeholder="Ex.: Açúcar#2026!"></label>
@@ -72,12 +69,10 @@
         <button id="createAccountBtn" class="btn gold" type="button">✨ Criar minha conta</button>
       </div>
       <p class="muted small" id="signupStatus"></p>
-      <p class="muted small">⚠️ A hospedagem gratuita pode apagar os dados do servidor num reinício/redeploy. Se isso acontecer, a conta some junto (não é a sua senha): crie a conta de novo aqui e importe o backup da sua ficha salvo no computador.</p>
     </div>
     <div id="myCharactersScreen" hidden>
       <h3 class="serif">👥 Meus personagens</h3>
       <p class="muted small" id="myCharactersGreeting"></p>
-      <p class="muted small">Escolha com qual personagem quer continuar, baixe a ficha para guardar no computador, ou crie/importe outro personagem nesta mesma conta — sem login novo.</p>
       <p class="muted small" id="accountSheetsStatus"></p>
       <div id="accountSheetsList" class="my-characters-grid"></div>
       <div class="row wrap">
@@ -111,7 +106,7 @@
           <button id="importReadBtn" class="btn gold" type="button">🤖 Ler ficha com a IA</button>
           <p class="muted small" id="importStatus">Limite de 5 MB por arquivo. Depois da leitura, confira a prévia abaixo. 💾 Já salvou sua ficha no computador? Escolha o arquivo .json aqui para restaurar (foto, XP e inventário voltam juntos) e entre com seu nome e senha.</p>
         </div>
-        <h3>Prévia da ficha <span class="muted small">(editável — corrija antes de salvar)</span></h3>
+        <h3>Prévia da ficha</h3>
         <div class="grid2">
           <label>Nome <input id="ncName"></label>
           <label>Espécie <input id="ncSpecies" placeholder="Humano, Elfo, Dragonborn..."></label>
@@ -140,7 +135,7 @@
         <label>Background
           <textarea id="ncBackground" rows="3" placeholder="História e personalidade do personagem"></textarea></label>
         <label>Objetivo do personagem <input id="ncObjective" placeholder="O que ele quer alcançar na saga infinita?"></label>
-        <h3>📋 Detalhes completos da ficha <span class="muted small">(como na ficha do D&amp;D Beyond — confira e complete)</span></h3>
+        <h3>📋 Detalhes completos da ficha</h3>
         <div class="grid2">
           <label>Antecedente <input id="ncBackgroundName" placeholder="Acólito, Soldado, Sábio..."></label>
           <label>Alinhamento <input id="ncAlignment" placeholder="Neutro e Bom"></label>
@@ -186,7 +181,7 @@
           <label>Aliados e organizações <textarea id="ncAllies" rows="3"></textarea></label>
           <label>Notas adicionais <textarea id="ncNotes" rows="3"></textarea></label>
         </div>
-        <h3>🧍 Características físicas <span class="muted small">(opcional — escolha uma opção ou escreva a sua; o Mestre usa para narrar)</span></h3>
+        <h3>🧍 Características físicas</h3>
         <div class="grid2">
           <label>Idade <input id="ncApp-age" list="ncAppList-age" placeholder="Ex.: 25 anos"><datalist id="ncAppList-age"><option value="18 anos"><option value="25 anos"><option value="40 anos"><option value="100 anos"><option value="200 anos"></datalist></label>
           <label>Altura <input id="ncApp-height" list="ncAppList-height" placeholder="Ex.: 1,85 m"><datalist id="ncAppList-height"><option value="1,50 m"><option value="1,65 m"><option value="1,75 m"><option value="1,85 m"><option value="1,95 m"><option value="2,10 m"></datalist></label>
@@ -197,10 +192,8 @@
           <label>Pele <input id="ncApp-skin" list="ncAppList-skin" placeholder="Ex.: morena"><datalist id="ncAppList-skin"><option value="clara"><option value="morena"><option value="negra"><option value="bronzeada"><option value="pálida"><option value="acinzentada"><option value="escamas verdes"></datalist></label>
           <label>Marcas, cicatrizes e tatuagens <input id="ncApp-marks" list="ncAppList-marks" placeholder="Ex.: cicatriz no rosto"><datalist id="ncAppList-marks"><option value="cicatriz no rosto"><option value="tatuagem no braço"><option value="marca de nascença"><option value="barba longa"><option value="sem marcas"></datalist></label>
         </div>
-        <p class="muted small">Foto do personagem: use o botão “Colocar minha foto” abaixo.</p>
         <div class="import-box">
           <h3>🔐 Sua conta</h3>
-          <p class="muted small">Sua conta é o <strong>nome de jogador</strong> (acima) + esta senha. A conta e a ficha ficam salvas juntas:
           da próxima vez, entre com o mesmo nome e senha para retomar o personagem.</p>
           <div class="grid2">
             <label>Crie sua senha (letras, números e símbolos)
@@ -211,7 +204,7 @@
         </div>
       </div>
     <div class="photo-picker">
-      <img id="loginPhotoPreview" class="photo-preview" src="/aventureiro.svg" alt="Prévia da foto do seu personagem">
+      <img id="loginPhotoPreview" class="photo-preview" src="/cena-vila.jpg" alt="Prévia da foto do seu personagem">
       <div>
         <button id="loginPhotoBtn" class="btn gold" type="button">📷 Colocar minha foto</button>
         <button id="loginPhotoRemove" class="btn dark" type="button" hidden>Usar retrato padrão</button>
@@ -229,21 +222,20 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.6</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.9</span></p>
     </footer>
   </div>
 </section>
 
 <!-- MESA -->
 <main id="tableScreen" hidden>
-  <nav class="tabs" id="tabs">
-    <button data-tab="campanha" class="tab active">🎲 Jogo</button>
+  <nav class="tabs" id="tabs" aria-label="Abas da mesa">
+    <button data-tab="campanha" class="tab active" aria-current="page">🎲 Jogo</button>
     <button data-tab="mapa" class="tab">🗺️ Mapa</button>
     <button data-tab="personagens" class="tab">👥 Personagens</button>
     <button data-tab="inventario" class="tab">🎒 Inventário</button>
     <button data-tab="pet" class="tab">🐾 Pet</button>
     <button data-tab="combate" class="tab">⚔️ Combate</button>
-    <button data-tab="dados" class="tab">🎲 Dados</button>
     <button data-tab="levelup" class="tab">📈 Level Up</button>
     <button data-tab="config" class="tab">⚙️ Configurações</button>
   </nav>
@@ -266,7 +258,7 @@
 
     <div class="game-layout">
     <div class="card scene-board">
-      <h3>Quadro de cena <span class="muted small">imagem gerada pela IA do jogo conforme a história avança</span></h3>
+      <h3>Quadro de cena</h3>
       <figure class="scene-figure" id="sceneFigure">
         <img id="sceneImage" src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
         <div id="scenePortraits" class="scene-portraits" hidden></div>
@@ -282,10 +274,11 @@
     </div>
     <div class="game-side">
     <div id="orderBox" class="card" hidden></div>
-    <div id="turnBanner" class="turn-banner"></div>
+    <div id="turnBanner" class="turn-banner" aria-live="polite"></div>
+    <button id="votePassTurnBtn" class="btn gold vote-pass-turn" type="button" aria-pressed="false" aria-live="polite">🗳️ Votar para passar o turno (0/0)</button>
     <div class="card">
       <h3>🎙️ Narração do Mestre</h3>
-      <p id="narrationText" class="narration">Aguardando todos ficarem prontos…</p>
+      <p id="narrationText" class="narration" aria-live="polite">Aguardando todos ficarem prontos…</p>
       <div id="pendingTestBox"></div>
       <div class="row wrap">
         <button id="interruptBtn" class="btn dark" type="button">✋ Interromper e corrigir o Mestre</button>
@@ -299,27 +292,24 @@
           <button id="cancelCorrectionBtn" class="btn dark" type="button">Cancelar</button>
         </div>
         <p id="micCorrectStatus" class="muted small voice-status" aria-live="polite"></p>
-        <p class="muted small">A narração já parou. O Mestre reconhece, refaz a cena corrigida e guarda a correção na memória da campanha para não repetir o erro.</p>
       </div>
     </div>
     <div class="card">
       <h3>✍️ Sua ação (liberdade total)</h3>
-      <textarea id="actionText" rows="3" placeholder="Escreva o que SEU personagem faz — qualquer coisa: conversar, intimidar, lutar, chutar um goblin... O Mestre reage e pede o teste certo."></textarea>
+      <textarea id="actionText" rows="3" aria-label="Sua ação no jogo" placeholder="Escreva o que SEU personagem faz — qualquer coisa: conversar, intimidar, lutar, chutar um goblin... O Mestre reage e pede o teste certo."></textarea>
       <div class="row wrap">
         <button id="micActionBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
         <button id="sendActionBtn" class="btn gold">Enviar ação</button>
       </div>
       <p id="micActionStatus" class="muted small voice-status" aria-live="polite"></p>
       <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
-      <p class="muted small">🎤 Fale e o texto aparece na caixa para você revisar antes de enviar — o áudio não é gravado nem enviado, só o texto entra no jogo. Sugestões do Mestre são só sugestões — quem decide é você.</p>
     </div>
     </div>
     </div>
     <div class="card game-log"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
     <div class="card">
       <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
-      <p class="muted small">Interação livre: não consome seu turno e não pede rolagem. Ex.: “como funciona meu Foco?”, “o que ganho no próximo nível?”, “minha CA está certa?”</p>
-      <textarea id="askText" rows="2" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
+      <textarea id="askText" rows="2" aria-label="Pergunta para o Mestre" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
       <div class="row wrap">
         <button id="micAskBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
         <button id="askBtn" class="btn gold">Perguntar ao Mestre</button>
@@ -327,13 +317,17 @@
       <p id="micAskStatus" class="muted small voice-status" aria-live="polite"></p>
       <div id="dmAnswerBox" class="dm-answer"></div>
     </div>
+    <div class="card dice-window">
+      <h3>🎲 Dados</h3>
+      <div id="diceButtons" class="row wrap"></div>
+    </div>
   </section>
 
   <section data-panel="mapa" hidden>
     <div class="card world-map-card">
       <h3>🗺️ Mundo de Verkalis</h3>
       <p class="muted" id="mapIntro">A aventura começa em <strong>Pedra Alta</strong>, nas colinas verdes do sul de <strong>Mirendel</strong>. Toque no mapa para ampliar.</p>
-      <figure class="world-map-figure" id="worldMapFigure">
+      <figure class="world-map-figure" id="worldMapFigure" tabindex="0" role="button" aria-label="Mapa de Verkalis — Enter amplia ou reduz">
         <img id="worldMapGray" class="world-map-gray" src="/mapa-verkalis.jpg" alt="" aria-hidden="true">
         <img id="worldMap" class="world-map-color" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
         <span id="worldPins" class="world-pins"></span>
@@ -360,40 +354,33 @@
   </section>
 
   <section data-panel="combate" hidden>
-    <div id="combatTurnBanner" class="turn-banner">⚔️ Combate</div>
+    <div id="combatTurnBanner" class="turn-banner" aria-live="polite">⚔️ Combate</div>
+    <button id="votePassTurnBtnCombat" class="btn gold vote-pass-turn" type="button" aria-pressed="false" aria-live="polite">🗳️ Votar para passar o turno (0/0)</button>
     <div id="combatTargetSelector" class="target-selector card" hidden></div>
     <div id="baltazarShop" class="baltazar-book" hidden></div>
     <div id="captureBox" class="card" hidden></div>
     <div id="combatBox" class="card"></div>
     <div id="combatGuideBox" class="card"></div>
     <div class="card" id="combatActionCard">
-      <h3>✍️ Sua ação no combate <span class="muted small">(sem trocar de aba — escreva ou fale aqui)</span></h3>
-      <p id="combatNarrationText" class="narration"></p>
+      <h3>✍️ Sua ação no combate</h3>
+      <p id="combatNarrationText" class="narration" aria-hidden="true"></p>
       <div id="combatPendingTestBox"></div>
       <div id="combatActorTabs" class="combat-actor-tabs" hidden></div>
-      <textarea id="combatActionText" rows="3" placeholder="Ex.: golpe duplo no Goblin 1 / uso Curar Ferimentos no aliado / tento intimidar o chefe / bebo uma poção..."></textarea>
+      <textarea id="combatActionText" rows="3" aria-label="Sua ação no combate" placeholder="Ex.: golpe duplo no Goblin 1 / uso Curar Ferimentos no aliado / tento intimidar o chefe / bebo uma poção..."></textarea>
       <div class="row wrap">
         <button id="micCombatBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
         <button id="sendCombatActionBtn" class="btn gold" type="button">Enviar ação</button>
       </div>
       <p id="micCombatStatus" class="muted small voice-status" aria-live="polite"></p>
-      <p class="muted small">Toque num cartão do guia acima para preencher a ação, ajuste o alvo e envie. Inimigos, PV e registro ficam nesta mesma tela.</p>
     </div>
     <div class="card"><h3>📜 Registro do combate</h3><div id="combatLog" class="log"></div></div>
   </section>
 
-  <section data-panel="dados" hidden>
-    <div class="card">
-      <h3>🎲 Dados livres (resultado sincronizado para todos)</h3>
-      <div id="diceButtons" class="row wrap"></div>
-      <p class="muted">Toque num dado e veja ele rolar na tela de todo mundo.</p>
-    </div>
-  </section>
 
   <section data-panel="levelup" hidden><div id="xpGrantBox"></div><div id="levelCards" class="cards"></div></section>
 
   <section data-panel="config" hidden>
-    <h2 class="serif section-title">⚙️ Configurações <span class="muted small">Tudo que é ajuste fica aqui — a aba 🎲 Jogo fica só para jogar.</span></h2>
+    <h2 class="serif section-title">⚙️ Configurações</h2>
   <p class="roomline">Sala <strong id="roomCodeLabel"></strong> · você é <strong id="meLabel"></strong>
     <button id="copyInvite" class="btn dark small">Copiar convite</button>
     <button class="btn dark small danger leave-room-btn" type="button">🚪 Sair da sala</button></p>
@@ -404,28 +391,15 @@
     <h2 class="config-section">💾 Salvamentos de personagem e campanha</h2>
     <div id="configCampaignSlot"><div id="campaignBox" class="card campaign-box"></div></div>
     <h2 class="config-section">👑 Anfitrião</h2>
+    <div class="card"><h3>👑 Mesa do anfitrião</h3>
+      <div class="row wrap"><button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button></div>
+    </div>
     <div id="libraryBox" class="card"></div>
     <h2 class="config-section">🎲 Jogo e modo +18</h2>
     <div id="lobbyBox" class="card"></div>
-    <h2 class="config-section">🎙️ Voz e IA</h2>
-    <div class="card">
-      <h3>🎙️ Voz e narração</h3>
-      <p class="muted small">Gemini narra · Groq gera missões/reserva · Cloudflare imagens · Azure vozes (Júlio, Francisca, Antônio) · motor de regras decide os números.</p>
-      <div class="row wrap"><button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button></div>
-      <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
-      <div class="row wrap controls">
-        <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
-        <button id="skipNarrationBtn" class="btn dark">⏭ Pular narração</button>
-        <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
-        <button id="restartTableBtn" class="btn dark danger">↺ Reiniciar mesa</button>
-      </div>
-      <label class="sound-toggle"><input id="readPlayerActionsToggle" type="checkbox" checked> 🎙️ Narrador lê em voz alta a frase que o jogador escreveu, antes da reação do Mestre</label>
-      <p class="muted small">Vale para o seu aparelho: desligue aqui se não quiser ouvir a leitura da ação/fala digitada. A narração seguinte nunca sobrepõe a leitura.</p>
-    </div>
     <h2 class="config-section">🔊 Som</h2>
     <div class="card" id="soundCard">
       <h3>🎵 Ambientação sonora</h3>
-      <p class="muted small">Ambiente e efeitos no seu aparelho; o ambiente abaixa sozinho enquanto o Mestre narra. Volumes ficam salvos neste aparelho.</p>
       <label class="sound-toggle"><input id="soundEnabled" type="checkbox" checked> Ambientação e efeitos ligados</label>
       <label>🎙️ Volume da narração (voz do Mestre) <span id="narrationVolLabel"></span>
         <input id="narrationVolume" type="range" min="0" max="100" value="100"></label>
@@ -446,25 +420,53 @@
     <h2 class="config-section">🚪 Sair</h2>
     <div class="card" id="leaveRoomCard">
       <h3>🚪 Sair / minhas fichas</h3>
-      <p class="muted small">Sai para a tela inicial sem apagar nada: ficha, nível, XP, PV e foto ficam salvos. Para trocar/criar/apagar ficha, entre em <strong>🔐 Já tenho conta</strong> → <strong>👥 Minhas fichas</strong>.</p>
       <button id="leaveRoomBtn" class="btn dark danger leave-room-btn" type="button">🚪 Sair da sala e voltar à tela inicial</button>
+    </div>
+    <h2 class="config-section">🎙️ Voz e IA</h2>
+    <div class="card">
+      <h3>🎙️ Voz e narração</h3>
+      <div class="row wrap"><button id="testVoiceBtn" class="btn gold">Testar a voz do Mestre</button></div>
+      <div class="voice-box" id="voiceBox">Voz do Mestre: preparando…</div>
+      <div class="row wrap controls">
+        <button id="pauseBtn" class="btn dark">⏸ Pausar narração</button>
+        <button id="skipNarrationBtn" class="btn dark">⏭ Pular narração</button>
+        <button id="restartNarrationBtn" class="btn dark">↺ Reiniciar narração</button>
+      </div>
+      <label class="sound-toggle"><input id="readPlayerActionsToggle" type="checkbox" checked> 🎙️ Narrador lê em voz alta a frase que o jogador escreveu, antes da reação do Mestre</label>
     </div>
   </section>
 </main>
 <div id="travelOverlay" hidden></div>
 <div id="deathOverlay" hidden></div>
+<!-- Beta 1.0.9 (Gabriel): chat/narração recolhível no canto inferior
+     direito, disponível em TODAS as abas, igual ao relógio. -->
+<div id="chatDock" class="chat-dock" hidden>
+  <button id="chatDockToggle" class="chat-dock-toggle" type="button" aria-expanded="false" aria-controls="chatDockPanel" aria-label="Abrir chat e narração do Mestre">💬<span id="chatDockBadge" hidden>•</span></button>
+  <section id="chatDockPanel" class="chat-dock-panel" hidden aria-label="Chat e narração do Mestre">
+    <div class="chat-dock-head"><strong>🎙️ Narração do Mestre</strong>
+      <button id="chatDockClose" class="btn dark small" type="button" aria-label="Fechar chat">✕</button></div>
+    <p id="chatDockTurn" class="muted small" aria-live="polite"></p>
+    <p id="chatDockNarration" class="narration" aria-live="polite">Aguardando narração…</p>
+    <div id="chatDockPending"></div>
+    <textarea id="chatDockText" rows="2" aria-label="Sua ação (chat rápido, vale em qualquer aba)" placeholder="Escreva sua ação aqui — computa igual à tela principal…"></textarea>
+    <div class="row wrap">
+      <button id="chatDockSend" class="btn gold" type="button">Enviar ação</button>
+      <button id="chatDockVote" class="btn dark" type="button" aria-pressed="false">🗳️ Votar passar turno</button>
+    </div>
+  </section>
+</div>
 <div id="astroClock" class="astro-clock" hidden aria-label="Relógio astronômico da saga"></div>
 
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
-<div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel"></p></div>
-<div id="toast" hidden></div>
-<script src="/creator-sound.js?v=9"></script>
-<script src="/app.js?v=106"></script>
+<div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel" role="status"></p></div>
+<div id="toast" hidden role="status"></div>
+<script src="/creator-sound.js?v=109"></script>
+<script src="/app.js?v=109"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.0.6</span>
+    <span class="game-version" data-game-version>Beta 1.0.9</span>
   </footer>
 </body>
 </html>

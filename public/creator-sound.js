@@ -155,8 +155,13 @@
   // antiga — harpa dedilhada em ré menor, baixo curto e sino raro — sem
   // copiar melodia de nenhum jogo. Toca baixo, no canal de ambiente, e
   // abaixa junto durante a narração (duck).
-  const EPIC_THEME = [293.66,0,440,587.33, 523.25,0,440,349.23, 293.66,0,440,587.33, 698.46,587.33,523.25,440,
-    349.23,0,523.25,698.46, 659.25,0,523.25,440, 392,0,493.88,587.33, 523.25,440,349.23,0];
+  // Clima de moinho/tempestade: arpejo circular em ré menor, notas
+  // subindo e descendo como pás girando — composição ORIGINAL da mesa,
+  // sem copiar melodia protegida de nenhum jogo.
+  const EPIC_THEME = [293.66,349.23,440,587.33, 440,349.23,293.66,349.23,
+    261.63,349.23,440,523.25, 440,349.23,261.63,349.23,
+    233.08,293.66,349.23,466.16, 349.23,293.66,233.08,293.66,
+    220,277.18,329.63,440, 329.63,277.18,220,277.18];
   const EPIC_BASS = [73.42,0,0,0, 87.31,0,0,0, 73.42,0,0,0, 98,0,87.31,0,
     87.31,0,0,0, 82.41,0,0,0, 98,0,0,0, 73.42,0,0,0];
   function epicMusicStep() {
@@ -174,7 +179,7 @@
     if (ambienceTimer) return;
     ambienceStep();
     ambienceTimer = setInterval(ambienceStep, 2600);
-    if (!musicTimer) { epicMusicStep(); musicTimer = setInterval(epicMusicStep, 430); }
+    if (!musicTimer) { epicMusicStep(); musicTimer = setInterval(epicMusicStep, 360); }
   }
   function stopAmbience() {
     if (ambienceTimer) clearInterval(ambienceTimer);
@@ -630,6 +635,34 @@
     saveSoundSettings();
   }
   document.addEventListener('pointerdown', () => { if (soundSettings.enabled) startAmbience(); }, { once: true });
+  // Beta 1.0.9 (Gabriel): botão 🔊 do bestiário SEMPRE emite som ao clicar
+  // — áudio novo a cada clique, volume garantido mesmo com efeitos baixos
+  // ou som ambiente desligado (clique explícito = quer ouvir).
+  const BESTIARY_SOUND_FILES = {
+    ...Object.fromEntries(Object.entries(PET_SOUND_PROFILES).map(([id, pr]) => [id, pr.file])),
+    cobra: '/sons/serpente.mp3', falcao: '/sons/gaviao.mp3',
+    'monstro-dragao': '/sons/monstro-dragao.mp3',
+    'monstro-basilisco': '/sons/monstro-basilisco.mp3',
+    'monstro-lobisomem': '/sons/monstro-lobisomem.mp3',
+    'monstro-ogro': '/sons/monstro-ogro.mp3',
+    'monstro-morto-vivo': '/sons/monstro-morto-vivo.mp3',
+    'pain-goblin': '/sons/monstro-ogro.mp3',
+    baltazar: '/sons/ataque-magia.mp3',
+  };
+  function playBestiarySound(id) {
+    const file = BESTIARY_SOUND_FILES[id] || '/sons/monstro-ogro.mp3';
+    try {
+      const audio = new Audio(file);
+      audio.preload = 'auto';
+      audio.volume = 0.95;
+      const played = audio.play();
+      if (played && played.catch) played.catch(() => {
+        try { window.dispatchEvent(new CustomEvent('mesa-pet-sound-error',
+          { detail: { speciesId: id, file: file.replace(/^\//, '') } })); } catch {}
+      });
+      return true;
+    } catch { return false; }
+  }
   window.MesaSound = {
     settings: soundSettings,
     narrationVolume: () => clamp(soundSettings.narration, 0, 1),
@@ -639,6 +672,7 @@
     observeState,
     effect: playEffect,
     pet: playPetSound,
+    bestiary: playBestiarySound,
     petSounds: PET_SOUND_PROFILES,
     duck: (on) => { ducked = !!on; applySoundLevels(); },
     bindSettings: bindSoundSettings,

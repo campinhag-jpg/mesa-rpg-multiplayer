@@ -1202,3 +1202,153 @@ main .muted{color:#5a3d1c}
 /* Beta 1.0.5: limpar notificações */
 #notifClearBtn{margin:2px 0 4px}
 #notifClearBtn:disabled{opacity:.45;cursor:default}
+
+/* Beta 1.0.7 (Gabriel): fonte do relógio/clima legível — tinta escura no
+   pergaminho do clima, clara no painel escuro da viagem; encaixe celular. */
+.astro-clock .weather-vintage{color:#2e1a08}
+.astro-clock .weather-vintage strong{color:#6e1420;font-size:.92rem}
+.astro-clock .weather-vintage span,.astro-clock .weather-hours{color:#2e1a08;font-weight:600}
+.astro-clock .fast-travel-list .muted{color:#f3e2b3}
+.weather-pin{color:#4a2c10}
+.astro-dial.day .astro-zodiac{color:#5c2e1a;font-weight:700}
+.astro-clock.phase-sunset .astro-clock-toggle,.astro-clock.phase-night .astro-clock-toggle{text-shadow:0 1px 3px rgba(0,0,0,.7)}
+.scene-portrait figcaption{text-shadow:0 1px 4px rgba(0,0,0,.85)}
+::placeholder{color:#6f5a3d;opacity:1}
+.astro-clock.open{padding-right:2.4rem}
+@media(max-width:640px){
+  .astro-clock.open{flex-direction:column;align-items:stretch;width:min(92vw,360px);max-height:calc(100dvh - 8rem)}
+  .astro-dial{margin:0 auto}
+  .astro-info{min-width:0}
+  .fast-travel-list{max-width:none}
+}
+.bestiary-book .char-search-row .muted{color:#ffe9a8;font-weight:700}
+
+/* Beta 1.0.8: encaixe/acessibilidade */
+input[type=checkbox],input[type=radio]{width:auto!important;padding:0!important}
+input,textarea,select{font-size:16px}
+#deathOverlay,#travelOverlay{z-index:1300}
+#deathOverlay>*,#travelOverlay>*{max-height:calc(100dvh - 2rem);overflow:auto}
+.btn.small{min-height:40px}
+.backpack-slot{cursor:pointer}
+.backpack-slot:focus-visible{outline:3px solid #b8860b;outline-offset:2px}
+
+
+/* Beta 1.0.9: barrinha discreta de fome (saciedade) perto dos PV.
+   Cheia/verde = saciado; esvazia e avermelha conforme a fome sobe. */
+.hunger-wrap{display:inline-flex;align-items:center;gap:.28rem;vertical-align:middle;white-space:nowrap}
+.hunger-wrap.compact{gap:.18rem}
+.hunger-icon{font-size:.82em;line-height:1}
+.hungerbar{display:inline-block;width:52px;height:7px;background:#d8c08a;border:1px solid #8a6a35;
+  border-radius:99px;overflow:hidden;vertical-align:middle}
+.hunger-wrap.compact .hungerbar{width:40px;height:6px}
+.hungerbar i{display:block;height:100%;border-radius:99px;transition:width .35s ease}
+.hungerbar.hunger-full i{background:linear-gradient(90deg,#5d8a38,#8fbf57)}
+.hungerbar.hunger-peckish i{background:linear-gradient(90deg,#b8860b,#e8bd63)}
+.hungerbar.hunger-hungry i{background:linear-gradient(90deg,#c96a1b,#e8943a)}
+.hungerbar.hunger-starving i{background:linear-gradient(90deg,#7a1420,#c1272d)}
+.hunger-label{font-size:.86em;font-weight:700;color:#5a3d1c}
+@media(max-width:640px){.hungerbar{width:44px}.hunger-wrap.compact .hungerbar{width:34px}}
+@media(prefers-reduced-motion:reduce){.hungerbar i{transition:none}}
+
+/* Beta 1.0.9: celular sem pilha de abas comendo a tela */
+@media(max-width:640px){
+  .tabs{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;padding-right:3.4rem}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:0 0 auto;min-width:max-content}
+  .scene-board{position:static}
+  #toast{bottom:5.8rem}
+}
+
+/* Beta 1.0.9 (Gabriel): cards de personagem menores, mais cabem sem rolagem */
+.my-characters-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:8px 0}
+.my-character-card{padding:8px;border-radius:12px}
+.my-character-card img{width:72px;height:72px;margin-bottom:5px}
+.my-character-card h4{font-size:.95rem;margin:.1rem 0}
+.my-character-card p{margin:.2rem 0;font-size:.86rem}
+.char-card{padding:.8rem .9rem}
+.char-card .char-portrait{max-height:min(34vh,300px)}
+.char-card,.char-row-detail,.char-sheet{font-size:.9rem;line-height:1.38}
+.coins-line{font-size:1.02rem;background:rgba(201,151,63,.14);border:1px solid rgba(176,141,79,.55);
+  border-radius:10px;padding:.45rem .6rem}
+@media(max-width:640px){.my-characters-grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
+  .my-character-card img{width:60px;height:60px}}
+
+/* Beta 1.0.9: votação para passar turno + acessibilidade fina */
+.vote-pass-turn{display:block;width:100%;margin:.45rem 0;font-weight:800}
+.vote-pass-turn[aria-pressed="true"]{outline:3px solid #5d8a38;outline-offset:1px}
+:focus-visible{outline:3px solid #7a4a12;outline-offset:2px}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* Beta 1.0.9 (Gabriel): chat/narração recolhível canto inferior direito */
+.chat-dock{position:fixed;right:.7rem;bottom:.7rem;z-index:65;font-family:Georgia,serif}
+.chat-dock-toggle{width:56px;height:56px;border-radius:50%;border:2px solid #c9a227;cursor:pointer;
+  background:linear-gradient(160deg,#2b1a3e,#17102a);color:#f3e2b3;font-size:1.5rem;
+  box-shadow:0 8px 22px rgba(0,0,0,.45);position:relative}
+.chat-dock-toggle span{position:absolute;top:2px;right:6px;color:#e8bd63;font-size:1.1rem}
+.chat-dock-panel{position:absolute;right:0;bottom:64px;width:min(360px,92vw);max-height:min(70vh,560px);
+  overflow:auto;background:linear-gradient(180deg,#fbf2d8,#f0dcb2);border:2px solid #b08d4f;
+  border-radius:16px;padding:.8rem;box-shadow:0 14px 34px rgba(0,0,0,.4);color:var(--ink)}
+.chat-dock-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+.chat-dock-panel textarea{width:100%;box-sizing:border-box}
+@media(max-width:640px){.chat-dock-toggle{width:50px;height:50px}.chat-dock-panel{width:min(330px,94vw)}}
+
+/* Beta 1.0.9 (Gabriel): aba Configurações sem corte, mochila legível */
+.tabs{flex-wrap:wrap!important;overflow-x:visible!important}
+.tab{flex:1 1 104px;min-width:0;white-space:normal;font-size:.92rem;padding:.6rem .35rem}
+section[data-panel="config"]{max-width:100%;overflow-x:hidden}
+section[data-panel="config"] .card{max-width:100%;overflow-wrap:break-word}
+.backpack-grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));max-width:100%}
+.backpack-slot{min-height:92px;padding:6px}
+.backpack-name{font-size:.8rem!important;line-height:1.2;word-break:break-word;overflow-wrap:anywhere}
+.backpack-icon{font-size:1.35rem}
+.equip-slot strong{word-break:break-word;overflow-wrap:anywhere}
+@media(max-width:640px){.backpack-grid{grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}
+  .tab{flex:1 1 30%;font-size:.88rem}}
+
+/* Beta 1.0.9 (Gabriel): quinas alinhadas retinhas, espaço otimizado */
+.card,.login-card,.my-character-card,.guide-card,.save-row,.feature,.choice-card,
+.monster,.char-choice,.equip-slot,.backpack-grid,.backpack-slot,.attr-box,.notice,
+.btn,.tab,input,textarea,select,.chat-dock-panel,.bestiary-card,.party-box{
+  border-radius:4px!important}
+.card,.login-card{padding:.75rem .85rem}
+main{padding-left:.45rem;padding-right:.45rem}
+.collapsible-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+.collapse-toggle{flex:none}
+/* Bestiário cabendo na tela */
+.bestiary{max-width:100%;overflow-x:hidden}
+.bestiary-spread{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.bestiary-art{max-height:min(52vh,460px);object-fit:contain;width:100%}
+.bestiary-desc{font-size:.94rem;line-height:1.45}
+@media(max-width:640px){.bestiary-spread{grid-template-columns:minmax(0,1fr)}
+  .bestiary-art{max-height:42vh}}
+
+/* Beta 1.0.9 final (Gabriel): sem legendas no quadro, ícones alinhados,
+   imagens cabendo na tela, campanha menor, anúncio menor à direita */
+.scene-portrait figcaption{background:none;padding:.25rem;text-align:right}
+.scene-portrait img{width:100%;height:100%;max-height:min(46vh,420px);object-fit:cover;object-position:center 22%}
+.pet-portrait img{object-position:center 35%;image-rendering:auto}
+.btn,.tab{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;text-align:center;vertical-align:middle}
+section[data-panel="personagens"]{max-width:100%;overflow-x:hidden}
+section[data-panel="personagens"] *{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.my-character-card{overflow:hidden}
+.world-map-figure img,.bestiary-art,.scene-portrait img{max-width:100%}
+.world-map-figure{max-height:min(72vh,640px);overflow:hidden}
+.world-map-figure img{width:100%;height:100%;object-fit:contain}
+.game-header{padding:.45rem .7rem;margin-bottom:.5rem;font-size:.92rem}
+.game-header .seal{font-size:.72rem}
+.mission-box{padding:6px 8px;margin-top:6px;font-size:.92rem}
+.turn-banner{font-size:.95rem;padding:.55rem .7rem;margin:.4rem 0 .4rem auto;max-width:520px;text-align:left}
+
+/* Beta 1.0.9: aba Combate menor e organizada */
+section[data-panel="combate"] .card{padding:.55rem .7rem;margin-bottom:.5rem}
+section[data-panel="combate"] h3{margin:.2rem 0 .4rem;font-size:1rem}
+.guide-grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.45rem}
+.guide-card{padding:.5rem;font-size:.86rem}
+#combatActionCard{border:2px solid var(--gold);margin-top:.6rem}
+
+/* Beta 1.0.9 guilda: ícones redondos dos membros */
+.guild-members{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0}
+.guild-member{display:flex;flex-direction:column;align-items:center;gap:2px;width:56px;text-align:center}
+.guild-member img,.guild-member-fallback{width:48px;height:48px;border-radius:50%!important;object-fit:cover;border:2px solid #b8860b;display:grid;place-items:center;background:#f3e5c3;font-size:22px}
+.guild-member small{font-size:.72rem;overflow-wrap:anywhere}

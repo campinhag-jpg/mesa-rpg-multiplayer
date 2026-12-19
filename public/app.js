@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.0.6';
+const GAME_VERSION = 'Beta 1.0.9';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -209,6 +209,8 @@ function setEntryMode(m) {
   entryMode = m;
   $('#entryAccount').classList.toggle('active', m === 'account');
   $('#entrySignup').classList.toggle('active', m === 'signup');
+  $('#entryAccount').setAttribute('aria-pressed', String(m === 'account'));
+  $('#entrySignup').setAttribute('aria-pressed', String(m === 'signup'));
   $('#accountForm').hidden = m !== 'account';
   $('#signupForm').hidden = m !== 'signup';
   $('#creatorForm').hidden = m !== 'create';
@@ -363,7 +365,7 @@ async function createAccount() {
     accountSheetsCache = j.sheets || [];
     selectedAccountCharId = null; accountSheetAction = null; replaceAccountCharId = null;
     entryMode = 'account';
-    $('#entryAccount').classList.add('active'); $('#entrySignup').classList.remove('active');
+    $('#entryAccount').classList.add('active'); $('#entrySignup').classList.remove('active'); $('#entryAccount').setAttribute('aria-pressed','true'); $('#entrySignup').setAttribute('aria-pressed','false');
     showMyCharacters();
     $('#accountSheetsStatus').textContent =
       'Conta criada e salva ✅ Agora importe sua ficha ou crie seu personagem — ele fica vinculado a esta conta, e da próxima vez o login recupera tudo sem reimportar.';
@@ -646,7 +648,7 @@ function onMessage(m) {
     a.href = URL.createObjectURL(blob); a.download = m.filename || 'fichas-mesa-rpg.json';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast(m.type === 'my_character_export'
-      ? '💾 Sua ficha foi salva no computador! Para restaurar depois: tela inicial → Importar ficha → escolha esse arquivo.'
+      ? '💾 Sua ficha foi baixada! Para restaurar: tela inicial → Importar ficha → escolha esse JSON.'
       : '💾 Backup das fichas baixado! Guarde esse arquivo JSON.');
   }
   if (m.type === 'characters_imported') toast(`💾 ${m.count} ficha(s) restaurada(s) do backup!`);
@@ -668,6 +670,7 @@ function onMessage(m) {
     alert(`🔐 Senha temporária da ficha de ${m.name}:\n\n${m.tempPassword}\n\nPasse para o dono da ficha. Ela aparece só agora, uma única vez.`);
   if (m.type === 'narration') { const wait = Math.max(0, 1150 - (Date.now() - (window.__lastDiceAt || 0))); setTimeout(() => playNarration(m.narration), wait); }
   if (m.type === 'dice') { if (narrationPlaying) window.__heldDice = m.dice; else animateDice(m.dice); }
+  if (m.type === 'clock' && state?.scene?.clock) { Object.assign(state.scene.clock, m.clock); renderAstroClock(); } // Beta 1.0.9: 1 min do jogo a cada 2s reais
   if (m.type === 'control') applyControl(m);
 }
 
@@ -782,6 +785,26 @@ function stopVoice() { deviceSpeechSeq += 1; try { speechSynthesis.cancel(); } c
 const narrationQueue = [];
 const playedNarrationIds = new Set(); // mesma narração nunca toca 2x (reenvio/reconexão)
 let narrationPlaying = false, narrationTimer = null, currentNarration = null;
+let playerSpeaking = false; // Beta 1.0.9: Mestre não interrompe o jogador falando no microfone
+function pauseNarrationForPlayer() {
+  playerSpeaking = true;
+  try { speechSynthesis.pause(); } catch {}
+  if (audioEl && !audioEl.paused) audioEl.pause();
+  clearTimeout(narrationTimer); narrationTimer = null; // final não corta: timer segura
+}
+function resumeNarrationAfterPlayer() {
+  playerSpeaking = false;
+  setTimeout(() => {
+    if (playerSpeaking) return;
+    try { speechSynthesis.resume(); } catch {}
+    if (audioEl && audioEl.paused && narrationPlaying) audioEl.play().catch(() => {});
+    if (narrationPlaying && currentNarration) {
+      clearTimeout(narrationTimer);
+      narrationTimer = setTimeout(finishNarration,
+        (currentNarration.durationMs || Math.max(3000, currentNarration.text.length * 80)) + 9000);
+    } else playNextNarration();
+  }, 900); // respiro depois que o jogador termina de falar
+}
 function playNarration(n, force = false) {
   if (!n) return;
   // Servidor manda texto já e áudio depois (mesmo id): funde no objeto atual
@@ -810,6 +833,7 @@ function readPlayerActionsEnabled() {
   try { return localStorage.getItem('mesaReadPlayerActions') !== '0'; } catch { return true; }
 }
 function playNextNarration() {
+  if (playerSpeaking) { setTimeout(playNextNarration, 600); return; } // espera o jogador terminar
   if (narrationPlaying || !narrationQueue.length) return;
   const n = narrationQueue.shift();
   if (n.kind === 'player-action' && !readPlayerActionsEnabled()) { playNextNarration(); return; }
@@ -819,8 +843,9 @@ function playNextNarration() {
   currentNarration = n;
   playedNarrationIds.add(n.id);
   $('#narrationText').textContent = n.text;
+  const dockN = document.getElementById('chatDockNarration'); if (dockN) dockN.textContent = n.text;
   const delay = Math.max(0, (n.startedAt || Date.now()) - Date.now());
-  const maxMs = delay + (n.durationMs || Math.max(3000, n.text.length * 80)) + 2500;
+  const maxMs = delay + (n.durationMs || Math.max(3000, n.text.length * 80)) + 9000; // Beta 1.0.9: narração não corta o final
   narrationTimer = setTimeout(finishNarration, maxMs); // rede de segurança
   setTimeout(() => {
     if (currentNarrationId !== n.id) return;
@@ -896,6 +921,38 @@ $('#restartTableBtn').onclick = () => { if (confirm('Reiniciar a mesa para todos
 $('#skipNarrationBtn').onclick = () => send({ type:'skip_narration' });
 // Interromper e corrigir o Mestre: para a voz na hora (neste aparelho e,
 // pelo servidor, em todos) e abre a caixa de correção.
+{
+  const dockToggle = document.getElementById('chatDockToggle');
+  const dockPanel = document.getElementById('chatDockPanel');
+  const setDock = (open) => { if (!dockPanel || !dockToggle) return;
+    dockPanel.hidden = !open;
+    dockToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    dockToggle.setAttribute('aria-label', open ? 'Fechar chat e narração' : 'Abrir chat e narração do Mestre');
+    if (open) document.getElementById('chatDockText')?.focus(); };
+  if (dockToggle) dockToggle.onclick = () => setDock(dockPanel.hidden);
+  const dockClose = document.getElementById('chatDockClose');
+  if (dockClose) dockClose.onclick = () => setDock(false);
+  const dockSendBtn = document.getElementById('chatDockSend');
+  if (dockSendBtn) dockSendBtn.onclick = () => {
+    const box = document.getElementById('chatDockText');
+    const t = box?.value.trim(); if (!t) { toast('Escreva sua ação primeiro.'); return; }
+    send({ type: 'action', text: t }); box.value = '';
+  };
+  const dockText = document.getElementById('chatDockText');
+  if (dockText) dockText.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); dockSendBtn?.click(); }
+  });
+  const dockVoteBtn = document.getElementById('chatDockVote');
+  if (dockVoteBtn) dockVoteBtn.onclick = () => send({ type: 'vote_pass_turn' });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && dockPanel && !dockPanel.hidden) setDock(false);
+  });
+}
+setInterval(() => { try { send({ type: 'ping' }); } catch {} }, 20000);
+for (const id of ['votePassTurnBtn', 'votePassTurnBtnCombat']) {
+  const vb = document.getElementById(id);
+  if (vb) vb.onclick = () => send({ type: 'vote_pass_turn' });
+}
 $('#interruptBtn').onclick = () => {
   stopVoice(); narrationQueue.length = 0; narrationPlaying = false; clearTimeout(narrationTimer);
   send({ type:'interrupt_narration' });
@@ -976,7 +1033,7 @@ function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, s
       listening = true; activeRecognition = recognition; lastError = '';
       btn.classList.add('recording'); btn.textContent = '⏹️ Parar';
       setStatus('🎤 Ouvindo… fale agora. O texto aparece na caixa; toque em Parar e revise antes de enviar.');
-      if (typeof stopVoice === 'function') stopVoice(); // não captar a narração do Mestre
+      pauseNarrationForPlayer(); // Mestre pausa e espera o jogador, sem interromper nem captar a narração
     };
     recognition.onresult = (ev) => {
       let interim = '';
@@ -1012,6 +1069,7 @@ function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, s
       // quer falar — reinicia sem ele precisar tocar de novo.
       if (wantListening && !lastError) { try { startOnce(); return; } catch {} }
       wantListening = false;
+      resumeNarrationAfterPlayer();
       btn.classList.remove('recording'); btn.textContent = '🎤 Falar';
       if (wasListening && !lastError) setStatus(box.value.trim()
         ? '🎤 Pronto! Revise o texto na caixa e toque em enviar.'
@@ -1176,9 +1234,20 @@ document.querySelectorAll('.config-section').forEach((h) => {
   btn.onclick = (e) => { e.stopPropagation(); toggle(); };
   h.onclick = toggle;
 });
-document.querySelectorAll('#tabs .tab').forEach((b) => b.onclick = () => {
-  document.querySelectorAll('#tabs .tab').forEach((x) => x.classList.toggle('active', x === b));
-  document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
+const mainTabs = [...document.querySelectorAll('#tabs .tab')];
+mainTabs.forEach((b, i) => {
+  b.onclick = () => {
+    mainTabs.forEach((x) => { x.classList.toggle('active', x === b);
+      if (x === b) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
+    document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
+  };
+  b.onkeydown = (e) => { // Beta 1.0.9: setas navegam entre abas
+    if (!['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return;
+    e.preventDefault();
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? mainTabs.length - 1
+      : (i + (e.key === 'ArrowRight' ? 1 : -1) + mainTabs.length) % mainTabs.length;
+    mainTabs[j].focus(); mainTabs[j].click();
+  };
 });
 // Zoom do mapa-múndi: tocar amplia (rolável), tocar de novo volta.
 const worldFigure = $('#worldMapFigure');
@@ -1296,6 +1365,8 @@ function shortCharName(name) {
 }
 function currentCharId() {
   if (!state) return null;
+  // Vez autoritativa do servidor (Beta 1.0.9): exibição nunca troca a vez.
+  if (state.turnCharId !== undefined && state.turnCharId !== null) return state.turnCharId;
   return state.combat ? state.combat.order[state.combat.idx]?.charId : state.turnOrder[state.turnIdx];
 }
 
@@ -1426,7 +1497,9 @@ function partyHtml(myPlayer) {
   const companions = state?.story?.companions || [];
   const isLeader = party && party.leaderId === myCharId;
   const memberNames = party ? party.memberIds.map((id) => state.characters[id]?.name || id).join(', ') : '';
-  return `<section class="card party-box"><h3>👥 Grupo (party)</h3>
+  return `<section class="card party-box"><h3 class="collapsible-head">👥 Grupo (party)
+    <button class="btn dark small collapse-toggle" type="button" data-party-toggle="1" aria-expanded="${partyOpen}">${partyOpen ? '▾ fechar' : '▸ abrir'}</button></h3>
+    <div class="party-body" ${partyOpen ? '' : 'hidden'}>
     ${party ? `<p>Dono do grupo: <strong>${esc(state.characters[party.leaderId]?.name || '')}</strong> · Membros: ${esc(memberNames)}${party.npcIds?.length ? ` · NPCs: ${party.npcIds.map((id) => esc(companions.find((c) => c.id === id)?.short || id)).join(', ')}` : ''}. Quando o dono viaja, leva todos juntos.</p>`
       : '<p class="muted">Você está solo, sem party. Convide jogadores ou NPCs companheiros para viajar juntos.</p>'}
     <div class="row wrap">
@@ -1438,7 +1511,6 @@ function partyHtml(myPlayer) {
         : `<button class="btn small" type="button" data-party-invite="${esc(c.id)}">Convidar ${esc(c.short)} (NPC)</button>`).join('')}
       ${party ? '<button class="btn dark small" type="button" data-party-leave="1">Sair do grupo</button>' : ''}
     </div>
-    <p class="muted small">Viagem do dono é bloqueada se alguém estiver comprando/interagindo — dá para encerrar a interação/fechar a loja e viajar mesmo assim.</p>
     ${state?.story?.wanted ? `<div class="wanted-poster" role="alert"><strong>📜 PROCURADO</strong>
       ${state.story.wanted.photo ? `<img src="${esc(state.story.wanted.photo)}" alt="Foto de ${esc(state.story.wanted.name)}">` : ''}
       <span>${esc(state.story.wanted.name)} — ${esc(state.story.wanted.reason)}. Multa ${state.story.wanted.fine} po ou some no dia ${state.story.wanted.expiresDay}. Guardas/caçadores/ladrões de olho!</span>
@@ -1448,22 +1520,29 @@ function partyHtml(myPlayer) {
       <button class="btn small" type="button" data-guild-suggest="1">✍️ Sugerir nome da guilda</button>
       ${Object.keys(state?.story?.guildVote?.suggestions || {}).map((n) => `<button class="btn small" type="button" data-guild-vote="${esc(n)}">🗳️ Votar: ${esc(n)}</button>`).join('')}
     </div>
-    ${state?.story?.guild ? `<p><strong>${esc(state.story.guild.name)}</strong> · salário ${state.story.guild.salary} po/semana por membro · ouro e XP divididos igualmente entre os membros para uparem juntos.</p>
-      <button class="btn gold small" type="button" data-guild-mission="1">🏰 Missão da guilda</button>`
-      : `<p class="muted small">Formem uma guilda com os amigos presentes: missões próprias, salário semanal e ouro/XP divididos igualmente (em quatro, divide em quatro).</p>
-      <button class="btn gold small" type="button" data-guild-create="1">🏰 Formar guilda com quem está presente</button>`}
-  </section>`;
+    ${state?.story?.guild ? `<p><strong>🏰 ${esc(state.story.guild.name)}</strong>${state.story.guild.memberIds?.includes(me?.charId) ? ' · ✅ <strong>Você está na guilda</strong>' : ''} · salário ${state.story.guild.salary} po/missão por membro · ouro e XP divididos igualmente.</p>
+      <div class="guild-members">${(state.story.guild.memberIds || []).map((id) => { const mc = (state.characters || []).find((x) => x.id === id); return mc ? `<span class="guild-member" title="${esc(mc.name)}">${mc.photo ? `<img src="${esc(mc.photo)}" alt="">` : '<span class="guild-member-fallback">🧑</span>'}<small>${esc(mc.name.split(' ')[0])}</small></span>` : ''; }).join('')}</div>
+      <p class="small"><strong>Jogadores presentes:</strong> ${present.map((c) => esc(c.name)).join(', ') || '—'}</p>
+      <div class="row wrap">${present.filter((c) => !state.story.guild.memberIds?.includes(c.id)).map((c) => `<button class="btn gold small" type="button" data-guild-invite="${esc(c.id)}">🏰 Convidar ${esc(c.name)} p/ guilda (sino)</button>`).join('')}
+      <button class="btn gold small" type="button" data-guild-mission="1">🏰 Missão da guilda</button></div>`
+      : `<button class="btn gold small" type="button" data-guild-create="1">🏰 Formar guilda com quem está presente</button>`}
+    </div></section>`;
 }
 document.addEventListener('click', (e) => {
+  const plu = e.target.closest?.('[data-pet-level-up]');
+  if (plu) { send({ type: 'pet_level_up', characterId: plu.dataset.petLevelUp }); return; }
   const inv = e.target.closest?.('[data-party-invite]');
   if (inv) { send({ type: 'party_invite', targetId: inv.dataset.partyInvite }); return; }
   const kick = e.target.closest?.('[data-party-kick]');
   if (kick) { send({ type: 'party_kick', targetId: kick.dataset.partyKick }); return; }
   if (e.target.closest?.('[data-party-leave]')) send({ type: 'party_leave' });
-  if (e.target.closest?.('[data-guild-create]')) { const name = prompt('Nome da guilda:', 'Guilda dos Amigos'); if (name) send({ type: 'guild_create', name }); }
+  if (e.target.closest?.('[data-guild-create]')) { const name = prompt('Nome da guilda (mínimo 2 letras, pelo menos 2 jogadores presentes):', 'Guilda dos Amigos'); if (name && name.trim().length >= 2) send({ type: 'guild_create', name: name.trim() }); else if (name) toast('Nome da guilda precisa de pelo menos 2 letras.'); }
   if (e.target.closest?.('[data-guild-mission]')) send({ type: 'guild_mission' });
   if (e.target.closest?.('[data-pay-fine]')) send({ type: 'pay_fine' });
   if (e.target.closest?.('[data-guild-suggest]')) { const name = prompt('Sugira um nome para a guilda (todos votam):'); if (name) send({ type: 'guild_suggest', name }); }
+  const ga = e.target.closest?.('[data-guild-accept]'); if (ga) { send({ type: 'guild_invite_accept', notifId: ga.dataset.guildAccept }); return; }
+  const gr = e.target.closest?.('[data-guild-refuse]'); if (gr) { send({ type: 'guild_invite_refuse', notifId: gr.dataset.guildRefuse }); return; }
+  const gi = e.target.closest?.('[data-guild-invite]'); if (gi) { send({ type: 'guild_invite', targetId: gi.dataset.guildInvite }); return; }
   const gv = e.target.closest?.('[data-guild-vote]');
   if (gv) send({ type: 'guild_vote', name: gv.dataset.guildVote });
 });
@@ -1473,6 +1552,43 @@ function scheduleRender() { // Beta 1.0.4: junta renders seguidos num só (perfo
   if (renderQueued) return; renderQueued = true;
   requestAnimationFrame(() => { renderQueued = false; render(); });
 }
+
+// Beta 1.0.9: render a cada estado NÃO apaga digitação/escolha do jogador.
+// Guarda valores, checkboxes, radios, <details> abertos e foco da caixa e
+// restaura depois de reconstruir (Configurações, Level Up, sala de espera).
+function preserveBoxState(el, rebuild) {
+  if (!el) return rebuild();
+  const keyOf = (x) => x.id ? `#${x.id}`
+    : x.dataset?.keepChar ? `keep:${x.dataset.keepChar}`
+    : x.name ? `name:${x.name}:${x.value}` : '';
+  const saved = new Map();
+  el.querySelectorAll('input,textarea,select').forEach((x) => {
+    const k = keyOf(x); if (!k) return;
+    saved.set(k, { value: x.value, checked: x.checked });
+  });
+  const openDetails = new Set([...el.querySelectorAll('details[open]')]
+    .map((d) => d.querySelector('summary')?.textContent?.trim()).filter(Boolean));
+  const active = el.contains(document.activeElement) ? document.activeElement : null;
+  const activeKey = active ? keyOf(active) : '';
+  const sel = active && 'selectionStart' in active
+    ? [active.selectionStart, active.selectionEnd] : null;
+  rebuild();
+  el.querySelectorAll('input,textarea,select').forEach((x) => {
+    const v = saved.get(keyOf(x)); if (!v) return;
+    if (x.type === 'checkbox' || x.type === 'radio') x.checked = v.checked;
+    else if (x.value !== v.value) x.value = v.value;
+  });
+  el.querySelectorAll('details').forEach((d) => {
+    if (openDetails.has(d.querySelector('summary')?.textContent?.trim())) d.open = true;
+  });
+  if (activeKey) {
+    const again = [...el.querySelectorAll('input,textarea,select')]
+      .find((x) => keyOf(x) === activeKey);
+    if (again) { again.focus({ preventScroll: true });
+      if (sel && 'setSelectionRange' in again) { try { again.setSelectionRange(sel[0], sel[1]); } catch {} } }
+  }
+}
+
 function render() {
   renderNotifications(); renderBaltazarShop(); renderDeathOverlay(); renderTravelOverlay();
   const captureBox = document.getElementById('captureBox');
@@ -1532,20 +1648,23 @@ function render() {
   // quadro de cena com retrato e nome (oficial quando houver, gerado
   // detalhado quando não houver). Sem menção na próxima narração, o
   // servidor manda portraits vazio e a imagem normal da cena volta.
-  const scenePortraits = state.scene?.portraits || (state.scene?.portrait ? [state.scene.portrait] : []);
+  // Beta 1.0.9 (Gabriel): sem cenas — quadro só com personagens.
+  const scenePortraits = (state.scene?.portraits?.length ? state.scene.portraits
+    : [...(state.scene?.presentPlayers || []).map((x) => ({ ...x, kind: 'player' })),
+       ...(state.scene?.npcs || [])]);
   const portraitBox = $('#scenePortraits');
   if (portraitBox && sceneImg) {
     const showingPortraits = scenePortraits.length > 0;
     portraitBox.hidden = !showingPortraits;
-    sceneImg.hidden = showingPortraits;
+    sceneImg.hidden = true; // sem imagem de cena, só personagens
     $('#sceneFigure')?.classList.toggle('has-npc-portrait', showingPortraits);
     portraitBox.innerHTML = showingPortraits ? scenePortraits.map((p) => `
       <figure class="scene-portrait kind-${esc(p.kind || 'npc')}${p.kind === 'pet' ? ' pet-portrait' : ''}">
         <img class="${p.kind === 'pet' && p.petFallback ? 'pet-fallback-art' : ''}" ${artImgAttrs(p.art, p.artFallback || '/cena-vila.jpg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
           style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? (p.kind === 'pet' ? 42 : 18)}%"
           onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}';${p.kind === 'pet' ? "this.classList.add('pet-fallback-art')" : ''}">
-        <figcaption><strong>${esc(p.name)}</strong>${p.role ? `<span>${esc(p.role)}</span>` : ''}
-        ${isHost() && (p.kind === 'npc' || p.kind === 'creature') && p.id && !String(p.id).startsWith('player-')
+        <figcaption>
+        ${isHost() && (p.kind === 'npc' || p.kind === 'creature') && p.id && !String(p.id).startsWith('player-') && !p.official && !p.manual && !(state.mission?.npcPhotos || []).includes(p.id) /* Beta 1.0.9: quem já tem foto oficial não mostra botão */
           ? `<button class="btn dark small" type="button" data-npc-photo="${esc(p.id)}" data-npc-name="${esc(p.name)}" title="Enviar a foto oficial deste NPC (enquadrada automaticamente; nunca regenerada por cima)">📷 Enviar foto oficial</button>` : ''}
         </figcaption>
       </figure>`).join('') : '';
@@ -1560,11 +1679,8 @@ function render() {
       ...(isHost() && state.scene?.imageGeneratedKey
         ? [{ key: state.scene.imageGeneratedKey, name: `cenário (${state.scene.title || 'cena'})` }] : []),
     ];
-    imgActions.hidden = !generated.length;
-    imgActions.innerHTML = generated.map((x) => `
-      <span class="muted small">🖼️ ${esc(x.name)}:</span>
-      ${isHost() ? `<button class="btn dark small" type="button" data-approve-image="${x.key}">✅ Imagem boa (guardar)</button>` : ''}
-      <button class="btn dark small" type="button" data-regenerate-image="${x.key}">🔄 Gerar outra${x.ownPet ? ' do meu pet' : ''}</button>`).join('');
+    imgActions.hidden = true; // Beta 1.0.9: sem botão de gerar imagens
+    imgActions.innerHTML = '';
     portraitBox.querySelectorAll('[data-npc-photo]').forEach((b) => b.onclick = () =>
       pickNpcPhoto(b.dataset.npcPhoto, b.dataset.npcName));
     imgActions.querySelectorAll('[data-approve-image]').forEach((b) => b.onclick = () => {
@@ -1578,7 +1694,8 @@ function render() {
       toast('🔄 Gerando outra imagem…');
     });
   }
-  const sceneNpcs = state.scene?.npcs || [];
+  const sceneNpcs = [...(state.scene?.presentPlayers || []).map((p) => ({ ...p, isPlayer: true })),
+    ...(state.scene?.npcs || [])];
   const sceneNpcBox = $('#sceneNpcs');
   if (sceneNpcBox) {
     sceneNpcBox.hidden = !sceneNpcs.length;
@@ -1588,7 +1705,7 @@ function render() {
           <img ${artImgAttrs(p.art, p.artFallback || '/cena-vila.jpg')} alt="${esc(p.alt || `Retrato de ${p.name}`)}"
             style="object-position:${p.artFocus?.x ?? 50}% ${p.artFocus?.y ?? 18}%"
             onerror="this.onerror=null;this.src='${esc(p.artFallback || '/cena-vila.jpg')}'">
-          <strong>${esc(p.short || p.name)}</strong>
+          <strong>${esc(p.short || p.name)}${p.isPlayer ? ` 🟢${p.playerName ? ` (${esc(p.playerName)})` : ''}` : ''}</strong>
         </span>`).join('')
       : '';
   }
@@ -1679,7 +1796,7 @@ function render() {
   renderCampaignBox();
   $('#partyPills').innerHTML = Object.values(state.characters).filter((c) => c.present).map((c) =>
     `<span class="pill">${avatar(c)}<strong title="${esc(c.name)}">${esc(shortCharName(c.name))}</strong>
-     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.dead ? ' · 💀 MORTO' : c.hp <= 0 ? (c.stable ? ' · 🩹 estabilizado' : ' · 💀 caído') : ''}${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}${c.pet ? ` · ${esc(c.pet.icon)} ${esc(c.pet.name)} ${c.pet.hp}/${c.pet.maxHp} PV${c.pet.hp <= 0 ? ' (inconsciente)' : ''}` : ''}</span>`) .join('')
+     <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV ${hungerBarHtml(c, true)} · Nv ${c.level} · ${c.xpInfo?.xp ?? c.xp ?? 0} XP${c.dead ? ' · 💀 MORTO' : c.hp <= 0 ? (c.stable ? ' · 🩹 estabilizado' : ' · 💀 caído') : ''}${c.canLevelUp ? ' · 📈 pode subir!' : ''}${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}${c.nextTestBonus ? ` · ✨ +${c.nextTestBonus} no próximo teste` : ''}${c.pet ? ` · ${esc(c.pet.icon)} ${esc(c.pet.name)} ${c.pet.hp}/${c.pet.maxHp} PV${c.pet.hp <= 0 ? ' (inconsciente)' : ''}` : ''}</span>`) .join('')
     + (state.story?.companions || []).map((c) =>
       `<span class="pill" title="${esc(c.ability || '')}">🤝 <strong>${esc(c.short || c.name)}</strong> (aliado NPC)
        <span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span>${c.hp}/${c.maxHp} PV · CA ${c.ac} · ${esc(c.attackName)} +${c.bonus}${c.hp <= 0 ? ' · 💤 inconsciente' : ''}</span>`).join('');
@@ -1695,13 +1812,21 @@ function render() {
   $('#pauseBtn').textContent = state.narration?.paused ? '▶ Continuar narração' : '⏸ Pausar narração';
   for (const id of ['pauseBtn','restartNarrationBtn','restartTableBtn']) $('#'+id).disabled = !isHost();
   if (state.narration && state.narration.id !== currentNarrationId) $('#narrationText').textContent = state.narration.text;
+  const dockEl = document.getElementById('chatDock');
+  if (dockEl) {
+    dockEl.hidden = !state || state.phase === 'lobby';
+    const dn = document.getElementById('chatDockNarration');
+    if (dn && state.narration?.text) dn.textContent = state.narration.text;
+    const badge = document.getElementById('chatDockBadge');
+    if (badge) badge.hidden = !document.getElementById('chatDockPanel')?.hidden;
+  }
 
   const players = Object.values(state.players);
-  $('#lobbyBox').innerHTML = `<h3>🚪 Sala de espera — código <strong>${esc(state.code)}</strong></h3>` +
+  preserveBoxState($('#lobbyBox'), () => { $('#lobbyBox').innerHTML = `<h3>🚪 Sala de espera — código <strong>${esc(state.code)}</strong></h3>` +
     players.map((p) => `<p>${p.connected ? '🟢' : '⚪'} <strong>${esc(p.name)}</strong> joga com ${esc(state.characters[p.charId]?.name || '?')}
       ${state.hostId === p.id ? '· anfitrião' : ''} · ${p.ready ? '✅ pronto' : '⏳ aguardando'}</p>`).join('') +
     adultModeHtml() +
-    (isHost() ? hostConfigHtml() : '');
+    (isHost() ? hostConfigHtml() : ''); });
   const groqLink = $('#groqConsoleLink'); if (groqLink) groqLink.onclick = () => toast('Crie a chave grátis na Groq e cole na variável GROQ_API_KEY da hospedagem — nunca aqui na página.');
   const geminiLink = $('#geminiStudioLink'); if (geminiLink) geminiLink.onclick = () => toast('Crie a chave grátis no Google AI Studio e cole na variável GEMINI_API_KEY da hospedagem — nunca aqui na página nem no chat.');
   const testBtn = $('#testServerVoiceBtn'); if (testBtn) testBtn.onclick = testServerVoice;
@@ -1741,11 +1866,16 @@ function render() {
   }
 
   const curId = currentCharId(), cur = state.characters[curId];
-  const myTurn = curId === myPlayer?.charId && state.phase !== 'lobby' && state.phase !== 'order';
+  // Núcleos combate/história: quem não está na briga continua a história.
+  const storyDuringCombat = !!state.combat && myPlayer?.charId
+    && !(state.combat.participantIds || []).includes(myPlayer.charId)
+    && !state.combat.order.some((o) => o.charId === myPlayer.charId && (o.kind === 'player' || o.kind === 'pet'));
+  const myTurn = (curId === myPlayer?.charId || storyDuringCombat) && state.phase !== 'lobby' && state.phase !== 'order';
   $('#turnBanner').textContent = state.phase === 'lobby'
     ? '⏳ Sala de espera: marquem "Estou pronto" no topo. Quando todos estiverem prontos, o anfitrião começa e todos rolam o d20 da ordem aqui.'
     : state.phase === 'order'
     ? '🎲 Rolagem de ordem: cada jogador rola seu d20 — maior número começa e a sequência define os turnos da sessão.'
+    : storyDuringCombat ? `📖 Você não está na briga, ${myChar.name} — continue a sua história normalmente.`
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
     : `⏳ Aguardando o turno de ${cur?.name || state.combat?.order[state.combat.idx]?.label || '…'}.`;
   const narrationGate = narrationGateActive();
@@ -1761,6 +1891,37 @@ function render() {
     ? (myTurn ? `🎯 Sua vez no combate, ${myChar.name}! Escolha um cartão do guia ou escreva/fale sua ação aqui embaixo.`
       : `⏳ Combate: aguardando o turno de ${cur?.name || state.combat.order[state.combat.idx]?.label || '…'}. Veja os inimigos e prepare sua ação.`)
     : '⚔️ Sem combate agora — quando a luta começar, tudo acontece nesta aba: inimigos, guia de habilidades, sua ação e o registro.';
+  // Beta 1.0.9 (Gabriel): botão visível de votar para passar o turno.
+  for (const id of ['votePassTurnBtn', 'votePassTurnBtnCombat']) {
+    const vb = document.getElementById(id); if (!vb) continue;
+    const v = state.passTurnVote || { votes: 0, total: 0, needed: 0, voted: false };
+    vb.hidden = state.phase === 'lobby' || state.phase === 'order';
+    vb.disabled = !!state.pendingTest;
+    vb.setAttribute('aria-pressed', v.voted ? 'true' : 'false');
+    vb.textContent = v.voted
+      ? `🗳️ Você votou para passar (${v.votes}/${v.needed}) — clique para retirar`
+      : `🗳️ Votar para passar o turno (${v.votes}/${v.needed} — passa quando todos votarem)`;
+  }
+  const dockTurn = document.getElementById('chatDockTurn');
+  if (dockTurn) dockTurn.textContent = $('#turnBanner')?.textContent || '';
+  const dockSend = document.getElementById('chatDockSend');
+  if (dockSend) { dockSend.disabled = !myTurn || !!state.pendingTest || narrationGate;
+    dockSend.textContent = narrationGate && myTurn ? '🎙️ Aguarde o Mestre…' : 'Enviar ação'; }
+  const dockVote = document.getElementById('chatDockVote');
+  if (dockVote) { const v = state.passTurnVote || { votes: 0, needed: 0, voted: false };
+    dockVote.disabled = !!state.pendingTest;
+    dockVote.setAttribute('aria-pressed', v.voted ? 'true' : 'false');
+    dockVote.textContent = `🗳️ Votar passar turno (${v.votes}/${v.needed})`; }
+  const dockPending = document.getElementById('chatDockPending');
+  if (dockPending) {
+    dockPending.innerHTML = state.pendingTest
+      ? (state.pendingTest.charId === myPlayer.charId
+        ? `<button class="btn gold small" id="chatDockRoll" type="button">🎲 Rolar d20 (${esc(state.pendingTest.skill)})</button>`
+        : `<p class="muted small">Aguardando rolagem de ${esc(state.characters[state.pendingTest.charId]?.name || '…')}…</p>`)
+      : '';
+    const dr = document.getElementById('chatDockRoll');
+    if (dr) dr.onclick = () => send({ type: 'roll_test' });
+  }
   const combatNarr = document.getElementById('combatNarrationText');
   if (combatNarr && state.narration) combatNarr.textContent = '🎙️ ' + state.narration.text;
 
@@ -1780,20 +1941,30 @@ function render() {
     `<p class="muted small">❓ ${esc(state.lastDmAnswer.playerName)} (${esc(state.lastDmAnswer.charName)}): ${esc(state.lastDmAnswer.question)}</p>
      <p>🎓 <strong>Mestre:</strong> ${esc(state.lastDmAnswer.answer)}</p>`;
   const logHtml = state.log.slice(-60).map((l) => `<p>${esc(l.text)}</p>`).join('');
-  $('#log').innerHTML = logHtml; $('#combatLog').innerHTML = logHtml;
-  $('#log').scrollTop = 1e9; const clog = $('#combatLog'); if (clog) clog.scrollTop = 1e9;
+  // Beta 1.0.9: quem rolou para ler o histórico não é puxado ao fim a cada estado.
+  for (const logEl of [$('#log'), $('#combatLog')]) {
+    if (!logEl || logEl.innerHTML === logHtml) continue;
+    const nearEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
+    const oldTop = logEl.scrollTop;
+    logEl.innerHTML = logHtml;
+    logEl.scrollTop = nearEnd ? logEl.scrollHeight : oldTop;
+  }
 
-  renderMissionBox();
-  renderLibraryBox();
+  preserveBoxState($('#missionBox'), renderMissionBox);
+  preserveBoxState($('#libraryBox'), renderLibraryBox);
   // Personagens: anfitrião vê a lista compacta de todas as fichas (setinha ▼
   // expande); jogador comum vê APENAS a própria ficha, completa e editável.
-  if (!editingSheetId) renderCharList(myPlayer);
-  const petBox = $('#petBox'); if (petBox) petBox.innerHTML = myChar ? petHtml(myChar) : '<div class="card"><p class="muted">Entre com um personagem para ver o pet.</p></div>'; bindPetButtons();
-  const invBox = $('#inventoryBox'); if (invBox) invBox.innerHTML = myChar ? inventoryHtml(myChar) : '<div class="card"><p class="muted">Entre com um personagem para ver o inventário.</p></div>';
+  const focusInside = (el) => el && el.contains(document.activeElement)
+    && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  if (!editingSheetId && !focusInside($('#charCards'))) renderCharList(myPlayer);
+  const petBox = $('#petBox');
+  if (petBox && !focusInside(petBox)) { petBox.innerHTML = myChar ? petHtml(myChar) : '<div class="card"><p class="muted">Entre com um personagem para ver o pet.</p></div>'; bindPetButtons(); }
+  const invBox = $('#inventoryBox');
+  if (invBox && !focusInside(invBox)) invBox.innerHTML = myChar ? inventoryHtml(myChar) : '<div class="card"><p class="muted">Entre com um personagem para ver o inventário.</p></div>';
   renderTargetSelector(myPlayer);
   renderCombat(myPlayer);
   renderCombatGuide(myPlayer);
-  renderLevelCards(myPlayer);
+  preserveBoxState(document.querySelector('[data-panel="levelup"]'), () => renderLevelCards(myPlayer));
   hydrateGeneratedImages(); // gerada só entra validada; placeholder fica na reserva
 }
 // ---------- Finalizar missão / próxima missão da saga ----------
@@ -1807,8 +1978,8 @@ function renderMissionBox() {
   const social = mission.reputation
     ? `<p class="muted small">🏙️ Reputação em Pedra Alta: <strong>${esc(mission.reputation.label)}</strong> (placar ${mission.reputation.score})${(mission.relationships || []).length ? ` · 💞 ${mission.relationships.map((r) => `${esc(r.npcName)}: ${esc(r.stage)}`).join(' · ')}` : ''}</p>` : '';
   const sideHtml = (mission.activeSideMission
-    ? `<p><strong>📌 Missão paralela ativa:</strong> ${esc(mission.activeSideMission.title)} — ${esc(mission.activeSideMission.objective)}</p>
-       ${host ? '<div class="row wrap"><button class="btn gold" id="finishSideBtn" type="button">📌 Concluir missão paralela</button></div>' : ''}`
+    ? `<p><strong>📌 Missão paralela ativa:</strong> ${esc(mission.activeSideMission.title)} — ${esc(mission.activeSideMission.objective)} <span class="muted small">(progresso: ${mission.activeSideMission.progress || 0} ação(ões) na missão)</span></p>
+       ${host ? '<div class="row wrap"><button class="btn gold" id="finishSideBtn" type="button">📌 Concluir missão paralela</button><button class="btn" id="abandonSideBtn" type="button">↩️ Abandonar paralela (sem recompensa)</button></div>' : ''}`
     : (mission.sideMissions || []).length
       ? `<p class="muted small">📌 Missões paralelas dos conhecidos de Pedra Alta:</p><div class="row wrap">${mission.sideMissions.map((m) =>
           `<button class="btn dark small" type="button" data-side-mission="${esc(m.id)}" title="${esc(m.objective)}">📌 ${esc(m.title)} (${esc(m.npc)})</button>`).join('')}</div>` : '');
@@ -1835,11 +2006,12 @@ function renderMissionBox() {
     box.querySelectorAll('[data-side-mission]').forEach((b) => b.onclick = () => send({ type: 'accept_side_mission', sideMissionId: b.dataset.sideMission }));
     const finSide = $('#finishSideBtn');
     if (finSide) finSide.onclick = () => { if (confirm('Concluir a missão paralela? Recompensa, XP e reputação entram de verdade.')) send({ type: 'finish_side_mission' }); };
+    const abSide = $('#abandonSideBtn');
+    if (abSide) abSide.onclick = () => { if (confirm('Abandonar a missão paralela sem recompensa? Ela pode ser aceita de novo depois.')) send({ type: 'abandon_side_mission' }); };
   };
   if (mission.finished) {
     box.hidden = false;
     box.innerHTML = `<p><strong>✅ ${esc(mission.campaignTitle || state.scene.campaign.title)} — finalizada!</strong></p>
-      <p class="muted small">A saga de Pedra Alta é contínua e infinita, sem teto de nível: a próxima missão nasce das consequências desta, com os mesmos personagens, pets, reputação, relacionamentos e memória.</p>
       ${social}${seals}${genHtml}${npcHtml}${sideHtml}
       ${host ? `<div class="row wrap">
         <button class="btn gold" id="nextMissionBtn" type="button">➡️ Próxima missão${mission.nextMission ? `: ${esc(mission.nextMission.title)}` : ''}</button>
@@ -1901,20 +2073,13 @@ function renderCampaignBox() {
       : mission.objectiveDone
         ? `<button class="btn gold" id="sagaFinishMissionBtn" type="button">🏁 Finalizar missão</button>`
         : `<button class="btn gold" id="sagaContinueBtn" type="button">▶️ Continuar missão</button>`)
-    : `<button class="btn gold" id="sagaContinueBtn" type="button">▶️ Continuar missão</button>
-       <p class="muted small">Finalizar e avançar para a próxima missão é com o anfitrião, quando o grupo decidir.</p>`;
+    : `<button class="btn gold" id="sagaContinueBtn" type="button">▶️ Continuar missão</button>`;
   const historyHtml = completed.length
     ? `<h4>🏆 Histórico de missões concluídas</h4>
        <ul class="saga-history">${completed.map((x) => `<li>✅ ${esc(x.title)} — finalizada</li>`).join('')}</ul>`
     : '<p class="muted small">🏆 Nenhuma missão concluída ainda — a primeira é a dos goblins de Pedra Alta.</p>';
   const savedHtml = host ? `
     <h4>💾 Saves da saga</h4>
-    <p class="muted small">Saiu no meio? Salve e continue depois exatamente de onde parou — cena, objetivo,
-    descobertas, NPCs, correções aprendidas, fichas/XP e turno — <strong>mesmo em sala nova</strong>.
-    ⚠️ Na hospedagem gratuita, um reinício/redeploy pode apagar os saves do servidor:
-    exporte o save em arquivo e guarde no seu computador para não perder a saga.
-    Só a missão atual aparece como <strong>em andamento</strong>; save de missão já
-    finalizada fica marcado como antigo e nunca se apresenta como missão atual.</p>
     <div class="row wrap">
       <input id="campaignSaveName" placeholder="Nome do save (opcional — ex.: antes da dungeon)" maxlength="80">
       <button class="btn gold" id="saveCampaignBtn" type="button">💾 Salvar campanha</button>
@@ -2011,8 +2176,7 @@ function renderLibraryBox() {
     box.innerHTML = `<h3>💾 Minha ficha</h3>
       <p>Sua ficha fica salva na mesa ao sair, e você também pode baixar o arquivo completo
       (foto, aparência, inventário, XP) para guardar no seu computador.</p>
-      <div class="row wrap"><button class="btn gold" id="saveMySheetBtn" type="button">💾 Salvar minha ficha no computador</button></div>
-      <p class="muted small">Para restaurar depois: tela inicial → 📥 Importar ficha → escolha esse arquivo JSON e entre com seu nome e senha.</p>`;
+      <div class="row wrap"><button class="btn gold" id="saveMySheetBtn" type="button">💾 Salvar minha ficha no computador</button></div>`;
     const mineBtn = $('#saveMySheetBtn');
     if (mineBtn) mineBtn.onclick = () => { send({ type: 'export_my_character' }); toast('💾 Baixando sua ficha completa…'); };
     return;
@@ -2027,8 +2191,6 @@ function renderLibraryBox() {
     <p>${absent.length
       ? `⚪ <strong>Ausentes nesta sessão (ficha salva):</strong> ${absent.map((c) => esc(c.name)).join(', ')}. Eles não ocupam turno nem travam o jogo.`
       : '🟢 Todo mundo da biblioteca está nesta sessão.'}</p>
-    <p class="muted small">⚠️ Limite da hospedagem gratuita: um reinício ou atualização do servidor pode apagar os dados guardados nele.
-    Para não perder as fichas, o anfitrião pode baixar o backup em JSON e restaurar depois.</p>
     ${isHost() ? `<div class="row wrap">
       <button class="btn gold" id="saveMySheetBtn" type="button">💾 Salvar minha ficha no computador</button>
       <button class="btn gold" id="exportRoomCharsBtn" type="button">💾 Baixar fichas da sala</button>
@@ -2036,39 +2198,37 @@ function renderLibraryBox() {
       <button class="btn dark" id="importCharsBtn" type="button">📂 Importar fichas do backup</button>
       <input id="importCharsInput" type="file" accept="application/json,.json" hidden>` : ''}
     </div>
-    ${state.viewerIsTableAdmin ? `<div class="host-saves">
+    ${`<div class="host-saves">
       <h4>🧹 Limpeza seletiva de fichas antigas</h4>
-      <p class="muted small">Marque as fichas para <strong>manter</strong> (a sua e as de quem está presente já vêm marcadas — confira também o personagem do amigo que vai ficar) e apague o resto de uma vez. Pede confirmação dupla e digitar APAGAR; um backup é guardado antes, e o sistema de armazenamento continua de pé.</p>
+      <p class="muted small">Marque as fichas para <strong>manter</strong> (a sua e as de quem está presente já vêm marcadas — só o Ulfjörn vem protegido; quem está presente nunca é apagado) e apague o resto de uma vez. Pede confirmação dupla e digitar APAGAR; um backup é guardado antes, e o sistema de armazenamento continua de pé.</p>
       <div class="cleanup-list">${chars.slice().sort((a,b)=>(b.present-a.present)||a.name.localeCompare(b.name,'pt-BR')).map((c) => `
-        <label class="check"><input type="checkbox" data-keep-char="${c.id}" ${c.present || /ulfjorn|sskath/i.test(c.name) ? 'checked' : ''}> Manter <strong>${esc(c.name)}</strong> <span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(charOwnerName(c))}</span></label>`).join('')}
+        <label class="check"><input type="checkbox" data-keep-char="${c.id}" ${c.present || /ulfj[oö]rn/i.test(c.name) ? 'checked' : ''}> Manter <strong>${esc(c.name)}</strong>${/ulfj[oö]rn/i.test(c.name) ? ' 🛡️ protegida' : ''} <span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.present ? '🟢 nesta sessão' : '⚪ ausente'} · jogador: ${esc(charOwnerName(c))}</span></label>`).join('')}
       </div>
       <label class="check"><input type="checkbox" id="cleanupSnapshots"> Apagar também os saves de campanha antigos (fica o backup da limpeza)</label>
       <div class="row wrap"><button class="btn dark danger" id="cleanupBtn" type="button">🧹 Apagar fichas antigas (manter as marcadas)</button></div>
-    </div>` : `<p class="muted small">🧹 Limpar a biblioteca global (apagar fichas antigas de todos) é só do administrador da mesa. Se você é o dono da mesa jogando com personagem novo, coloque seu nome de jogador em <strong>TABLE_ADMIN_PLAYERS</strong> no Render e reinicie — aí este painel libera a limpeza seletiva.</p>`}
+    </div>`}
     <div class="host-saves">
       <h4>👑 Painel do anfitrião — autonomia total da sala</h4>
-      <p class="muted small">Só você (anfitrião) vê e usa este painel, e o servidor valida cada ação. Aqui você <strong>revive quem morreu</strong>, levanta/cura quem caiu, ajusta PV/XP/nível, move o turno, cancela teste pendente e encerra o combate. Resetar ficha volta ao nível 1 com 0 XP e PV cheio, mantendo nome e foto (ou limpe a foto). Zerar XP mantém o nível.</p>
       <div class="row wrap">
         <button class="btn gold" id="hostNextTurnBtn" type="button">⏭️ Avançar turno</button>
         <button class="btn dark" id="hostClearTestBtn" type="button">🧹 Cancelar teste pendente</button>
         <button class="btn dark danger" id="hostEndCombatBtn" type="button">🏳️ Encerrar combate</button>
         <button class="btn gold" id="hostFinishMissionBtn" type="button">🏁 Finalizar missão</button>
       </div>
-      <p class="muted small">👇 Em cada ficha abaixo: <strong>✨ Reviver</strong> (1 PV ou PV cheio), estabilizar, curar, ajustar PV, limpar condições e passar a vez para o personagem.</p>
       <div class="row wrap">
         <button class="btn dark" id="resetXpAllBtn" type="button">⭐ Zerar XP de todos</button>
         <button class="btn dark" id="resetAllCharsBtn" type="button">↺ Resetar todas as fichas</button>
         <label class="check"><input type="checkbox" id="resetClearPhoto"> limpar fotos ao resetar</label>
       </div>
-      <p class="muted small">👇 As ações de cada ficha (zerar/ajustar XP, nível, resetar, renomear, duplicar, apagar, senha)
       ficam logo abaixo, em <strong>Todas as fichas</strong>, aqui em Configurações — a aba Personagens mostra só quem está na sessão.</p>
       <h4>📷 Fotos manuais de NPCs</h4>
-      <p class="muted small">Se a imagem gerada de um NPC ficar ruim, clique em 📷 Enviar foto oficial no quadro da cena ou envie aqui: o sistema enquadra no rosto sozinho e a foto vira oficial — nunca é regenerada por cima. Vale também para NPCs descobertos nas missões geradas.</p>
       <div class="row wrap">${[...(state.scene?.npcs || []), ...(state.mission?.discoveredNpcs || []).map((n) => ({ id: n.id, name: n.name }))]
         .filter((n, i, a) => n.id && a.findIndex((x) => x.id === n.id) === i)
-        .map((n) => `<span class="muted small">${esc(n.name)}${(state.mission?.npcPhotos || []).includes(n.id) ? ' (foto manual ✅)' : ''}:
-          <button class="btn dark small" type="button" data-host-npc-photo="${esc(n.id)}" data-npc-name="${esc(n.name)}">📷 Enviar foto oficial de ${esc(n.name)}</button>
-          ${(state.mission?.npcPhotos || []).includes(n.id) ? `<button class="btn dark small danger" type="button" data-host-npc-photo-remove="${esc(n.id)}">🗑️ Remover</button>` : ''}</span>`).join('')
+        .map((n) => { const manual = (state.mission?.npcPhotos || []).includes(n.id);
+          const official = ['marta','elio','bruna','pipo','tomas','rak','goblin','dagna'].includes(n.id);
+          return `<span class="muted small">${esc(n.name)}${manual ? ' (foto manual ✅)' : official ? ' (foto oficial ✅)' : ''}:
+          ${manual || official ? '' : `<button class="btn dark small" type="button" data-host-npc-photo="${esc(n.id)}" data-npc-name="${esc(n.name)}">📷 Enviar foto oficial de ${esc(n.name)}</button>`}
+          ${manual ? `<button class="btn dark small danger" type="button" data-host-npc-photo-remove="${esc(n.id)}">🗑️ Remover</button>` : ''}</span>`; }).join('')
         || '<span class="muted small">Nenhum NPC na cena agora.</span>'}</div>
       <h4>💾 Saves nomeados da mesa</h4>
       <div class="row wrap">
@@ -2084,7 +2244,6 @@ function renderLibraryBox() {
           <button class="btn dark small danger" data-snap-delete="${x.id}" data-name="${esc(x.name)}" type="button">🗑️ Apagar save</button>
         </div></div>`).join('') : '<p class="muted small">Nenhum save nomeado ainda. Crie um antes de uma dungeon ou de um teste arriscado.</p>'}
       <h4>👑 Todas as fichas (presentes e ausentes) — ações do anfitrião</h4>
-      <p class="muted small">Na aba Personagens aparecem só quem está na sessão; aqui em Configurações você alcança também as fichas de quem ainda não entrou.</p>
       ${chars.slice().sort((a,b)=>(b.present-a.present)||a.name.localeCompare(b.name,'pt-BR')).map((c)=>`
         <details class="feature"><summary><strong>${esc(c.name)}</strong> <span class="muted small">${esc(c.cls)} · nível ${c.level} · ${c.present?'🟢 nesta sessão':'⚪ ausente'} · jogador: ${esc(charOwnerName(c))}</span></summary>
         ${hostCharActionsHtml(c)}</details>`).join('')}
@@ -2101,7 +2260,14 @@ function renderLibraryBox() {
     if (!confirm('Tem certeza mesmo? As fichas apagadas somem da biblioteca (dá para voltar pelo backup da limpeza).')) return;
     const typed = prompt('Para confirmar a limpeza, digite APAGAR:');
     if (typed !== 'APAGAR') { toast('Limpeza cancelada — nada foi apagado.'); return; }
-    hostSave('delete_all_except', { keepIds, confirm: true, confirmAgain: true, strongConfirm: typed,
+    // Ulfjorn/Sskath desmarcadas só apagam digitando o nome exato de cada uma.
+    const unkeepProtected = [];
+    for (const c of chars.filter((x) => /ulfj[oö]rn/i.test(x.name) && !keepIds.includes(x.id))) {
+      const typedName = prompt(`Você DESMARCOU ${c.name} (ficha protegida). Para apagar mesmo, digite o nome exato:`);
+      if (typedName !== c.name) { toast(`Limpeza cancelada — ${c.name} continua protegida, nada foi apagado.`); return; }
+      unkeepProtected.push(c.name);
+    }
+    hostSave('delete_all_except', { keepIds, unkeepProtected, confirm: true, confirmAgain: true, strongConfirm: typed,
       deleteSnapshots: !!$('#cleanupSnapshots')?.checked });
     toast('🧹 Limpando fichas antigas…');
   };
@@ -2199,6 +2365,24 @@ function bindHostSaves() {
 let editingSheetId = null;
 const signed = (v) => (v >= 0 ? '+' : '') + v;
 const modOf = (v) => Math.floor(((v ?? 10) - 10) / 2);
+
+// Beta 1.0.9 (Gabriel): barrinha discreta SÓ de fome, perto dos PV.
+// O motor guarda hunger 0=saciado..100=faminto; a barra mostra a saciedade
+// (cheia = saciado) para ler igual à barra de PV. Sem barra de sede.
+function hungerBarHtml(c, compact = false) {
+  const hunger = Math.min(100, Math.max(0, Math.round(Number(c?.hunger ?? 25) || 0)));
+  const satiety = 100 - hunger;
+  const minutes = Math.max(0, Math.round(Number(c?.minutesSinceMeal ?? 120) || 0));
+  const hours = Math.floor(minutes / 60);
+  const label = hunger >= 70 ? 'faminto' : hunger >= 45 ? 'com fome' : hunger >= 25 ? 'leve apetite' : 'saciado';
+  const effect = minutes < 360 ? 'ainda não afeta testes (só após 6h sem comer)'
+    : hunger >= 70 ? 'faminto: −2 nos testes (não afeta combate)'
+    : hunger >= 45 ? 'com fome: −1 nos testes (não afeta combate)'
+    : 'sem penalidade de fome agora';
+  const title = `Fome: ${label} (${hunger}/100) · ${hours}h sem comer · ${effect}. Comer refeição/ração mata a fome.`;
+  return `<span class="hunger-wrap${compact ? ' compact' : ''}" title="${esc(title)}" role="meter" aria-label="${esc(title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${satiety}" aria-valuetext="${esc(label)}, ${hunger} de 100 de fome"><span class="hunger-icon" aria-hidden="true">🍽️</span><span class="hungerbar hunger-${hunger >= 70 ? 'starving' : hunger >= 45 ? 'hungry' : hunger >= 25 ? 'peckish' : 'full'}" aria-hidden="true"><i style="width:${satiety}%"></i></span>${compact ? '' : `<span class="hunger-label">${esc(label)}</span>`}</span>`;
+}
+
 function xpBarHtml(c) {
   const info = c.xpInfo || { xp: c.xp || 0, currentAt: 0, nextAt: null, missing: 0, canLevelUp: false };
   const pct = info.nextAt ? Math.min(100, Math.max(0, (info.xp - info.currentAt) / (info.nextAt - info.currentAt) * 100)) : 100;
@@ -2331,9 +2515,9 @@ const BESTIARY = [
     desc:'Inteligência antiga, asas de tempestade e um tesouro que ele conhece moeda a moeda.', ability:'Sopro elemental, voo e presença aterrorizante.', weakness:'Vaidade e ganância: negocia, se o preço for lenda.' },
   { name:'Wyvern', icon:'🦇', art:'/bestiario/wyvern.jpg', type:'Dragão', danger:'Alto', habitat:'Penhascos', sound:'monstro-dragao',
     desc:'Primo selvagem do dragão: menos conversa, mais ferrão.', ability:'Voo rasante e ferrão venenoso na cauda.', weakness:'Sem o gênio do dragão: isca e terreno fechado funcionam.' },
-  { name:'Coruja Gigante Cega', icon:'🦉', art:'/bestiario/coruja-gigante-cega.jpg', type:'Fera mágica', danger:'Alto', habitat:'Florestas densas', sound:null,
+  { name:'Coruja Gigante Cega', icon:'🦉', art:'/bestiario/coruja-gigante-cega.jpg', type:'Fera mágica', danger:'Alto', habitat:'Florestas densas', sound:'coruja',
     desc:'Não enxerga nada — e ouve tudo: cada passo vira mapa na cabeça dela.', ability:'Caça pelo som; silêncio vira recurso do grupo.', weakness:'Barulho alto e distrações sonoras a confundem.' },
-  { name:'Rainha Aranha', icon:'🕷️', art:'/bestiario/rainha-aranha.jpg', type:'Monstruosidade', danger:'Alto', habitat:'Ninhos de seda', sound:null,
+  { name:'Rainha Aranha', icon:'🕷️', art:'/bestiario/rainha-aranha.jpg', type:'Monstruosidade', danger:'Alto', habitat:'Ninhos de seda', sound:'aranha',
     desc:'Sente cada vibração da teia como quem lê uma carta.', ability:'Teia que prende e veneno que adormece.', weakness:'Fogo na seda e lutar fora da teia dela.' },
   { name:'Hidra', icon:'🐍', art:'/bestiario/hidra.jpg', type:'Monstruosidade', danger:'Épico', habitat:'Pântanos e lagos', sound:'monstro-basilisco',
     desc:'Corta uma cabeça, nascem duas: a matemática do pesadelo.', ability:'Várias mordidas por turno e regeneração de cabeças.', weakness:'Cauterizar o pescoço com fogo impede o renascimento.' },
@@ -2351,13 +2535,13 @@ const BESTIARY = [
     desc:'O luto dela virou arma: quem ouve o lamento pode não acordar.', ability:'Grito que derruba quem falha em resistir.', weakness:'Silêncio mágico e resolver o luto que a prende.' },
   { name:'Golem de Pedra', icon:'🗿', art:'/bestiario/golem-de-pedra.jpg', type:'Construto', danger:'Épico', habitat:'Templos e forjas', sound:'monstro-ogro',
     desc:'Uma montanha com ordens: não cansa, não negocia, não para.', ability:'Corpo de pedra quase imune a armas comuns.', weakness:'Magia que desfaça a ligação dele e o criador das ordens.' },
-  { name:'Elemental do Fogo', icon:'🔥', art:'/bestiario/elemental-do-fogo.jpg', type:'Elemental', danger:'Alto', habitat:'Vulcões e forjas', sound:null,
+  { name:'Elemental do Fogo', icon:'🔥', art:'/bestiario/elemental-do-fogo.jpg', type:'Elemental', danger:'Alto', habitat:'Vulcões e forjas', sound:'monstro-dragao',
     desc:'Chama viva com temperamento: tudo que toca vira brasa.', ability:'Queima quem chega perto e incendeia o cenário.', weakness:'Água e frio apagam a fúria dele.' },
-  { name:'Grifo', icon:'🦅', art:'/bestiario/grifo.jpg', type:'Monstruosidade', danger:'Médio', habitat:'Montanhas', sound:null,
+  { name:'Grifo', icon:'🦅', art:'/bestiario/grifo.jpg', type:'Monstruosidade', danger:'Médio', habitat:'Montanhas', sound:'aguia',
     desc:'Águia e leão num corpo só: orgulhoso, territorial e fiel a quem respeita.', ability:'Voo, garras e bico que rasga armadura.', weakness:'Ovos e ninho o distraem; cavalos o irritam.' },
-  { name:'Unicórnio', icon:'🦄', art:'/bestiario/unicornio.jpg', type:'Celestial', danger:'Médio', habitat:'Florestas sagradas', sound:null,
+  { name:'Unicórnio', icon:'🦄', art:'/bestiario/unicornio.jpg', type:'Celestial', danger:'Médio', habitat:'Florestas sagradas', sound:'cavalo',
     desc:'Pureza com chifre: cura quem merece e some de quem caça.', ability:'Cura, teleporte curto e chifre que purifica veneno.', weakness:'Não luta por ganância; proteger o bosque o convence.' },
-  { name:'Fada', icon:'🧚', art:'/bestiario/fada.jpg', type:'Feérico', danger:'Baixo', habitat:'Bosques e círculos de cogumelos', sound:null,
+  { name:'Fada', icon:'🧚', art:'/bestiario/fada.jpg', type:'Feérico', danger:'Baixo', habitat:'Bosques e círculos de cogumelos', sound:'coruja',
     desc:'Pequena, luminosa e perigosa no contrato: palavra de fada é lei.', ability:'Ilusões, voo e truques de encantamento.', weakness:'Ferro frio e acordos bem escritos.' },
   { name:'Kraken', icon:'🦑', art:'/bestiario/kraken.jpg', type:'Monstruosidade', danger:'Épico', habitat:'Mar profundo', sound:'monstro-basilisco',
     desc:'Tentáculos do tamanho de mastros e uma fome do tamanho do oceano.', ability:'Agarra navios inteiros e arrasta para o fundo.', weakness:'Longe da água perde quase tudo.' },
@@ -2365,11 +2549,11 @@ const BESTIARY = [
     desc:'Caos com sorriso: oferece exatamente o que você quer, pelo preço errado.', ability:'Magia sombria, teleporte e pactos tentadores.', weakness:'Nome verdadeiro, ferro frio e nunca assinar sem ler.' },
   { name:'Chupa-Cabra', icon:'🐐', art:'/bestiario/chupa-cabra.jpg', type:'Lenda', danger:'Médio', habitat:'Fazendas e currais', sound:'monstro-lobisomem',
     desc:'A lenda que drena o rebanho de madrugada e some sem deixar rastro de lobo.', ability:'Ataque furtivo ao gado e fuga por cercas e telhados.', weakness:'Luz forte, vigia acordado e sino de prata no curral.' },
-  { name:'Fada do Dente', icon:'🦷', art:'/bestiario/fada-do-dente.jpg', type:'Feérico', danger:'Baixo', habitat:'Casas e telhados de vila', sound:null,
+  { name:'Fada do Dente', icon:'🦷', art:'/bestiario/fada-do-dente.jpg', type:'Feérico', danger:'Baixo', habitat:'Casas e telhados de vila', sound:'coruja',
     desc:'Troca dente de criança por moeda e segredo — se o acordo for justo.', ability:'Voo silencioso, brilho que distrai e troca mágica.', weakness:'Garrafa de vidro, leite com mel e promessa quebrada.' },
-  { name:'Sereia', icon:'🧜‍♀️', art:'/bestiario/sereia.jpg', type:'Feérico', danger:'Alto', habitat:'Mar, recifes e rios fundos', sound:null,
+  { name:'Sereia', icon:'🧜‍♀️', art:'/bestiario/sereia.jpg', type:'Feérico', danger:'Alto', habitat:'Mar, recifes e rios fundos', sound:'coruja',
     desc:'Canto que puxa marinheiro para a pedra e olhos que conhecem afogados pelo nome.', ability:'Canto encantador e nado impossível de acompanhar.', weakness:'Cera nos ouvidos, corda no mastro e não sair da água.' },
-  { name:'Saci', icon:'🌪️', art:'/bestiario/saci.jpg', type:'Lenda', danger:'Baixo', habitat:'Matas e redemoinhos', sound:null,
+  { name:'Saci', icon:'🌪️', art:'/bestiario/saci.jpg', type:'Lenda', danger:'Baixo', habitat:'Matas e redemoinhos', sound:'raposa',
     desc:'Uma perna só, gorro vermelho e travessura profissional: some com o que você procura.', ability:'Redemoinho, invisibilidade com o gorro e peças sem fim.', weakness:'Peneira, garrafa e tirar o gorro dele.' },
   { name:'Cuca', icon:'🐊', art:'/bestiario/cuca.jpg', type:'Lenda', danger:'Alto', habitat:'Cavernas e casas de criança que não dorme', sound:'monstro-basilisco',
     desc:'Bruxa de cabeça de jacaré que coleciona medo de criança e segredo de adulto.', ability:'Magia de sono, disfarce e garras de jacaré.', weakness:'Acordar a casa inteira e luz de lamparina acesa.' },
@@ -2378,7 +2562,7 @@ const BESTIARY = [
   { name:'Boitatá', icon:'🐍', art:'/bestiario/boitata.jpg', type:'Lenda', danger:'Alto', habitat:'Campos e matas queimadas', sound:'monstro-basilisco',
     desc:'Serpente de fogo que guarda a mata de quem ateia incêndio.', ability:'Corpo flamejante e olhos que cegam de brilho.', weakness:'Respeitar a mata: ele caça quem queima, não quem passa.' },
 ];
-let bestiaryFilter = '', bestiaryType = '', bestiaryPage = 0, bestiaryFlip = '';
+let bestiaryFilter = '', bestiaryType = '', bestiaryPage = 0, bestiaryFlip = '', bestiaryOpen = true, partyOpen = false; // Party recolhível, começa fechada
 function bestiaryHtml() {
   const missionText = JSON.stringify(state?.scene || {}).toLowerCase()
     + JSON.stringify(state?.combat?.monsters || []).toLowerCase()
@@ -2389,7 +2573,10 @@ function bestiaryHtml() {
   const list = BESTIARY.filter((b) => (!bestiaryType || b.type === bestiaryType)
     && (!q || `${b.name} ${b.type} ${b.habitat} ${b.desc}`.toLowerCase().includes(q)))
     .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  return `<section class="bestiary bestiary-book"><h3 class="bestiary-title">📕 Bestiário de Verkalis</h3>
+  return `<section class="bestiary bestiary-book"><h3 class="bestiary-title collapsible-head">📕 Bestiário de Verkalis
+    <button class="btn dark small collapse-toggle" type="button" data-bestiary-toggle="1" aria-expanded="${bestiaryOpen}">${bestiaryOpen ? '▾ fechar' : '▸ abrir'}</button></h3>
+    ${bestiaryOpen ? '' : '<p class="muted small">Bestiário fechado — clique em ▸ abrir para ver as criaturas.</p>'}
+    <div class="bestiary-body" ${bestiaryOpen ? '' : 'hidden'}>
     <p class="bestiary-sub">Livro velho do aventureiro: o SEU bestiário é individual — conforme VOCÊ descobre monstros jogando (quem está junto na mesma missão vendo o mesmo monstro descobre junto), a página se abre com o desenho feito pelo seu personagem. Não descoberto = página misteriosa. ⭐ = na missão atual.</p>
     <div class="char-search-row">
       <input id="bestiarySearch" type="search" placeholder="🔎 Buscar criatura…" value="${esc(bestiaryFilter)}" aria-label="Buscar criatura">
@@ -2398,12 +2585,12 @@ function bestiaryHtml() {
       <span class="muted small">${list.length} criatura(s)</span>
     </div>
     <div class="bestiary-nav">
-      <button class="btn dark small" type="button" id="bestiaryPrev">⬅️ Página anterior</button>
+      <button class="btn dark small" type="button" id="bestiaryPrev" ${bestiaryPage<=0?'disabled':''}>⬅️ Página anterior</button>
       <span class="bestiary-sub">Página ${list.length ? Math.min(bestiaryPage, list.length - 1) + 1 : 0} de ${list.length}</span>
-      <button class="btn dark small" type="button" id="bestiaryNext">Virar página ➡️</button>
+      <button class="btn dark small" type="button" id="bestiaryNext" ${bestiaryPage>=list.length-1?'disabled':''}>Virar página ➡️</button>
     </div>
     <div class="bestiary-grid bestiary-page ${bestiaryFlip}">${list.slice(Math.min(bestiaryPage, Math.max(0, list.length - 1)), Math.min(bestiaryPage, Math.max(0, list.length - 1)) + 1).map((b) => {
-      const inMission = missionText.includes(b.name.toLowerCase().split(' ')[0]);
+      const inMission = missionText.includes(b.name.toLowerCase());
       const myBestiaryChar = state?.characters?.[state?.players?.[me.playerId]?.charId];
       const petSpeciesNames = [myBestiaryChar?.pet?.speciesName || myBestiaryChar?.pet?.species || ''].filter(Boolean);
       const discovered = b.type.startsWith('Animal') || b.name.startsWith('Seu Baltazar') || (state?.mission?.bestiaryDiscovered || []).includes(b.name) // pets/animais descobertos desde o início
@@ -2433,8 +2620,31 @@ function bestiaryHtml() {
           <div class="bestiary-sketch">${b.art ? `<img class="bestiary-art" loading="lazy" decoding="async" src="${esc(b.art)}" alt="Desenho oficial de ${esc(b.name)} no bestiário">` : `<span aria-hidden="true">${b.icon}</span>`}<em>desenhado pelo personagem</em></div>
         </div>
       </article>`;
-    }).join('') || '<p class="muted">Nenhuma criatura encontrada.</p>'}</div></section>`;
+    }).join('') || '<p class="muted">Nenhuma criatura encontrada.</p>'}</div></div></section>`;
 }
+document.addEventListener('click', (e) => {
+  if (e.target.closest?.('[data-bestiary-toggle]')) {
+    bestiaryOpen = !bestiaryOpen;
+    const box = document.querySelector('.bestiary');
+    if (box) { box.outerHTML = bestiaryHtml(); bindBestiary(); }
+    return;
+  }
+  if (e.target.closest?.('[data-party-toggle]')) {
+    partyOpen = !partyOpen;
+    const body = document.querySelector('.party-body');
+    const btn = document.querySelector('[data-party-toggle]');
+    if (body) body.hidden = !partyOpen;
+    if (btn) { btn.textContent = partyOpen ? '▾ fechar' : '▸ abrir'; btn.setAttribute('aria-expanded', String(partyOpen)); }
+    return;
+  }
+  const b = e.target.closest?.('[data-bestiary-sound]');
+  if (!b) return;
+  const id = b.dataset.bestiarySound;
+  if (window.MesaSound?.bestiary) window.MesaSound.bestiary(id);
+  else { const audio = new Audio('/sons/monstro-ogro.mp3'); audio.volume = 0.95; audio.play()?.catch?.(() => {}); }
+  b.textContent = '🔊 Tocando…';
+  setTimeout(() => { b.textContent = '🔊 Ouvir'; }, 1600);
+});
 function bindBestiary() {
   const search = $('#bestiarySearch'), type = $('#bestiaryType');
   if (search) search.oninput = () => { bestiaryFilter = search.value; bestiaryPage = 0;
@@ -2444,15 +2654,19 @@ function bindBestiary() {
   if (type) type.onchange = () => { bestiaryType = type.value; bestiaryPage = 0;
     const box = document.querySelector('.bestiary'); if (!box) return;
     box.outerHTML = bestiaryHtml(); bindBestiary(); };
-  const flipTo = (delta) => { bestiaryPage = Math.max(0, bestiaryPage + delta);
+  const flipTo = (delta) => {
+    const total = document.querySelector('.bestiary-nav .bestiary-sub')?.textContent.match(/de (\d+)/);
+    const maxPage = total ? Math.max(0, Number(total[1]) - 1) : 0; // Beta 1.0.8: não passa da última página
+    bestiaryPage = Math.min(maxPage, Math.max(0, bestiaryPage + delta));
     bestiaryFlip = delta > 0 ? 'flip-next' : 'flip-prev';
     const box = document.querySelector('.bestiary'); if (!box) return;
-    box.outerHTML = bestiaryHtml(); bindBestiary(); };
+    box.outerHTML = bestiaryHtml(); bindBestiary();
+    setTimeout(() => { bestiaryFlip = ''; }, 250); };
   const prev = $('#bestiaryPrev'), next = $('#bestiaryNext');
   if (prev) prev.onclick = () => flipTo(-1);
   if (next) next.onclick = () => flipTo(1);
-  document.querySelectorAll('[data-bestiary-sound]').forEach((b) => b.onclick = () => {
-    window.MesaSound?.start(); window.MesaSound?.effect(b.dataset.bestiarySound); });
+  // Som do bestiário por delegação global (registrada uma vez, abaixo):
+  // re-render da ficha não mata mais o clique do botão 🔊.
 }
 
 function renderCharList(myPlayer) {
@@ -2593,6 +2807,7 @@ function petCardHtml(c, mine) {
         <button class="btn gold" data-save-pet="${c.id}" type="button">💾 Salvar pet</button>
         ${pet.photo?.startsWith('data:image/') ? `<button class="btn dark" data-remove-pet-photo="${c.id}" type="button">📷 Remover foto do pet</button>` : ''}
         <button class="btn dark" data-remove-pet="${c.id}" type="button">Remover pet</button>
+        ${isHost() ? `<button class="btn gold" data-pet-level-up="${c.id}" type="button">📈 Subir nível do pet (anfitrião/adm)</button>` : ''}
       </div>
       <p class="muted small">Trocar de animal restaura PV e especial do novo pet. Remover pede confirmação.</p>
     </div>` : ''}
@@ -2725,18 +2940,25 @@ function itemTooltip(c, x) {
     .filter(Boolean).join('\n');
 }
 // Beta 1.0.4: inventário em aba própria, fora da ficha expansível
+function usedSpaces(c) {
+  return (c.inventory || []).reduce((sum, x) => {
+    const base = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8
+      : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1;
+    return sum + (base > 1 ? base * Math.max(1, x.qty || 1) : 1);
+  }, 0);
+}
 function inventoryHtml(c) {
   return `<div class="card inventory-card"><h3>🎒 Inventário de ${esc(c.name)}</h3>
     <h4>🧍 Equipamentos (arraste itens para os espaços)</h4>
     <div class="equip-silhouette" aria-label="Equipamentos ao redor do personagem">
       <div class="equip-figure" aria-hidden="true">🧍</div>
       ${[['head','🎩 Cabeça/capacete'],['accessory','💎 Amuleto/joia'],['right','✋ Mão direita'],['body','🛡️ Armadura/corpo'],['left','🤚 Mão esquerda']].map(([slot,label]) =>
-      `<div class="equip-slot equip-${slot} ${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? 'weapon-broken' : ''}" data-equip-slot="${slot}" title="${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 ? '💔 Arma quebrada — dano reduzido. Leve ao ferreiro (a partir de 5 moedas).' : label}"><span>${label}</span><strong>${esc(c.equipmentSlots?.[slot] || '— vazio —')}${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? ' 💔 QUEBRADA' : ''}</strong></div>`).join('')}
+      `<div class="equip-slot equip-${slot} ${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? 'weapon-broken' : ''}" data-equip-slot="${slot}" title="${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 ? '💔 Arma quebrada — dano reduzido. Leve ao ferreiro (a partir de 5 moedas).' : label}"><span>${label}</span><strong>${esc(c.equipmentSlots?.[slot] || '— vazio —')}${c.equipmentSlots?.[slot] ? ` <button class="btn small" type="button" data-unequip-slot="${slot}" aria-label="Retirar ${esc(c.equipmentSlots[slot])} e voltar para a mochila">↩️ Retirar p/ mochila</button>` : ''}${(slot === 'right' || slot === 'left') && (c.equipmentDurability ?? 100) <= 0 && c.equipmentSlots?.[slot] ? ' 💔 QUEBRADA' : ''}</strong></div>`).join('')}
     </div>
     <p class="muted small">Arma de duas mãos/cajado ocupa as duas mãos. Bônus escritos no item (+10% dano, +10% mana, +1 defesa, cura) valem de verdade equipados.</p>
-    <h4>🎒 Mochila (grade ${(c.backpackSize || 10)}×${(c.backpackSize || 10)} — ${(c.inventory || []).length}/${(c.backpackSize || 10) * (c.backpackSize || 10)} espaços)</h4>
+    <h4>🎒 Mochila (grade ${(c.backpackSize || 10)}×${(c.backpackSize || 10)} — ${usedSpaces(c)}/${(c.backpackSize || 10) * (c.backpackSize || 10)} espaços)</h4>
     ${(c.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8 : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0) >= (c.backpackSize || 10) * (c.backpackSize || 10) ? '<div class="backpack-full" role="alert">⚠️ Mochila cheia! Esvazie a mochila (venda, descarte no lixeiro ou use itens) ou compre uma mochila maior (10x10 → 12x12 → 14x14).</div>' : ''}
-    <p class="muted small">Arraste um item da mochila para equipar, vender ou descartar. Espaços livres: ${Math.max(0, (c.backpackSize || 10) * (c.backpackSize || 10) - (c.inventory || []).length)}.</p>
+    <p class="muted small">Arraste, toque ou aperte Enter num item para equipar; arraste para vender ou descartar. Espaços livres: ${Math.max(0, (c.backpackSize || 10) * (c.backpackSize || 10) - usedSpaces(c))}.</p>
     <div class="backpack-grid">${Array.from({ length: Math.min((c.backpackSize || 10) * (c.backpackSize || 10), Math.max(c.backpackSize || 10, Math.ceil(((c.inventory || []).length + 1) / (c.backpackSize || 10)) * (c.backpackSize || 10))) }, (_, i) => {
       const it = (c.inventory || [])[i];
       if (!it) return '<div class="backpack-slot empty"></div>';
@@ -2747,11 +2969,11 @@ function inventoryHtml(c) {
         : /(arco|machado|lança|alabarda)/i.test(it.name) ? 6 : 1;
       const dur = it.durability == null ? 100 : it.durability;
       const tip = itemTooltip(c, it) + '\nArraste para equipar ou vender.';
-      return `<div class="backpack-slot${dur <= 0 ? ' broken' : ''}" draggable="true" data-equip-item="${esc(it.name)}" style="grid-row:span ${Math.min(size, 4)}" title="${esc(tip)}"><span class="backpack-icon">${icon}</span><small>${esc(it.name.slice(0, 18))}${(it.qty || 1) > 1 ? ` ×${it.qty}` : ''}${size > 1 ? ` (${size} esp.)` : ''}</small><span class="durability-bar" aria-label="Durabilidade ${dur}%"><i style="width:${dur}%"></i></span><small class="durability-label">${dur}% · usado ${it.uses || 0}x</small></div>`;
+      return `<div class="backpack-slot${dur <= 0 ? ' broken' : ''}" draggable="true" tabindex="0" role="button" aria-label="Equipar ${esc(it.name)} (toque ou Enter)" data-equip-item="${esc(it.name)}" style="grid-row:span ${Math.min(size, 4)}" title="${esc(tip)}"><span class="backpack-icon">${icon}</span><small class="backpack-name">${esc(it.name)}${(it.qty || 1) > 1 ? ` ×${it.qty}` : ''}${size > 1 ? ` (${size} esp.)` : ''}</small><span class="durability-bar" aria-label="Durabilidade ${dur}%"><i style="width:${dur}%"></i></span><small class="durability-label">${dur}% · usado ${it.uses || 0}x</small></div>`;
     }).join('')}</div>
     <div id="trashDrop" class="trash-drop" title="Arraste itens aqui para descartar">🗑️</div>
     <h4>🎒 Inventário e moedas</h4>
-    <p>🪙 CP <strong>${c.coins?.cp || 0}</strong> · SP <strong>${c.coins?.sp || 0}</strong> · EP <strong>${c.coins?.ep || 0}</strong> · GP <strong>${c.gold ?? c.coins?.gp ?? 15} po</strong> · PP <strong>${c.coins?.pp || 0}</strong></p>
+    <p class="coins-line">🪙 CP <strong>${c.coins?.cp || 0}</strong> · SP <strong>${c.coins?.sp || 0}</strong> · EP <strong>${c.coins?.ep || 0}</strong> · GP <strong>${c.gold ?? c.coins?.gp ?? 15} po</strong> · PP <strong>${c.coins?.pp || 0}</strong></p>
     ${c.inventory?.length ? `<ul class="sheet-list">${c.inventory.map((x) =>
       `<li><strong>${esc(x.name)}</strong> ×${x.qty || 1}${x.weight ? ` <span class="muted small">(${x.weight} lb cada)</span>` : ''}${x.attuned ? ' ✨ <span class="muted small">item mágico sintonizado</span>' : x.magic ? ' ✨ <span class="muted small">item mágico</span>' : ''}${x.notes ? `<br><span class="muted small">${esc(x.notes)}</span>` : ''}</li>`).join('')}</ul>`
       : '<p class="muted">Inventário vazio.</p>'}
@@ -2762,9 +2984,11 @@ function inventoryHtml(c) {
 // Beta 1.0.4: pet em aba própria, fora da ficha e do inventário
 function petHtml(c) {
   return `<div class="card pet-card-wrap"><h3>🐾 Pet de ${esc(c.name)}</h3>${petCardHtml(c, true)}
-    <div class="equip-slot" id="petEquipSlot"><span>🐾 Pet equipado (trocar só fora de luta)</span>
+    <div class="equip-slot" id="petEquipSlot"><span>🐾 Pet equipado (guardar/soltar/trocar em luta custa a ação/turno)</span>
       <strong>${c.pet ? `${esc(c.pet.name)} (${esc(c.pet.species || '')})` : '— nenhum —'}</strong>
-      ${(c.storedPets || []).map((x) => `<button class="btn small" type="button" data-pet-swap="${esc(x.name)}">Equipar ${esc(x.name)} da mochila</button>
+      ${c.pet ? `<button class="btn small" type="button" data-pet-store="1">🔮 Guardar ${esc(c.pet.name)} no orbe</button>
+        <button class="btn small" type="button" data-pet-release="${esc(c.pet.name)}">🕊️ Soltar ${esc(c.pet.name)} para a natureza</button>` : ''}
+      ${(c.storedPets || []).map((x) => `<button class="btn small" type="button" data-pet-swap="${esc(x.name)}">🔮 Trocar/soltar ${esc(x.name)} do orbe</button>
         <button class="btn small" type="button" data-pet-release="${esc(x.name)}">Soltar ${esc(x.name)}</button>`).join('')}
       <span class="muted small">Criaturas: ${(c.pet ? 1 : 0) + (c.storedPets || []).length}/5</span>
     </div>
@@ -2783,7 +3007,7 @@ function sheetHtml(c, myPlayer, opts = {}) {
     <p>${c.present
       ? '<span class="badge-present">🟢 nesta sessão</span>'
       : '<span class="badge-absent">⚪ ausente nesta sessão — ficha salva</span>'}</p>
-    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.effectiveAc ?? c.ac}${c.pet?.ownerAcBonus ? ` (inclui +${c.pet.ownerAcBonus} do pet)` : ''} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · 🍽️ Fome: ${c.hunger ?? 25}/100 · ${Math.floor((c.minutesSinceMeal ?? 120) / 60)}h sem comer (${(c.minutesSinceMeal ?? 120) < 360 ? 'ainda não afeta testes — afeta após 6h' : (c.hunger ?? 25) >= 70 ? 'faminto: −2 nos testes' : 'com fome: −1 nos testes'}) · 🏆 Vitórias: ${c.wins || 0} (${(c.wins || 0) >= 5 ? 'temido — impõe medo e é menos assaltado' : 'construindo fama'}) · 🌟 Reputação: ${esc(state?.story?.reputation?.label || 'conhecido')} · 🔨 Arma nível ${c.weaponLevel || 1} (durabilidade ${c.equipmentDurability ?? 100}%) · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
+    <p><strong>${c.hp}/${c.maxHp} PV</strong>${c.tempHp ? ` (+${c.tempHp} temporários)` : ''} · CA ${c.effectiveAc ?? c.ac}${c.pet?.ownerAcBonus ? ` (inclui +${c.pet.ownerAcBonus} do pet)` : ''} · Iniciativa ${signed(c.init)} · Deslocamento ${c.speed ?? 9} m${c.heroicInspiration ? ' · ✨ Inspiração Heroica disponível' : ''}${c.conditions?.length ? `<br>⚠️ Condições: <strong>${esc(c.conditions.join(', '))}</strong>` : ''}${c.nextTestBonus ? `<br>✨ Vantagem narrativa: +${c.nextTestBonus} no próximo teste` : ''}<br><span class="muted small">Dados de Vida: ${c.hitDice?.remaining ?? c.level}/${c.hitDice?.total ?? c.level} d${c.hitDice?.die ?? 8} · ${hungerBarHtml(c)} · ${Math.floor((c.minutesSinceMeal ?? 120) / 60)}h sem comer (${(c.minutesSinceMeal ?? 120) < 360 ? 'ainda não afeta testes — afeta após 6h' : (c.hunger ?? 25) >= 70 ? 'faminto: −2 nos testes' : (c.hunger ?? 25) >= 45 ? 'com fome: −1 nos testes' : 'sem penalidade agora'}) · 🏆 Vitórias: ${c.wins || 0} (${(c.wins || 0) >= 5 ? 'temido — impõe medo e é menos assaltado' : 'construindo fama'}) · 🌟 Reputação: ${esc(state?.story?.reputation?.label || 'conhecido')} · 🔨 Arma nível ${c.weaponLevel || 1} (durabilidade ${c.equipmentDurability ?? 100}%) · Testes de morte: ${c.deathSaves?.s || 0} sucesso(s), ${c.deathSaves?.f || 0} falha(s)${c.dead ? ' · 💀 morto' : c.stable ? ' · estabilizado' : ''}</span></p>
     ${xpBarHtml(c)}
     <p class="muted small">🐾 Seu pet fica na aba <strong>🐾 Pet</strong>.</p>
     <div class="sheet-grid">${Object.entries(c.attrs).map(([k, v]) =>
@@ -3003,14 +3227,16 @@ function renderLevelCards(myPlayer) {
       ${choices}
       ${featuresHtml(c.features, 'Todas as habilidades atuais', c.level)}
       <div class="row wrap">
-        ${mine && p.canLevelUp ? `<button class="btn gold" data-levelup="${c.id}">📈 Subir para o nível ${p.level}</button>` : ''}
+        ${mine && p.canLevelUp ? `<button class="btn gold" data-levelup="${c.id}">✅ Confirmar escolha e subir para o nível ${p.level}</button>` : ''}
         ${mine && !p.canLevelUp ? `<button class="btn dark" disabled>📈 Subir (faltam ${p.missing} XP)</button>` : ''}
-        ${isHost() ? `<button class="btn ${p.canLevelUp ? 'gold' : 'dark'}" data-levelup-host="${c.id}">${p.canLevelUp ? `Conceder nível ${p.level}` : `Conceder nível ${p.level} por marco (sem XP)`}</button>` : ''}
+        ${isHost() ? `<button class="btn ${p.canLevelUp ? 'gold' : 'dark'}" data-levelup-host="${c.id}">${p.canLevelUp ? `✅ Confirmar e conceder nível ${p.level}` : `Conceder nível ${p.level} por marco (sem XP)`}</button>` : ''}
       </div></div>`;
   }).join('');
   const chosen = (id) => document.querySelector(`input[name="choice-${id}"]:checked`)?.value;
   document.querySelectorAll('[data-levelup]').forEach((b) => b.onclick = () => {
-    if (confirm('Subir de nível agora? Você cura até o PV cheio, os recursos voltam e a ficha atualiza com as habilidades novas.'))
+    const radio = document.querySelector(`input[name="choice-${b.dataset.levelup}"]:checked`);
+    const choiceName = radio?.closest('.choice-card')?.querySelector('strong')?.textContent || '';
+    if (confirm(`Confirmar a escolha${choiceName ? ` "${choiceName}"` : ''} e subir de nível agora? O botão confirmar APLICA: cura até o PV cheio, recursos voltam e a ficha atualiza com as habilidades novas.`))
       send({ type: 'level_up', characterId: b.dataset.levelup, choiceId: chosen(b.dataset.levelup) });
   });
   document.querySelectorAll('[data-levelup-host]').forEach((b) => b.onclick = () => {
@@ -3103,6 +3329,17 @@ function combatGuideCards(c) {
     add('🏃', 'Correr / Desengajar', 'Ação', 'Reposicione-se, fuja ou alcance um aliado caído sem provocar ataque.', 'Desengajo e me afasto para uma posição segura');
     add('🧪', 'Poção + ataque', 'Ação bônus + ação', 'Beba a poção como bônus e ataque no mesmo turno.', 'Bebo uma poção de cura e ataco o inimigo mais perto');
     add('🤝', 'Ajudar aliado', 'Ação', 'Dê vantagem ao próximo ataque de um aliado contra um inimigo.', 'Ajudo meu aliado a acertar o inimigo mais perto');
+  }
+  // Guia vivo: habilidades/magias novas da ficha entram sozinhas.
+  const knownTitles = cards.map((k) => k.title.toLowerCase());
+  for (const f of [...(c.features || []), ...(c.extraFeatures || [])]) {
+    const name = typeof f === 'string' ? f : f.name; if (!name) continue;
+    if (knownTitles.some((t) => t.includes(String(name).toLowerCase().slice(0, 12)))) continue;
+    add('✨', name, 'Habilidade da ficha', (typeof f === 'object' && f.desc) || 'Habilidade atual da sua ficha — toque para usar.', `Uso ${name} no inimigo mais perto`);
+  }
+  for (const sp of [...(c.spells || []), ...(c.spellDetails || []).map((x) => x.name)]) {
+    if (!sp || knownTitles.some((t) => t.includes(String(sp).toLowerCase().slice(0, 12)))) continue;
+    add('🔮', sp, 'Magia da ficha', 'Magia atual da sua ficha — toque para conjurar.', `Conjuro ${sp} no inimigo mais perto`);
   }
   if (c.pet) {
     add(c.pet.icon, `${c.pet.name} ataca junto`, 'Pet · automático',
@@ -3229,7 +3466,7 @@ function renderCombatActorTabs(myPlayer) {
   if (!pet && combatActorTab === 'pet') combatActorTab = 'personagem';
   const charPanel = `<div class="actor-tab-panel"><img src="${esc(charArt(myChar))}" alt="Foto de ${esc(myChar.name)}" onerror="this.onerror=null;this.src='/cena-vila.jpg'">
     <div><strong>🧑 ${esc(myChar.name)}</strong> · ${esc(myChar.cls)} nível ${myChar.level}<br>
-    ❤️ ${myChar.hp}/${myChar.maxHp} PV · 🛡️ CA ${myChar.effectiveAc ?? myChar.ac}<br>
+    ❤️ ${myChar.hp}/${myChar.maxHp} PV ${hungerBarHtml(myChar)} · 🛡️ CA ${myChar.effectiveAc ?? myChar.ac}<br>
     <span class="muted small">Ataques: ${esc((myChar.attacks || []).map((a) => `${a.name} ${a.hit || ''} ${a.damage || ''}`).join(' · ') || myChar.attack?.name || '—')}<br>
     Habilidades: ${esc((myChar.features || []).slice(-4).map((f) => f.name).join(' · ') || '—')}</span></div></div>`;
   const petPanel = pet ? `<div class="actor-tab-panel"><img class="${pet.photo?.startsWith('data:image/') ? '' : 'pet-fallback-art'}" src="${esc(pet.photo?.startsWith('data:image/') ? pet.photo : '/pet.svg')}" alt="Foto de ${esc(pet.name)}" style="object-position:${pet.photoFocus?.x ?? 50}% ${pet.photoFocus?.y ?? 42}%" onerror="this.onerror=null;this.src='/pet.svg'">
@@ -3241,9 +3478,9 @@ function renderCombatActorTabs(myPlayer) {
     <button class="btn dark small" type="button" data-pet-action="${esc(pet.name)}, usa ${esc(pet.special?.name || 'o especial')}!">✨ Especial</button>
     <button class="btn dark small" type="button" data-pet-action="${esc(pet.name)}, defende e fica perto de mim!">🛡️ Defender</button></div></div></div>` : '';
   box.hidden = false;
-  box.innerHTML = `<div class="actor-tab-row" role="tablist">
-      <button class="actor-tab ${combatActorTab === 'personagem' ? 'active' : ''}" type="button" data-actor-tab="personagem">🧑 Personagem${entry?.kind === 'player' && entry.charId === myPlayer.charId ? ' ▶ vez' : ''}</button>
-      ${pet ? `<button class="actor-tab ${combatActorTab === 'pet' ? 'active' : ''}" type="button" data-actor-tab="pet">🐾 Pet — ${esc(pet.name)}${entry?.kind === 'pet' && entry.charId === myPlayer.charId ? ' ▶ vez' : ''}</button>` : ''}
+  box.innerHTML = `<div class="actor-tab-row" aria-label="Quem age no combate">
+      <button class="actor-tab ${combatActorTab === 'personagem' ? 'active' : ''}" type="button" data-actor-tab="personagem" aria-pressed="${combatActorTab === 'personagem'}">🧑 Personagem${entry?.kind === 'player' && entry.charId === myPlayer.charId ? ' ▶ vez' : ''}</button>
+      ${pet ? `<button class="actor-tab ${combatActorTab === 'pet' ? 'active' : ''}" type="button" data-actor-tab="pet" aria-pressed="${combatActorTab === 'pet'}">🐾 Pet — ${esc(pet.name)}${entry?.kind === 'pet' && entry.charId === myPlayer.charId ? ' ▶ vez' : ''}</button>` : ''}
     </div>${combatActorTab === 'pet' && pet ? petPanel : charPanel}
     <p class="muted small">${combatActorTab === 'pet' ? `A ação abaixo comanda ${esc(pet?.name || 'o pet')}.` : 'A ação abaixo é do seu personagem.'} A aba abre sozinha na vez de cada um.</p>`;
   box.querySelectorAll('[data-actor-tab]').forEach((b) => b.onclick = () => { combatActorTab = b.dataset.actorTab; renderCombatActorTabs(myPlayer); });
@@ -3267,10 +3504,20 @@ function renderCombatGuide(myPlayer) {
         <strong>${k.icon} ${esc(k.title)}</strong><span class="guide-kind">${esc(k.kind)}</span>
         <span>${esc(k.desc)}</span><em>Toque para preencher a ação ↓</em></button>`).join('')}</div>`;
   };
-  box.innerHTML = `<h3>🧭 Guia de combate <span class="muted small">suas habilidades, o que fazem e quando usar — sem sair desta aba</span></h3>
-    <p class="muted small">Turno dividido: <strong>movimento + ação de ataque + ação bônus/cura</strong> (Fúria, poção ou Palavra Curativa) na mesma vez, quando a ficha permitir. Escreva os dois juntos — ex.: “entro em Fúria e ataco”. O próximo turno só libera quando o Mestre termina de narrar.</p>`
+  const actionCard = document.getElementById('combatActionCard');
+  if (actionCard && actionCard.parentElement !== box) box.appendChild(actionCard); // ação de combate dentro do guia
+  box.innerHTML = `<h3 class="collapsible-head">🧭 Guia de combate
+    <button class="btn dark small collapse-toggle" type="button" data-guide-explain aria-expanded="false">▸ explicações</button></h3>
+    <div data-guide-explain-body hidden><p class="muted small">Turno dividido: <strong>movimento + ação de ataque + ação bônus/cura</strong> na mesma vez, quando a ficha permitir. Escreva os dois juntos — ex.: “entro em Fúria e ataco”.</p></div>`
     + (myChar ? section(myChar, '🙋 Suas habilidades') : '')
     + (showTurn ? section(turnChar, '🎯 Vez agora de') : '');
+  box.querySelector('[data-guide-explain]')?.addEventListener('click', (e) => {
+    const body = box.querySelector('[data-guide-explain-body]');
+    if (body) { body.hidden = !body.hidden;
+      e.currentTarget.textContent = body.hidden ? '▸ explicações' : '▾ explicações';
+      e.currentTarget.setAttribute('aria-expanded', String(!body.hidden)); }
+  });
+  if (actionCard) box.appendChild(actionCard);
   box.querySelectorAll('[data-guide-text]').forEach((b) => b.onclick = () => {
     const t = document.getElementById('combatActionText');
     if (t) { fillActionBox(t, b.dataset.guideText); t.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
@@ -3351,10 +3598,12 @@ function renderCombat(myPlayer) {
         ${atkName && tgtName ? `<p class="arena-caption">⚔️ ${esc(atkName)} atacando 🎯 ${esc(tgtName)}</p>` : ''}
       </div>`;
     })()}
+    ${!pvp && myPlayer?.charId && !state.combat.order.some((o) => o.kind === 'player' && o.charId === myPlayer.charId)
+      ? `<p class="muted small">👀 Você está assistindo — a briga é só dos participantes escolhidos. <button class="btn gold small" type="button" data-join-combat="1">🥊 Entrar na briga</button></p>` : ''}
     ${pvp ? `<h4>🥊 Duelistas</h4>` + [pvp.aId, pvp.bId].map((id) => state.characters[id]).filter(Boolean).map((c) => `<div class="monster"><span class="monster-name"><strong>${esc(c.name)}</strong> · CA ${c.effectiveAc ?? c.ac}</span><span class="hpbar"><i style="width:${Math.max(0, c.hp / c.maxHp * 100)}%"></i></span><span>${c.hp}/${c.maxHp} PV${c.conditions?.length ? ` · ⚠️ ${esc(c.conditions.join(', '))}` : ''}</span>${myTurn && c.id !== myPlayer.charId && c.hp > 0 ? `<button class="btn gold" data-pvp-attack="${esc(c.id)}">${pvp.nonlethal ? '🥊 Atacar (não letal)' : '⚔️ Atacar'}</button>` : ''}</div>`).join('') : `<h4>👹 Inimigos nesta luta</h4>`} ` +
     state.combat.monsters.map((m) => `<div class="monster ${m.hp <= 0 ? 'defeated' : ''}"><span class="monster-name"><img class="monster-thumb" ${artImgAttrs(m.art || MONSTER_ART, m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}${m.artFocus ? ` style="object-position:${m.artFocus.x}% ${m.artFocus.y}%"` : ''} alt="Retrato de ${esc(m.name)}" onerror="this.onerror=null;this.src='${esc(m.artFallback || (String(m.art || '').includes('goblin') ? '/goblin.jpg' : '/cena-vila.jpg'))}'"><strong>${esc(m.name)}</strong> · CA ${m.ac}</span>
       <span class="hpbar"><i style="width:${Math.max(0, m.hp / m.maxHp * 100)}%"></i></span><span>${m.hp <= 0 ? '💀 derrotado' : `${m.hp}/${m.maxHp} PV`}${m.surprised ? ' · 🫥 Surpreso (sem reação)' : ''}${m.conditions?.length ? ` · ⚠️ ${esc(m.conditions.join(', '))}` : ''}</span>
-      ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}" ${narrationGateActive() ? 'disabled' : ''}>${narrationGateActive() ? '🎙️ Aguarde…' : 'Atacar'}</button>` : ''}</div>`).join('') +
+      ${myTurn && m.hp > 0 ? `<button class="btn gold" data-attack="${esc(m.id)}" ${narrationGateActive() ? 'disabled' : ''}>${narrationGateActive() ? '🎙️ Aguarde…' : 'Atacar'}</button> <button class="btn dark" data-attack-melee="${esc(m.id)}" ${narrationGateActive() ? 'disabled' : ''} title="Soco ou arma improvisada (garrafa, cadeira, pedra) — também para arqueiro">🥊 Corpo a corpo</button>` : ''}</div>`).join('') +
     (() => {
       const fallen = Object.values(state.characters).filter((c) => c.present && c.id !== myPlayer.charId && (c.hp <= 0 || c.dead));
       if (!fallen.length) return '';
@@ -3378,6 +3627,8 @@ function renderCombat(myPlayer) {
             : entryDefeated ? `<p class="muted">${esc(entry.label)} já foi derrotado e sai da iniciativa — o turno passa automaticamente para o próximo vivo.</p>`
             : `<p class="muted">Aguardando o turno de ${esc(entry.label)}. Cada jogador comanda só o próprio personagem; os monstros agem descritos pelo Mestre.</p>`);
   document.querySelectorAll('[data-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attack }));
+  document.querySelectorAll('[data-attack-melee]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.attackMelee, melee: true }));
+  document.querySelectorAll('[data-join-combat]').forEach((b) => b.onclick = () => send({ type:'join_combat' }));
   document.querySelectorAll('[data-pvp-attack]').forEach((b) => b.onclick = () => send({ type:'attack', targetId: b.dataset.pvpAttack }));
   const db = $('#defendBtn'); if (db) db.onclick = () => send({ type:'defend' });
   const pb = $('#passBtn'); if (pb) pb.onclick = () => send({ type:'pass' });
@@ -3397,16 +3648,20 @@ function renderNotifications() {
   const list = document.getElementById('notifList');
   const clearBtn = document.getElementById('notifClearBtn');
   if (!bell || !badge || !panel || !list) return;
+  bell.hidden = !me; if (!me) { panel.hidden = true; notifOpen = false; }
   const items = state?.notifications || [];
   const unread = items.filter((n) => !n.read).length;
   badge.hidden = !unread;
   badge.textContent = unread > 9 ? '9+' : String(unread);
   bell.classList.toggle('has-unread', unread > 0);
   panel.hidden = !notifOpen;
+  bell.setAttribute('aria-expanded', String(!!notifOpen));
+  bell.setAttribute('aria-label', unread ? `Notificações, ${unread} não lida(s)` : 'Notificações');
   if (clearBtn) clearBtn.disabled = !items.length;
   list.innerHTML = items.length ? items.map((n) => `<article class="notif-item ${n.read ? '' : 'unread'}">
     <strong>${esc(n.icon || '🔔')} ${esc(n.title || '')}</strong>
     <p>${esc(n.text || '')}</p>
+    ${n.kind === 'guild_invite' && !n.resolved ? `<div class="row wrap"><button class="btn gold small" type="button" data-guild-accept="${esc(n.id)}">✅ Aceitar e entrar na guilda</button><button class="btn dark small" type="button" data-guild-refuse="${esc(n.id)}">Recusar</button></div>` : n.kind === 'guild_invite' ? `<p class="muted small">${n.resolved === 'accepted' ? '✅ Você aceitou — está na guilda.' : 'Convite recusado.'}</p>` : ''}
     <time>${new Date(n.at || Date.now()).toLocaleString('pt-BR')}</time></article>`).join('')
     : '<p class="muted small">Nenhuma notificação ainda. Jogue: XP, level up, missão nova e criatura nova aparecem aqui.</p>';
 }
@@ -3446,7 +3701,13 @@ function renderBaltazarShop() {
   const box = document.getElementById('baltazarShop'); if (!box) return;
   const shop = state?.baltazarShop;
   box.hidden = !shop;
-  if (!shop) return;
+  if (!shop) { box.dataset.sig = ''; return; }
+  // Guarda de digitação/foco: não reconstrói a loja se nada mudou.
+  const sig = JSON.stringify([shop.items.map((i) => i.name + i.price),
+    state.characters[state.players[me.playerId]?.charId]?.gold,
+    (state.characters[state.players[me.playerId]?.charId]?.inventory || []).map((x) => x.name + x.qty)]);
+  if (box.dataset.sig === sig && box.innerHTML) return;
+  box.dataset.sig = sig;
   box.innerHTML = `<h3 class="serif">🎒 Seu Baltazar, o Mochileiro — catálogo</h3>
     <p class="muted small">Criatura antiga peregrina. Escolha (ou nada): quando todos escolherem, ele vai embora e desaparece.</p>
     ${shop.items.map((it) => `<article class="shop-item"><strong>${esc(it.name)}</strong> — ${it.price} po
@@ -3455,10 +3716,10 @@ function renderBaltazarShop() {
       <button class="btn small" type="button" data-baltazar-neg="${esc(it.name)}" data-pct="10">Negociar −10%</button>
       <button class="btn small" type="button" data-baltazar-neg="${esc(it.name)}" data-pct="30">Pedir −30%</button></article>`).join('')}
     <h4>🎒 Seu inventário — arraste para vender ao Seu Baltazar</h4>
-    <p class="muted small">Suas moedas: ${(state.characters.find((c) => c.id === state.players[me.playerId]?.charId)?.gold || 0)} po (compras consomem as moedas). Preço de venda = metade do valor; pede confirmação antes de concluir.</p>
+    <p class="muted small">Suas moedas: ${(state.characters[state.players[me.playerId]?.charId]?.gold || 0)} po (compras consomem as moedas). Preço de venda = metade do valor; pede confirmação antes de concluir.</p>
     <div id="sellDrop" class="equip-slot"><span>💰 Solte aqui para vender</span></div>
-    <div class="row wrap">${(state.characters.find((c) => c.id === state.players[me.playerId]?.charId)?.inventory || []).map((x) =>
-      `<span class="equip-item" draggable="true" data-sell-item="${esc(x.name)}">🎒 ${esc(x.name)} ×${x.qty || 1} — vende por ~${Math.max(1, Math.floor(((shop.items.find((i) => x.name.startsWith(i.name))?.price) || 10) / 2))} po</span>`).join('') || '<span class="muted">Inventário vazio.</span>'}</div>
+    <div class="row wrap">${(state.characters[state.players[me.playerId]?.charId]?.inventory || []).map((x) =>
+      `<span class="equip-item" draggable="true" tabindex="0" role="button" aria-label="Vender ${esc(x.name)} ao Seu Baltazar (Enter)" data-sell-item="${esc(x.name)}">🎒 ${esc(x.name)} ×${x.qty || 1} — vende por ~${Math.max(1, Math.floor(((shop.items.find((i) => x.name.startsWith(i.name))?.price) || 10) / 2))} po</span>`).join('') || '<span class="muted">Inventário vazio.</span>'}</div>
     <button class="btn dark small" type="button" id="baltazarDone">Não quero nada / terminei</button>`;
   box.querySelectorAll('[data-baltazar-neg]').forEach((b) => b.onclick = () => send({ type: 'baltazar_negotiate', item: b.dataset.baltazarNeg, pct: Number(b.dataset.pct) }));
   box.querySelectorAll('[data-baltazar-buy]').forEach((b) => b.onclick = () => send({ type: 'baltazar_buy', item: b.dataset.baltazarBuy }));
@@ -3487,9 +3748,20 @@ document.addEventListener('drop', (e) => {
   if (item && confirm(`Vender "${item}" para o Seu Baltazar?`)) send({ type: 'baltazar_sell', item });
 });
 
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const it = e.target.closest?.('[data-sell-item]'); if (!it) return;
+  e.preventDefault();
+  if (confirm(`Vender "${it.dataset.sellItem}" para o Seu Baltazar?`))
+    send({ type: 'baltazar_sell', item: it.dataset.sellItem });
+});
 document.addEventListener('click', (e) => {
+  const un = e.target.closest?.('[data-unequip-slot]');
+  if (un) { send({ type: 'equip_item', slot: un.dataset.unequipSlot, item: '' }); toast('↩️ Item retirado — voltou para a mochila.'); return; }
   const b = e.target.closest?.('[data-pet-swap]');
   if (b) send({ type: 'pet_swap', name: b.dataset.petSwap });
+  const st = e.target.closest?.('[data-pet-store]');
+  if (st) send({ type: 'pet_store' });
 });
 document.addEventListener('dragover', (e) => { if (e.target.closest?.('#trashDrop')) e.preventDefault(); });
 document.addEventListener('drop', (e) => {
@@ -3505,3 +3777,18 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-pet-release]');
   if (b && confirm(`Soltar ${b.dataset.petRelease} de volta para a natureza?`)) send({ type: 'pet_release', name: b.dataset.petRelease });
 });
+
+document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target?.id === 'worldMapFigure') {
+    e.preventDefault(); e.target.click(); return;
+  }
+  if (e.key !== 'Escape') return; if (notifOpen) { notifOpen = false; renderNotifications(); document.getElementById('notifBell')?.focus(); } const clockPanel=document.getElementById('clockPanel'); if (clockPanel && !clockPanel.hidden) { clockPanel.hidden=true; document.getElementById('clockBtn')?.setAttribute('aria-expanded','false'); document.getElementById('clockBtn')?.focus(); } });
+
+// Beta 1.0.8: equipar por toque/teclado (celular não arrasta HTML5)
+function equipByTap(item){ if(!item) return; const n=item.toLowerCase();
+  const slot=/elmo|capacete|chapéu|chapeu|coroa/.test(n)?'head':/amuleto|colar/.test(n)?'accessory':/anel/.test(n)?'accessory':/armadura|cota|peitoral|manto|capa/.test(n)?'body':/escudo/.test(n)?'left':'right';
+  send({type:'equip_item',slot,item}); }
+document.addEventListener('click',(e)=>{ const it=e.target.closest?.('[data-equip-item]'); if(it) equipByTap(it.dataset.equipItem); });
+document.addEventListener('keydown',(e)=>{ if(e.key!=='Enter'&&e.key!==' ')return; const it=e.target.closest?.('[data-equip-item]'); if(it){e.preventDefault();equipByTap(it.dataset.equipItem);} });
+// vender por toque: clique no item da loja do Baltazar vende com confirmação
+document.addEventListener('click',(e)=>{ const it=e.target.closest?.('[data-sell-item]'); if(it&&confirm(`Vender "${it.dataset.sellItem}" para o Seu Baltazar?`)) send({type:'baltazar_sell',item:it.dataset.sellItem}); });
