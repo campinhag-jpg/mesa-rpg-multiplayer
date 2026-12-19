@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=109">
+<link rel="stylesheet" href="/style.css?v=1011">
 </head>
 <body>
 <!-- Notificações estilo celular: sino no canto superior direito -->
@@ -37,7 +37,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.9</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.11</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -222,7 +222,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.9</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.11</span></p>
     </footer>
   </div>
 </section>
@@ -256,6 +256,9 @@
       <div id="missionBox" class="mission-box" hidden></div>
     </header>
 
+    <div id="orderBox" class="card" hidden></div>
+    <div id="turnBanner" class="turn-banner" aria-live="polite"></div>
+    <button id="votePassTurnBtn" class="btn gold vote-pass-turn" type="button" aria-pressed="false" aria-live="polite">🗳️ Votar para passar o turno (0/0)</button>
     <div class="game-layout">
     <div class="card scene-board">
       <h3>Quadro de cena</h3>
@@ -273,10 +276,7 @@
       <div id="missionSuggestBox" class="muted small" hidden></div>
     </div>
     <div class="game-side">
-    <div id="orderBox" class="card" hidden></div>
-    <div id="turnBanner" class="turn-banner" aria-live="polite"></div>
-    <button id="votePassTurnBtn" class="btn gold vote-pass-turn" type="button" aria-pressed="false" aria-live="polite">🗳️ Votar para passar o turno (0/0)</button>
-    <div class="card">
+    <div class="card narration-card">
       <h3>🎙️ Narração do Mestre</h3>
       <p id="narrationText" class="narration" aria-live="polite">Aguardando todos ficarem prontos…</p>
       <div id="pendingTestBox"></div>
@@ -293,16 +293,6 @@
         </div>
         <p id="micCorrectStatus" class="muted small voice-status" aria-live="polite"></p>
       </div>
-    </div>
-    <div class="card">
-      <h3>✍️ Sua ação (liberdade total)</h3>
-      <textarea id="actionText" rows="3" aria-label="Sua ação no jogo" placeholder="Escreva o que SEU personagem faz — qualquer coisa: conversar, intimidar, lutar, chutar um goblin... O Mestre reage e pede o teste certo."></textarea>
-      <div class="row wrap">
-        <button id="micActionBtn" class="btn dark mic-btn" type="button">🎤 Falar</button>
-        <button id="sendActionBtn" class="btn gold">Enviar ação</button>
-      </div>
-      <p id="micActionStatus" class="muted small voice-status" aria-live="polite"></p>
-      <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
     </div>
     </div>
     </div>
@@ -438,8 +428,8 @@
 </main>
 <div id="travelOverlay" hidden></div>
 <div id="deathOverlay" hidden></div>
-<!-- Beta 1.0.9 (Gabriel): chat/narração recolhível no canto inferior
-     direito, disponível em TODAS as abas, igual ao relógio. -->
+<!-- Beta 1.0.11 (Gabriel): sem caixa de ação principal — só o chat do
+     canto, escrita ou voz, em TODAS as abas, alinhado com o relógio. -->
 <div id="chatDock" class="chat-dock" hidden>
   <button id="chatDockToggle" class="chat-dock-toggle" type="button" aria-expanded="false" aria-controls="chatDockPanel" aria-label="Abrir chat e narração do Mestre">💬<span id="chatDockBadge" hidden>•</span></button>
   <section id="chatDockPanel" class="chat-dock-panel" hidden aria-label="Chat e narração do Mestre">
@@ -448,11 +438,14 @@
     <p id="chatDockTurn" class="muted small" aria-live="polite"></p>
     <p id="chatDockNarration" class="narration" aria-live="polite">Aguardando narração…</p>
     <div id="chatDockPending"></div>
-    <textarea id="chatDockText" rows="2" aria-label="Sua ação (chat rápido, vale em qualquer aba)" placeholder="Escreva sua ação aqui — computa igual à tela principal…"></textarea>
+    <textarea id="chatDockText" rows="2" aria-label="Sua ação no jogo (chat do canto, vale em qualquer aba)" placeholder="Escreva o que SEU personagem faz — qualquer coisa…"></textarea>
     <div class="row wrap">
+      <button id="chatDockMic" class="btn dark mic-btn" type="button">🎤 Falar</button>
       <button id="chatDockSend" class="btn gold" type="button">Enviar ação</button>
       <button id="chatDockVote" class="btn dark" type="button" aria-pressed="false">🗳️ Votar passar turno</button>
     </div>
+    <p id="chatDockMicStatus" class="muted small voice-status" aria-live="polite"></p>
+    <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
   </section>
 </div>
 <div id="astroClock" class="astro-clock" hidden aria-label="Relógio astronômico da saga"></div>
@@ -460,13 +453,13 @@
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel" role="status"></p></div>
 <div id="toast" hidden role="status"></div>
-<script src="/creator-sound.js?v=109"></script>
-<script src="/app.js?v=109"></script>
+<script src="/creator-sound.js?v=1011"></script>
+<script src="/app.js?v=1011"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.0.9</span>
+    <span class="game-version" data-game-version>Beta 1.0.11</span>
   </footer>
 </body>
 </html>

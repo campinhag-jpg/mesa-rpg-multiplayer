@@ -1352,3 +1352,25 @@ section[data-panel="combate"] h3{margin:.2rem 0 .4rem;font-size:1rem}
 .guild-member{display:flex;flex-direction:column;align-items:center;gap:2px;width:56px;text-align:center}
 .guild-member img,.guild-member-fallback{width:48px;height:48px;border-radius:50%!important;object-fit:cover;border:2px solid #b8860b;display:grid;place-items:center;background:#f3e5c3;font-size:22px}
 .guild-member small{font-size:.72rem;overflow-wrap:anywhere}
+
+/* Beta 1.0.10 (Gabriel): guia de combate abrível/fechável, leve e cabendo
+   na tela; fechado, só o cabeçalho com setinha + caixa de ação aparecem. */
+#combatGuideBox{max-width:100%;overflow-x:hidden}
+.combat-guide-body[hidden]{display:none!important}
+.combat-guide-body .guide-grid{grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr))}
+#combatGuideBox>#combatActionCard{margin-top:.6rem}
+@media(max-width:640px){.combat-guide-body .guide-grid{grid-template-columns:repeat(auto-fill,minmax(min(132px,100%),1fr))}}
+
+/* Beta 1.0.11 (Gabriel): quinas do Quadro de cena e da Narração alinhadas
+   (vez/votação em faixa própria acima), chat do canto mais pra cima na
+   mesma altura do relógio, e sugestões nunca atrás do Registro da mesa
+   (quadro sem sticky sobreposto; registro em fluxo normal abaixo). */
+.game-layout{align-items:start}
+.game-layout>.scene-board,.game-layout>.game-side>.narration-card{margin-top:0!important;box-sizing:border-box;min-width:0}
+.scene-board{position:static!important}
+.game-log{position:relative;z-index:0;clear:both}
+#sceneSuggestions,#sceneSuggestionsLabel,#missionSuggestBtn,#missionSuggestBox{position:relative;z-index:1}
+.chat-dock{bottom:5.2rem;right:.7rem;z-index:1100}
+.turn-banner{max-width:none;margin-left:0;margin-right:0;box-sizing:border-box}
+.chat-dock-panel{bottom:64px}
+@media(max-width:640px){.chat-dock{bottom:6.4rem}.chat-dock-toggle{width:52px;height:52px}}

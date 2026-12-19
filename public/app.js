@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.0.9';
+const GAME_VERSION = 'Beta 1.0.11';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -741,7 +741,8 @@ function speakDevice(text, onDone, segments = null) {
   const cleanPhrase = (value) => String(value || '')
     .replace(/\[\s*voz\s*:[^\]]{1,40}\]\s*/gi, '')
     .replace(/PV/g, 'pontos de vida').replace(/CA/g, 'classe de armadura')
-    .replace(/🎙️|✍️|🎲|✅|⏳|🚪|👋|↺|⏭️|🎓|❓|⭐|📈/g, '');
+    .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D\u20E3\u2600-\u27BF\u2B00-\u2BFF]/gu, '') // Beta 1.0.11: voz do aparelho também não lê emojis
+    .replace(/\s+([.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
   const splitPhrases = (value) => {
     const clean = cleanPhrase(value);
     return (clean.match(/[^.!?…]+[.!?…]+/g) || [clean]).map((p) => p.trim()).filter(Boolean);
@@ -921,6 +922,8 @@ $('#restartTableBtn').onclick = () => { if (confirm('Reiniciar a mesa para todos
 $('#skipNarrationBtn').onclick = () => send({ type:'skip_narration' });
 // Interromper e corrigir o Mestre: para a voz na hora (neste aparelho e,
 // pelo servidor, em todos) e abre a caixa de correção.
+let voiceChatDock = null; // Beta 1.0.11: microfone do chat do canto
+function openChatDock() { const p=document.getElementById('chatDockPanel'); const t=document.getElementById('chatDockToggle'); if(p&&t){p.hidden=false;t.setAttribute('aria-expanded','true');} }
 {
   const dockToggle = document.getElementById('chatDockToggle');
   const dockPanel = document.getElementById('chatDockPanel');
@@ -935,7 +938,7 @@ $('#skipNarrationBtn').onclick = () => send({ type:'skip_narration' });
   const dockSendBtn = document.getElementById('chatDockSend');
   if (dockSendBtn) dockSendBtn.onclick = () => {
     const box = document.getElementById('chatDockText');
-    const t = box?.value.trim(); if (!t) { toast('Escreva sua ação primeiro.'); return; }
+    voiceChatDock?.stop(); const t = box?.value.trim(); if (!t) { toast('Escreva ou fale sua ação primeiro.'); return; }
     send({ type: 'action', text: t }); box.value = '';
   };
   const dockText = document.getElementById('chatDockText');
@@ -1117,15 +1120,14 @@ function setupVoiceInput(btnId, textId, statusId, { autoSendCheckboxId = null, s
     };
   }
 }
-const voiceAction = setupVoiceInput('micActionBtn', 'actionText', 'micActionStatus',
-  { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendActionBtn' });
+voiceChatDock = setupVoiceInput('chatDockMic', 'chatDockText', 'chatDockMicStatus',
+  { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'chatDockSend' });
 const voiceAsk = setupVoiceInput('micAskBtn', 'askText', 'micAskStatus');
 const voiceCorrect = setupVoiceInput('micCorrectBtn', 'correctText', 'micCorrectStatus');
 const voiceCombat = setupVoiceInput('micCombatBtn', 'combatActionText', 'micCombatStatus',
   { autoSendCheckboxId: 'autoSendVoice', sendBtnId: 'sendCombatActionBtn' });
 
 $('#askBtn').onclick = () => { voiceAsk?.stop(); const t = $('#askText').value.trim(); if (!t) { toast('Escreva sua dúvida para o Mestre.'); return; } send({ type:'ask_dm', text: t }); $('#askText').value = ''; toast('🎓 Pergunta enviada ao Mestre…'); };
-$('#sendActionBtn').onclick = () => { voiceAction?.stop(); const t = $('#actionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação primeiro.'); return; } send({ type:'action', text: t }); $('#actionText').value = ''; };
 const sendCombatBtn = document.getElementById('sendCombatActionBtn');
 let combatActorTab = 'personagem', combatActorTurnKey = '';
 if (sendCombatBtn) sendCombatBtn.onclick = () => { voiceCombat?.stop(); let t = $('#combatActionText').value.trim(); if (!t) { toast('Escreva ou fale sua ação de combate primeiro.'); return; }
@@ -1155,7 +1157,6 @@ function wireEnterToSend(boxId, btnId) {
     btn.click();
   });
 }
-wireEnterToSend('actionText', 'sendActionBtn');
 wireEnterToSend('combatActionText', 'sendCombatActionBtn');
 wireEnterToSend('askText', 'askBtn');
 $('#copyInvite').onclick = async () => {
@@ -1603,8 +1604,8 @@ function render() {
         return `<button class="btn dark small" type="button" data-capture="${esc(m.name)}">🔮 ${esc(m.name)} (${m.hp}/${m.maxHp} PV) — chance ~${chance}%</button>`;
       }).join('')}</div>`;
     captureBox.querySelectorAll('[data-capture]').forEach((b) => b.onclick = () => {
-      const box = document.getElementById('combatActionText') || document.getElementById('actionText');
-      if (box) { box.value = `Capturar ${b.dataset.capture} com o Orbe de Vínculo`; box.focus(); }
+      const inCombat = !!state?.combat; const box = inCombat ? document.getElementById('combatActionText') : document.getElementById('chatDockText');
+      if (box) { if (!inCombat) openChatDock(); box.value = `Capturar ${b.dataset.capture} com o Orbe de Vínculo`; box.focus(); }
     });
   }
   if (!state || !me) return;
@@ -1721,7 +1722,7 @@ function render() {
         `<button class="btn dark small" data-suggestion="${esc(s)}" type="button">💡 ${esc(s)}</button>`).join('')
       : '';
     document.querySelectorAll('[data-suggestion]').forEach((b) => b.onclick = () => {
-      fillActionBox($('#actionText'), b.dataset.suggestion);
+      openChatDock(); fillActionBox(document.getElementById('chatDockText'), b.dataset.suggestion);
     });
   }
   if ($('#sceneSuggestionsLabel'))
@@ -1879,8 +1880,6 @@ function render() {
     : myTurn ? `🎯 Sua vez, ${myChar.name}! Você comanda só o seu personagem.`
     : `⏳ Aguardando o turno de ${cur?.name || state.combat?.order[state.combat.idx]?.label || '…'}.`;
   const narrationGate = narrationGateActive();
-  $('#sendActionBtn').disabled = !myTurn || !!state.pendingTest || narrationGate;
-  $('#sendActionBtn').textContent = narrationGate && myTurn ? '🎙️ Aguarde o Mestre terminar…' : 'Enviar ação';
   const combatSend = document.getElementById('sendCombatActionBtn');
   if (combatSend) {
     combatSend.disabled = !myTurn || !!state.pendingTest || narrationGate;
@@ -2892,7 +2891,7 @@ function bindPetButtons() {
     const hp = +document.getElementById(`petEditHp-${id}`)?.value;
     readPetPhoto(document.getElementById(`petEditPhoto-${id}`), (photo, photoFocus) => {
       send({ type: 'update_sheet', characterId: id,
-        fields: { pet: { speciesId, name, hp, ...(photo ? { photo, photoFocus } : {}) } } });
+        fields: { pet: { speciesId, name, hp, hpAdjust: true, explicitHp: true, ...(photo ? { photo, photoFocus } : {}) } } }); // Beta 1.0.11: editar PV do pet salva de verdade
       toast('🐾 Pet salvo e sincronizado!');
     });
   });
@@ -2901,7 +2900,7 @@ function bindPetButtons() {
     const pet = state.characters[id]?.pet;
     if (!pet) return;
     send({ type: 'update_sheet', characterId: id,
-      fields: { pet: { speciesId: pet.speciesId, name: pet.name, hp: pet.hp, photo: '', photoFocus: null } } });
+      fields: { pet: { speciesId: pet.speciesId, name: pet.name, hp: pet.hp, hpAdjust: true, explicitHp: true, photo: '', photoFocus: null } } });
     toast('📷 Foto do pet removida — volta a imagem gerada no estilo da mesa.');
   });
   document.querySelectorAll('[data-remove-pet]').forEach((b) => b.onclick = () => {
@@ -3296,7 +3295,37 @@ function combatGuideCards(c) {
   if (!c) return [];
   const cls = (c.cls || '').toLowerCase(), lvl = c.level || 1;
   const cards = [];
-  const add = (icon, title, kind, desc, text) => cards.push({ icon, title, kind, desc, text });
+  // Beta 1.0.10 (print do Gabriel): guia enxuto — sem duplicados (a ficha
+  // traz a mesma habilidade em features E extraFeatures) e sem itens meta
+  // que não se usam em combate. Só a exibição muda; a ficha fica intacta.
+  const guideNorm = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const combatWords = /(ataque|dano|vantagem|desvantagem|salvaguarda|testes? de resistencia|classe de armadura|\bca\b|pontos de vida|\bpv\b|cura|curar|reacao|iniciativa|resistencia a|imunidade|velocidade|voo|visao no escuro|rerola|critico|empurr|derrub|agarr|atordo|envenen|amedront|paralis|inconsciente|0 pv|1 pv)/;
+  const isGuideMeta = (name, desc) => {
+    const n = guideNorm(name), d = guideNorm(desc);
+    if (!n) return true;
+    if (/^(versao livro|versao|livro|edicao|origem historia|caminho escolhido|subclasse escolhida|subclasse de|subclasse|classe|nivel|alinhamento|antecedente$|especie$|proficiencias|idiomas|ferramentas|equipamento inicial|historia|objetivo)\b/.test(n)) return true;
+    if (/^voce escolhe (seu|sua|um|uma)\b/.test(d)) return true; // placeholder de subclasse
+    if (n === 'conhecimento primordial' || n === 'erudito') return true; // só perícias
+    if (/^(magias|espacos) de \d+ circulo$/.test(n)) return true; // rótulo de progressão; as magias têm cartão próprio
+    if (/^especie\b/.test(n)) return !combatWords.test(d); // espécie genérica fora; traço com efeito em combate fica
+    if (/^antecedente\b/.test(n)) return !combatWords.test(d); // talento de antecedente só fica se mexe em combate (ex.: Atacante Selvagem)
+    return false;
+  };
+  const seenTitle = new Set(), seenDesc = new Set();
+  const add = (icon, title, kind, desc, text) => {
+    const t = guideNorm(title), d = guideNorm(desc);
+    if (!t || seenTitle.has(t)) return;
+    const genericDesc = /^(magia atual|habilidade atual)/.test(d);
+    if (!genericDesc && d.length > 40 && seenDesc.has(d)) return;
+    seenTitle.add(t); if (!genericDesc && d.length > 40) seenDesc.add(d);
+    cards.push({ icon, title, kind, desc, text });
+  };
+  const alreadyCarded = (name) => {
+    const n = guideNorm(name);
+    return cards.some((k) => { const t = guideNorm(k.title);
+      return t === n || (n.length >= 4 && (t.includes(n) || n.includes(t))); });
+  };
   const atkName = c.attack?.name || c.attackName || 'ataque principal';
   add('⚔️', `Atacar — ${atkName}`, 'Ação', 'Seu ataque básico. Toque em Atacar no inimigo ou escreva o alvo (ex.: Goblin 2).', `Ataco o inimigo mais perto com ${atkName}`);
   if (/bárbaro|barbaro|barbarian/.test(cls))
@@ -3325,21 +3354,23 @@ function combatGuideCards(c) {
     add('💚', 'Palavra Curativa + ataque', 'Ação bônus + ação', 'Levante um aliado caído à distância e ataque no mesmo turno.', 'Uso Palavra Curativa no aliado caído e ataco o inimigo mais perto');
     add('🗣️', 'Persuadir / Enganar', 'Ação', 'Seu Carisma resolve lutas: blefe, negocie, distraia.', 'Tento enganar os inimigos para recuarem');
   } else {
-    add('🛡️', 'Defender', 'Ação', 'Inimigos têm mais dificuldade para te acertar até seu próximo turno.', 'Fico em defesa total, protegendo o grupo');
     add('🏃', 'Correr / Desengajar', 'Ação', 'Reposicione-se, fuja ou alcance um aliado caído sem provocar ataque.', 'Desengajo e me afasto para uma posição segura');
     add('🧪', 'Poção + ataque', 'Ação bônus + ação', 'Beba a poção como bônus e ataque no mesmo turno.', 'Bebo uma poção de cura e ataco o inimigo mais perto');
     add('🤝', 'Ajudar aliado', 'Ação', 'Dê vantagem ao próximo ataque de um aliado contra um inimigo.', 'Ajudo meu aliado a acertar o inimigo mais perto');
   }
-  // Guia vivo: habilidades/magias novas da ficha entram sozinhas.
-  const knownTitles = cards.map((k) => k.title.toLowerCase());
+  // Guia vivo: habilidades/magias novas da ficha entram sozinhas — uma vez
+  // só, e sem os itens meta/genéricos filtrados acima.
   for (const f of [...(c.features || []), ...(c.extraFeatures || [])]) {
     const name = typeof f === 'string' ? f : f.name; if (!name) continue;
-    if (knownTitles.some((t) => t.includes(String(name).toLowerCase().slice(0, 12)))) continue;
-    add('✨', name, 'Habilidade da ficha', (typeof f === 'object' && f.desc) || 'Habilidade atual da sua ficha — toque para usar.', `Uso ${name} no inimigo mais perto`);
+    const desc = (typeof f === 'object' && f.desc) || '';
+    if (isGuideMeta(name, desc) || alreadyCarded(name)) continue;
+    add('✨', name, 'Habilidade da ficha', desc || 'Habilidade atual da sua ficha — toque para usar.', `Uso ${name} no inimigo mais perto`);
   }
-  for (const sp of [...(c.spells || []), ...(c.spellDetails || []).map((x) => x.name)]) {
-    if (!sp || knownTitles.some((t) => t.includes(String(sp).toLowerCase().slice(0, 12)))) continue;
-    add('🔮', sp, 'Magia da ficha', 'Magia atual da sua ficha — toque para conjurar.', `Conjuro ${sp} no inimigo mais perto`);
+  const spellEntries = [...(c.spells || []).map((name) => ({ name, desc: '' })),
+    ...(c.spellDetails || []).map((x) => ({ name: x.name, desc: x.notes || x.desc || '' }))];
+  for (const sp of spellEntries) {
+    if (!sp.name || alreadyCarded(sp.name)) continue;
+    add('🔮', sp.name, 'Magia da ficha', sp.desc || 'Magia atual da sua ficha — toque para conjurar.', `Conjuro ${sp.name} no inimigo mais perto`);
   }
   if (c.pet) {
     add(c.pet.icon, `${c.pet.name} ataca junto`, 'Pet · automático',
@@ -3349,10 +3380,6 @@ function combatGuideCards(c) {
       c.pet.special.desc + (c.pet.special.available ? ' Toque para pedir o especial neste turno; você ainda faz sua ação normal.' : c.pet.level < c.pet.special.unlock ? ` Libera no nível ${c.pet.special.unlock}.` : ' Já usado: descanso recarrega.'),
       `Peço para ${c.pet.name} usar ${c.pet.special.name} no inimigo mais perto e ataco junto`);
   }
-  // Magias e habilidades reais da ficha viram cartões também.
-  for (const sp of (c.spells || []).slice(0, 6))
-    if (!cards.some((k) => k.title.toLowerCase().includes(String(sp).toLowerCase().slice(0, 8))))
-      add('✨', String(sp), 'Magia da ficha', 'Magia preparada na sua ficha. Escreva o alvo antes de enviar.', `Conjuro ${sp} no inimigo mais perto`);
   add('🛡️', 'Defender', 'Ação', '−2 no próximo ataque contra você nesta mesa. Bom com PV baixo.', 'Fico em defesa, protegendo-me');
   add('🏃', 'Fugir / recuar', 'Ação', 'Tente sair do combate (teste). Só você foge; quem ficar continua lutando.', 'Tento fugir do combate');
   add('🗣️', 'Falar / intimidar', 'Ação', 'Combate também se resolve conversando: ameace, negocie, renda-se ou peça rendição.', 'Paro e tento intimidar os inimigos para recuarem');
@@ -3490,6 +3517,13 @@ function renderCombatActorTabs(myPlayer) {
   const sendBtn = document.getElementById('sendCombatActionBtn');
   if (sendBtn) sendBtn.textContent = combatActorTab === 'pet' && pet ? `Enviar ação do pet (${pet.name})` : 'Enviar ação do personagem';
 }
+// Beta 1.0.10 (Gabriel): guia de combate vira janela abrível/fechável com
+// setinha, igual Party/bestiário. Fechado esconde só os cartões; a caixa de
+// ação fica FORA do corpo recolhível e continua acessível. A preferência
+// aberta/fechada fica lembrada neste navegador.
+let combatGuideOpen = (() => {
+  try { return localStorage.getItem('mesaRpgCombatGuideOpen') !== '0'; } catch { return true; }
+})();
 function renderCombatGuide(myPlayer) {
   const box = document.getElementById('combatGuideBox'); if (!box) return;
   const myChar = state.characters[myPlayer?.charId];
@@ -3505,24 +3539,34 @@ function renderCombatGuide(myPlayer) {
         <span>${esc(k.desc)}</span><em>Toque para preencher a ação ↓</em></button>`).join('')}</div>`;
   };
   const actionCard = document.getElementById('combatActionCard');
-  if (actionCard && actionCard.parentElement !== box) box.appendChild(actionCard); // ação de combate dentro do guia
   box.innerHTML = `<h3 class="collapsible-head">🧭 Guia de combate
-    <button class="btn dark small collapse-toggle" type="button" data-guide-explain aria-expanded="false">▸ explicações</button></h3>
+    <button class="btn dark small collapse-toggle" type="button" data-guide-toggle aria-expanded="${combatGuideOpen}" aria-controls="combatGuideBody">${combatGuideOpen ? '▾ fechar' : '▸ abrir'}</button></h3>
+    <div id="combatGuideBody" class="combat-guide-body" ${combatGuideOpen ? '' : 'hidden'}>
+    <button class="btn dark small collapse-toggle" type="button" data-guide-explain aria-expanded="false">▸ explicações</button>
     <div data-guide-explain-body hidden><p class="muted small">Turno dividido: <strong>movimento + ação de ataque + ação bônus/cura</strong> na mesma vez, quando a ficha permitir. Escreva os dois juntos — ex.: “entro em Fúria e ataco”.</p></div>`
     + (myChar ? section(myChar, '🙋 Suas habilidades') : '')
-    + (showTurn ? section(turnChar, '🎯 Vez agora de') : '');
+    + (showTurn ? section(turnChar, '🎯 Vez agora de') : '')
+    + `</div>`;
+  // Ação de combate dentro da janela do guia, mas fora do corpo que fecha:
+  // com o guia fechado o jogador continua conseguindo agir.
+  if (actionCard) box.appendChild(actionCard);
+  box.querySelector('[data-guide-toggle]')?.addEventListener('click', (e) => {
+    combatGuideOpen = !combatGuideOpen;
+    try { localStorage.setItem('mesaRpgCombatGuideOpen', combatGuideOpen ? '1' : '0'); } catch {}
+    const body = box.querySelector('#combatGuideBody');
+    if (body) body.hidden = !combatGuideOpen;
+    e.currentTarget.textContent = combatGuideOpen ? '▾ fechar' : '▸ abrir';
+    e.currentTarget.setAttribute('aria-expanded', String(combatGuideOpen));
+  });
   box.querySelector('[data-guide-explain]')?.addEventListener('click', (e) => {
     const body = box.querySelector('[data-guide-explain-body]');
     if (body) { body.hidden = !body.hidden;
       e.currentTarget.textContent = body.hidden ? '▸ explicações' : '▾ explicações';
       e.currentTarget.setAttribute('aria-expanded', String(!body.hidden)); }
   });
-  if (actionCard) box.appendChild(actionCard);
   box.querySelectorAll('[data-guide-text]').forEach((b) => b.onclick = () => {
     const t = document.getElementById('combatActionText');
     if (t) { fillActionBox(t, b.dataset.guideText); t.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-    const a = document.getElementById('actionText');
-    if (a && !a.value.trim()) a.value = b.dataset.guideText;
   });
 }
 function renderCombat(myPlayer) {
