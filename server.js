@@ -5253,7 +5253,7 @@ function syncScenePresence(room, { text = '', kind = 'scene', actorId = null, vo
       if (derivedPet(c) && petPlace(room, c) === fromPlace) story.petPlaces[c.id] = travel.placeId;
     }
     for (const comp of companionsOf(room))
-      if (companionPlace(room, comp) === fromPlace) story.companionPlaces[comp.id] = travel.placeId;
+      story.companionPlaces[comp.id] = travel.placeId; // Beta 1.0.11: companheiro do grupo segue a viagem sempre
     if (travel.regionId && !story.discoveredRegions.includes(travel.regionId))
       story.discoveredRegions.push(travel.regionId);
     story.aiSceneHint = null;
@@ -6430,6 +6430,7 @@ function companionActionResult(room, char, rawText) {
     || /\b(ir|vir) comigo\b.{0,50}(matar|caçar|cacar|enfrentar|lutar|ajudar|ajuda|resgatar|salvar|goblins|monstros|inimigos)/.test(t)
     || /(topa|quer|aceita|vem|venha).{0,30}\b(ir|vir) comigo\b/.test(t)
     || /(me acompanhar|acompanhar (a gente|o grupo|nós|nos)|vem junto|venha junto|junto comigo)/.test(t)
+    || /(vem|venha|bora|segue|seguir|acompanha|acompanhar|anda|vai) (com a gente|com nós|com nos|junto|também|tambem|comigo|conosco|ao nosso lado)/.test(t) // Beta 1.0.11: "Élio, vem com a gente" convida de verdade
     || /(chamo|convido|peço|peco).{0,50}(ajudar|lutar|enfrentar|caçar|cacar).{0,40}(goblins|monstros|inimigos|rak)/.test(t);
   const pending = story.pendingCompanionOffer;
   const acceptsPending = pending && /(aceito|pago|pagamos|fechado|combinado|prometo|faço o favor|faco o favor|ajudo depois|sim,? vem|pode vir)/.test(t);
@@ -6971,7 +6972,7 @@ function consumableResult(room, char, rawText, opts = {}) {
     const ally = presentCharacters(room).find((c) => c.id !== char.id
       && t.includes(c.name.split(' ')[0].toLowerCase().replace(/[^a-zà-ÿ]/g, '')));
     const petOwner = presentCharacters(room).find((c) => derivedPet(c)
-      && (t.includes(derivedPet(c).name.toLowerCase()) || /(meu pet|no pet|para o pet|pro pet)/.test(t) && c.id === char.id));
+      && (normalizeText(t).includes(normalizeText(derivedPet(c).name)) || /(meu pet|no pet|para o pet|pro pet)/.test(t) && c.id === char.id));
     const comp = companionsOf(room).find((c) => t.includes(String(c.short).toLowerCase().replace(/^o |^a /, '')));
     const target = ally || char;
     // Beta 1.0.7: poção em quem já está de PV cheio não é consumida.
@@ -8373,7 +8374,7 @@ function interpretActionInner(room, char, rawText) {
   const ownPet = derivedPet(char);
   if (ownPet && !/\b(não|nao|nunca|jamais|sem)\b[^.!?]{0,40}\b(curo|curar|cuid\w*|trato|tratar|aliment\w*|faço carinho|faco carinho|passo a mão|passo a mao)\b/.test(t)
       && /(curo|curar|cuid\w*|trato|tratar|aliment\w*|dou comida|dou um pedaço|dou um pedaco|faço carinho|faco carinho|passo a mão|passo a mao)/.test(t)
-      && (t.includes(ownPet.name.toLowerCase()) || t.includes(petSpecies(ownPet.speciesId).name.toLowerCase())
+      && (normalizeText(t).includes(normalizeText(ownPet.name)) || normalizeText(t).includes(normalizeText(petSpecies(ownPet.speciesId).name))
         || /(meu pet|minha pet|meu animal|companheir)/.test(t))) {
     const stored = ensurePet(char), species = petSpecies(ownPet.speciesId);
     const before = stored.hp;
@@ -10582,8 +10583,11 @@ const stripInternalTags = (text) => String(text || '')
   .replace(/\[(?:falha|sucesso|cr[ií]tico|erro|mode|teste|resultado|outcome|success|failure)[^\]]*\]/gi, '')
   .replace(/\[(?!\s*voz\s*:)[a-zà-ÿ][a-zà-ÿ0-9 _:-]{0,30}\]/gi, '')
   .replace(/\s+([.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
-const speechText = (text) => stripVoiceMarkers(stripInternalTags(text)).replace(/\bPV\b/g, 'pontos de vida').replace(/\bCA\b/g, 'classe de armadura')
-  .replace(/[🎙️✍️🎲✅⏳🚪👋↺⏸▶]/gu, '').replace(/\s+/g, ' ').trim();
+// Beta 1.0.11 (Gabriel): Mestre NÃO lê emojis na voz — todo pictograma/
+// símbolo sai do texto falado (Azure e reserva), o escrito pode manter.
+const stripEmojisForSpeech = (text) => String(text || '').replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D\u20E3\u2600-\u27BF\u2B00-\u2BFF]/gu, '');
+const speechText = (text) => stripEmojisForSpeech(stripVoiceMarkers(stripInternalTags(text))).replace(/\bPV\b/g, 'pontos de vida').replace(/\bCA\b/g, 'classe de armadura')
+  .replace(/\s+([.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
 
 function speechChunks(text, maxChars = 450) {
   const chunks = [];
@@ -10944,7 +10948,11 @@ async function processNarrationQueue(room, place = 'geral') {
     try {
       const { text, kind } = item;
       const id = uid(6);
-      const voiceSegments = voiceSegmentsForText(item.voiceText || text, room);
+      // Beta 1.0.11 (Gabriel): em combate o narrador principal conta tudo;
+      // vozes de personagem só na interpretação de fala direta entre aspas.
+      const voiceSegments = kind === 'combat' && !/["“«‘']/.test(item.voiceText || text)
+        ? [{ text: speechText(item.voiceText || text), voice: 'narrator', speaker: null }]
+        : voiceSegmentsForText(item.voiceText || text, room);
       let audioUrl = null, provider = null, voiceError = null, durationMs = estimateNarrationMs(text);
       // Painel sincroniza NA HORA: texto/log/estado vão antes da síntese de
       // voz — ninguém fica olhando narração velha enquanto o áudio gera.
@@ -11445,7 +11453,7 @@ async function aiRewriteEngineNarration(room, fallback, actor, action) {
   // o motor já descreveu bem; a IA escreve quando há fala criativa de verdade.
   if (!action || String(action).trim().length < 25) return fallback;
   const text = await groqNarrate(room, {
-    event: 'o motor de regras já resolveu esta ação de combate; narre a cena com suas palavras, reagindo à fala exata do jogador e ao contexto da conversa, PRESERVANDO todos os números, nomes e resultados dos fatos (rolagens, dano, PV antes/depois). ' + ATTACK_NARRATION,
+    event: 'COMBATE: narrador principal conta a ação; vozes de personagem só em fala direta curta entre aspas com [voz:Nome], nunca narrando o golpe. O motor de regras já resolveu esta ação de combate; narre a cena com suas palavras, reagindo à fala exata do jogador e ao contexto da conversa, PRESERVANDO todos os números, nomes e resultados dos fatos (rolagens, dano, PV antes/depois). ' + ATTACK_NARRATION,
     fallback, actor, action, engine: fallback, maxTokens: 180, maxChars: 460,
     brevity: '1 ou 2 frases curtas, no máximo 45 palavras: resultado, CA/CD quando houver, física curta do impacto, dano e PV restante; nada além disso' });
   const numbers = String(fallback).match(/\d+/g) || [];
@@ -14220,6 +14228,28 @@ async function handle(client, raw) {
           if (explicitAttackNow) bonusPrefix = `Ação bônus: ${consumableCombat.text} `;
           else { await endCombatAction([petPeacefulNote, combatConvo, consumableCombat.text].filter(Boolean).join(' ')); break; }
         }
+        // Beta 1.0.11 (Gabriel): curar/cuidar do pet em combate cura de
+        // verdade no motor (PV sobe na ficha), nunca só narração. Nome com
+        // ou sem acento (Bjorn/Björn). Poção/magia já resolvidas acima.
+        if (!bonusPrefix && /(curo|curar|curando|cuid\w*|trato|tratar|curativo)/.test(normalizeText(lowText))
+            && !/(pocao|magia|curar ferimentos|palavra curativa)/.test(normalizeText(lowText))) {
+          const petOwnerHeal = presentCharacters(room).find((c) => derivedPet(c)
+            && (normalizeText(lowText).includes(normalizeText(derivedPet(c).name))
+              || /(meu pet|minha pet|no pet|na pet)/.test(lowText) && c.id === ch.id));
+          if (petOwnerHeal) {
+            const petHeal = derivedPet(petOwnerHeal), storedHeal = ensurePet(petOwnerHeal);
+            if (storedHeal.hp >= petHeal.maxHp)
+              return err(`${petHeal.name} já está com PV cheio (${storedHeal.hp}/${petHeal.maxHp}); nenhuma cura foi gasta e o turno continua seu.`);
+            if (storedHeal.hp > 0 && ch.petCareDay === clockOf(room).day)
+              return err(`Curativo/carinho já recuperou o que dava hoje em ${petHeal.name} (${storedHeal.hp}/${petHeal.maxHp} PV). Cura de verdade agora: poção de cura, magia ou descanso — turno não gasto.`);
+            ch.petCareDay = clockOf(room).day;
+            const beforeHeal = storedHeal.hp;
+            storedHeal.hp = clamp(storedHeal.hp + d(6) + ch.level, storedHeal.hp <= 0 ? 1 : storedHeal.hp, petHeal.maxHp);
+            if (storedHeal.hp > 0) storedHeal.conditions = (storedHeal.conditions || []).filter((v) => v !== 'Inconsciente');
+            await endCombatAction(`${ch.name} cura ${petHeal.name} no meio da luta — curativo rápido e mão firme: +${storedHeal.hp - beforeHeal} PV (${beforeHeal}→${storedHeal.hp}/${petHeal.maxHp})${beforeHeal <= 0 && storedHeal.hp > 0 ? ', e o pet acorda' : ''}.`);
+            break;
+          }
+        }
         const companionCombat = companionActionResult(room, ch, text);
         if (companionCombat) { await endCombatAction([petPeacefulNote, companionCombat.text].filter(Boolean).join(' ')); break; }
         const abilityCombat = bonusPrefix ? null : abilityResult(room, ch, text, { combat: true });
@@ -14339,7 +14369,7 @@ async function handle(client, raw) {
           let narrationS;
           if (spell.heal) {
             const petHealOwner = presentCharacters(room).find((c) => derivedPet(c)
-              && (lowText.includes(derivedPet(c).name.toLowerCase()) || /(meu pet|minha pet|no pet|na pet)/.test(lowText) && c.id === ch.id));
+              && (normalizeText(lowText).includes(normalizeText(derivedPet(c).name)) || /(meu pet|minha pet|no pet|na pet)/.test(lowText) && c.id === ch.id));
             if (petHealOwner) {
               expireAmbushFirstStrike(room, ch.id);
               const pet = derivedPet(petHealOwner), stored = ensurePet(petHealOwner);
