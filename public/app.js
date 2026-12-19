@@ -1,6 +1,6 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.0.11';
+const GAME_VERSION = 'Beta 1.0.16';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -16,6 +16,7 @@ let charFilter = ''; // busca por nome do personagem ou do jogador
 let audioEl = null, speaking = false, currentNarrationId = null, startRequested = false;
 let deviceSpeechSeq = 0; // invalida a fila de frases da voz do aparelho ao parar
 let leavingRoom = false, leaveRoomTimer = null; // saída intencional da sala
+let lastCombatKeySeen = null; // Beta 1.0.12: combate cuja aba já abriu sozinha
 let selectedTargetKey = null; // alvo clicado no seletor 🎯 (cancelar limpa, sem enviar nada)
 // Retomada de sessão ao recarregar: só código/playerId/token de sessão na
 // aba (sessionStorage). Senha da conta NUNCA fica salva no aparelho.
@@ -599,6 +600,37 @@ function armConfirmButton(b, armedText, fn) {
   toast('Toque de novo no mesmo botão para confirmar.');
   setTimeout(() => { if (b.dataset.armed === '1') { b.dataset.armed = ''; b.textContent = original; } }, 5000);
 }
+// Beta 1.0.12 (Gabriel: "quando a batalha começa, a tela vai
+// automaticamente para a tela de combate"): troca para a aba Combate só
+// na TRANSIÇÃO para um combate novo (id novo vindo do servidor) — render,
+// turno e reforço no mesmo combate não puxam quem saiu da aba de propósito.
+// Quem já está na aba Combate não é mexido; quem digita no chat do canto
+// (visível em todas as abas) mantém foco e cursor; texto em outra caixa
+// fica guardado na caixa, sem apagar nada.
+function maybeAutoSwitchToCombat() {
+  if (!me || !state) return;
+  const combat = state.combat;
+  const key = combat ? (combat.id
+    || `${combat.kind}:${(combat.monsters || []).map((m) => m.id).join(',')}:${(combat.order || []).map((o) => o.label).join(',')}`)
+    : null;
+  if (!key) { lastCombatKeySeen = null; return; }
+  if (key === lastCombatKeySeen) return;
+  lastCombatKeySeen = key;
+  const tab = document.querySelector('#tabs .tab[data-tab="combate"]');
+  if (!tab || tab.classList.contains('active')) return;
+  const active = document.activeElement;
+  const typing = active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) ? active : null;
+  const sel = typing && 'selectionStart' in typing
+    ? [typing.selectionStart, typing.selectionEnd] : null;
+  tab.click();
+  if (typing && typing.getClientRects().length) { // continua visível (chat do canto)
+    typing.focus({ preventScroll: true });
+    if (sel && 'setSelectionRange' in typing) {
+      try { typing.setSelectionRange(sel[0], sel[1]); } catch {}
+    }
+  }
+  toast('⚔️ Combate começou — aba Combate aberta.');
+}
 function onMessage(m) {
   if (m.type === 'login_confirm') {
     // Ficha antiga sem vínculo: só vincula se a pessoa confirmar que é dela.
@@ -641,7 +673,7 @@ function onMessage(m) {
     $('#roomCodeLabel').textContent = m.code;
     history.replaceState(null, '', `?sala=${m.code}`);
   }
-  if (m.type === 'state') { state = m.state; scheduleRender(); }
+  if (m.type === 'state') { state = m.state; maybeAutoSwitchToCombat(); scheduleRender(); }
   if (m.type === 'characters_export' || m.type === 'my_character_export') {
     const blob = new Blob([JSON.stringify(m.data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -668,8 +700,8 @@ function onMessage(m) {
   if (m.type === 'host_saves') { hostSaves = m; if (state) render(); }
   if (m.type === 'host_password_reset')
     alert(`🔐 Senha temporária da ficha de ${m.name}:\n\n${m.tempPassword}\n\nPasse para o dono da ficha. Ela aparece só agora, uma única vez.`);
-  if (m.type === 'narration') { const wait = Math.max(0, 1150 - (Date.now() - (window.__lastDiceAt || 0))); setTimeout(() => playNarration(m.narration), wait); }
-  if (m.type === 'dice') { if (narrationPlaying) window.__heldDice = m.dice; else animateDice(m.dice); }
+  if (m.type === 'narration') { const wait = Math.max(0, (window.__diceRevealUntil || 0) - Date.now()); setTimeout(() => playNarration(m.narration), wait); }
+  if (m.type === 'dice') animateDice(m.dice); // Beta 1.0.15: dado nunca espera a narração; ele vem primeiro
   if (m.type === 'clock' && state?.scene?.clock) { Object.assign(state.scene.clock, m.clock); renderAstroClock(); } // Beta 1.0.9: 1 min do jogo a cada 2s reais
   if (m.type === 'control') applyControl(m);
 }
@@ -825,8 +857,13 @@ function narrationGateActive() {
 function finishNarration() {
   clearTimeout(narrationTimer); narrationTimer = null;
   narrationPlaying = false;
-  if (window.__heldDice) { const d = window.__heldDice; window.__heldDice = null; animateDice(d); }
   if (state) render(); // dado habilita só depois que o Mestre termina de falar
+  // Beta 1.0.12 (achado jogando offline): se a voz terminou antes do
+  // endsAt estimado pelo servidor, a trava continuava valendo no render e
+  // nenhum estado novo chegava para reabilitar os botões — ficava travado
+  // em "Aguarde o Mestre". Agenda um render para quando a trava expirar.
+  const gateWait = (state?.narration?.endsAt || 0) - Date.now();
+  if (gateWait > 0) setTimeout(() => { if (state && !narrationPlaying) render(); }, gateWait + 60);
   window.MesaSound?.duck(false); // ambiente volta ao volume normal
   playNextNarration();
 }
@@ -1180,7 +1217,8 @@ function finishLeaveRoom(message) {
   const socket = ws; ws = null;
   if (socket) { socket.onclose = null; socket.onmessage = null; try { socket.close(); } catch {} }
   clearSession();
-  me = null; state = null; pendingJoin = null; hostSaves = null;
+  me = null; state = null; pendingJoin = null; hostSaves = null; lastCombatKeySeen = null;
+  baltazarOpen = false; baltazarShopAt = null; renderBaltazarShop();
   selectedAccountCharId = null; accountSheetAction = null; replaceAccountCharId = null; accountSheetsCache = [];
   startRequested = false;
   expandedChars = null; charFilter = ''; editingSheetId = null; lastCampaignSig = '';
@@ -1257,6 +1295,8 @@ $('#diceButtons').innerHTML = [4,5,6,7,8,9,10,12,20,100].map((s) => `<button cla
 document.querySelectorAll('[data-die]').forEach((b) => b.onclick = () => send({ type:'free_roll', sides: +b.dataset.die }));
 
 let diceInterval = null, diceTimeout = null;
+const diceQueue = [];
+let diceAnimating = false;
 function hideDice() {
   const ov = $('#diceOverlay');
   if (ov) ov.hidden = true;
@@ -1266,18 +1306,49 @@ function hideDice() {
 }
 hideDice();
 
-function animateDice(dice) { window.__lastDiceAt = Date.now();
-  const ov = $('#diceOverlay'), shape = $('#diceShape');
-  if (!ov || !shape || !dice) return;
-  hideDice();
-  ov.hidden = false; $('#diceLabel').textContent = dice.label || '';
-  shape.classList.toggle('crit', dice.sides === 20 && dice.result === 20);
-  window.MesaSound?.effect(dice.sides === 20 && dice.result === 20 ? 'crit' : dice.sides === 20 && dice.result === 1 ? 'fumble' : 'dice');
-  shape.style.animation = 'none'; void shape.offsetWidth; shape.style.animation = '';
-  let ticks = 0;
-  diceInterval = setInterval(() => { shape.textContent = 1 + Math.floor(Math.random() * dice.sides); if (++ticks > 12) { clearInterval(diceInterval); diceInterval = null; shape.textContent = dice.advantage && dice.rolls?.length > 1 ? `${dice.rolls.join('/')}→${dice.result}` : dice.result; } }, 70);
-  try { navigator.vibrate?.(40); } catch {}
-  diceTimeout = setTimeout(hideDice, 2400);
+function animateDice(dice) {
+  if (!dice) return;
+  diceQueue.push(dice);
+  const queuedRevealMs = Math.max(250, Math.min(2500, Number(dice.revealMs) || 1050));
+  const slotStart = Math.max(Date.now(), window.__diceQueueEndsAt || 0);
+  window.__diceQueueEndsAt = slotStart + queuedRevealMs + 1350;
+  window.__diceRevealUntil = Math.max(window.__diceRevealUntil || 0, slotStart + queuedRevealMs);
+  if (diceAnimating) return;
+  const next = () => {
+    const current = diceQueue.shift();
+    if (!current) { diceAnimating = false; return; }
+    diceAnimating = true;
+    const revealMs = Math.max(250, Math.min(2500, Number(current.revealMs) || 1050));
+    window.__lastDiceAt = Date.now();
+    window.__diceRevealUntil = Math.max(window.__diceRevealUntil || 0, Date.now() + revealMs);
+    const ov = $('#diceOverlay'), shape = $('#diceShape');
+    if (!ov || !shape) { diceAnimating = false; return; }
+    hideDice();
+    const enemy = current.actorKind === 'enemy';
+    ov.hidden = false;
+    ov.classList.toggle('enemy-dice', enemy);
+    shape.classList.toggle('enemy', enemy);
+    shape.setAttribute('aria-label', `${enemy ? 'Dado do inimigo' : 'Dado'}: ${current.result} em d${current.sides}`);
+    $('#diceLabel').textContent = current.label || '';
+    shape.classList.toggle('crit', current.sides === 20 && current.result === 20);
+    window.MesaSound?.effect(current.sides === 20 && current.result === 20 ? 'crit' : current.sides === 20 && current.result === 1 ? 'fumble' : 'dice');
+    shape.style.animation = 'none'; void shape.offsetWidth; shape.style.animation = '';
+    const started = Date.now();
+    const tickMs = Math.max(35, Math.floor(revealMs / 14));
+    diceInterval = setInterval(() => {
+      if (Date.now() - started >= revealMs) {
+        clearInterval(diceInterval); diceInterval = null;
+        shape.textContent = current.result; // número final grande e visível; vantagem detalhada vai no rótulo
+        shape.classList.toggle('long-result', String(shape.textContent).length > 2);
+        return;
+      }
+      shape.textContent = 1 + Math.floor(Math.random() * current.sides);
+      shape.classList.remove('long-result');
+    }, tickMs);
+    try { navigator.vibrate?.(40); } catch {}
+    diceTimeout = setTimeout(() => { hideDice(); next(); }, revealMs + 1350);
+  };
+  next();
 }
 
 // ---------- Render ----------
@@ -1397,13 +1468,12 @@ function renderAstroClock() {
       <span class="astro-center">${c.isNight ? '🌙' : '☀️'}</span></div>
     <div class="astro-info"><strong>${esc(c.label)}</strong><span>${esc(c.dateLabel || `dia ${c.day}`)} · ${esc(c.phase)}</span>
     <span>${esc(c.moon)}${c.isNight ? ' · XP extra' : ''}</span>
-    ${c.location ? `<span class="astro-location">📍 ${esc(c.location.place)} — ${esc(c.location.region)}</span>` : ''}
+    ${c.location ? `<span class="astro-location">📍 ${esc(c.location.exact || c.location.place)} — ${esc(c.location.city || '')}, ${esc(c.location.region)}${c.route ? ` · rota ${esc(c.route.from.place)} → ${esc(c.route.to.place)}: faltam ${c.route.remainingHours}h` : ''}</span>` : ''}
     ${c.festival ? `<span class="astro-festival">🎉 ${esc(c.festival.name)} em ${esc(c.festival.city)} (${esc(c.festival.region)})${c.festival.here ? ' — é aqui!' : ''}</span>` : ''}
     <button class="btn dark small astro-travel-btn" type="button" id="fastTravelBtn">🧭 Viagem rápida</button>
     ${travelOpen ? `<div class="fast-travel-list">${(c.travel || []).map((t) => {
-      const cur = (c.travel || []).find((x) => x.current);
-      const hours = cur ? Math.max(2, Math.min(14, Math.round(Math.hypot(t.x - cur.x, t.y - cur.y) / 8))) : 2;
-      return `<button class="btn small" type="button" data-fast-travel="${esc(t.regionId)}" ${t.current ? 'disabled' : ''}>${t.current ? '📍' : '🧭'} ${esc(t.place)} (${esc(t.region)})${t.current ? ' — vocês estão aqui' : ` · ~${hours}h de estrada`}</button>`;
+      const hours = t.hours || 2; // Beta 1.0.15: mesmo tempo calculado pelo servidor
+      return `<button class="btn small" type="button" data-fast-travel="${esc(t.destinationId || t.regionId)}" data-region="${esc(t.regionId)}" ${t.current ? 'disabled' : ''}>${t.current ? '📍' : '🧭'} ${esc(t.place)} (${esc(t.region)})${t.current ? ' — vocês estão aqui' : ` · ~${hours}h de estrada`}</button>`;
     }).join('') || '<span class="muted small">Nenhuma região descoberta ainda.</span>'}
     <span class="muted small">Só lugares liberados (região cinza no mapa não viaja). O tempo passa e a fome sobe na estrada.</span></div>` : ''}
     ${c.climate ? `<div class="weather-vintage"><strong>🌡️ ${esc(c.region || '')}</strong>
@@ -1413,14 +1483,12 @@ function renderAstroClock() {
   document.getElementById('fastTravelBtn')?.addEventListener('click', () => { travelOpen = !travelOpen; renderAstroClock(); });
   document.getElementById('astroClockToggle')?.addEventListener('click', () => { clockOpen = false; travelOpen = false; renderAstroClock(); });
   box.querySelectorAll('[data-fast-travel]').forEach((b) => b.onclick = () => {
-    const t = (c.travel || []).find((x) => x.regionId === b.dataset.fastTravel);
-    const cur = (c.travel || []).find((x) => x.current);
-    const dist = t && cur ? Math.hypot(t.x - cur.x, t.y - cur.y) : 0;
-    const hours = dist <= 12 ? 2 : dist <= 25 ? 4 : dist <= 40 ? 8 : dist <= 55 ? 12 : dist <= 75 ? 24 : Math.min(168, Math.round(dist / 12) * 24);
+    const t = (c.travel || []).find((x) => (x.destinationId || x.regionId) === b.dataset.fastTravel);
+    const hours = t?.hours || 2; // Beta 1.0.16: tempo do servidor, sem recalcular
     const label = hours < 24 ? `${hours} horas` : `${hours / 24} dia(s)`;
     if (!confirm(`Viajar para ${t?.place} (${t?.region})? São ${label} de viagem (${Math.round(hours / 24 * 30)} segundos reais; 1 dia = 30s). A tela fica bloqueada no mapa durante a viagem.`)) return;
     travelOpen = false;
-    send({ type: 'fast_travel', regionId: b.dataset.fastTravel, force: !!b.dataset.force });
+    send({ type: 'fast_travel', regionId: b.dataset.region || b.dataset.fastTravel, destinationId: t?.destinationId || '', force: !!b.dataset.force });
   });
 }
 
@@ -1551,7 +1619,9 @@ document.addEventListener('click', (e) => {
 let renderQueued = false;
 function scheduleRender() { // Beta 1.0.4: junta renders seguidos num só (performance)
   if (renderQueued) return; renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; render(); });
+  const wait = Math.max(0, (window.__diceRevealUntil || 0) - Date.now());
+  const run = () => requestAnimationFrame(() => { renderQueued = false; render(); });
+  if (wait > 0) setTimeout(run, wait); else run(); // PV/ação só aparecem depois do dado revelar
 }
 
 // Beta 1.0.9: render a cada estado NÃO apaga digitação/escolha do jogador.
@@ -1597,12 +1667,12 @@ function render() {
     const myChar = state?.characters?.[state?.players?.[me?.playerId]?.charId];
     const monsters = (state?.combat?.monsters || []).filter((m) => m.hp > 0);
     captureBox.hidden = !monsters.length;
-    if (monsters.length) captureBox.innerHTML = `<strong>🔮 Capturar criatura</strong> <span class="muted small">Orbes de Vínculo: ${myChar?.captureBalls ?? 2} · criatura ferida = chance maior</span>
-      <div class="row wrap">${monsters.map((m) => {
-        const dc = m.hp <= m.maxHp / 3 ? 10 : m.hp <= m.maxHp * 2 / 3 ? 14 : 18;
-        const chance = Math.max(5, Math.min(95, Math.round((21 - dc) / 20 * 100)));
-        return `<button class="btn dark small" type="button" data-capture="${esc(m.name)}">🔮 ${esc(m.name)} (${m.hp}/${m.maxHp} PV) — chance ~${chance}%</button>`;
-      }).join('')}</div>`;
+    // Beta 1.0.12: a % do botão vem do servidor (captureChance, já com o
+    // bônus de quem vai rolar) — é exatamente a chance da rolagem, sem "~".
+    if (monsters.length) captureBox.innerHTML = `<strong>🔮 Capturar criatura</strong> <span class="muted small">Orbes de Vínculo: ${myChar?.captureBalls ?? 2} · quanto menos PV, maior a chance (com 1 PV é quase certo)</span>
+      <div class="row wrap">${monsters.map((m) =>
+        `<button class="btn dark small" type="button" data-capture="${esc(m.name)}">🔮 ${esc(m.name)} (${m.hp}/${m.maxHp} PV) — chance ${m.captureChance ?? '—'}%</button>`
+      ).join('')}</div>`;
     captureBox.querySelectorAll('[data-capture]').forEach((b) => b.onclick = () => {
       const inCombat = !!state?.combat; const box = inCombat ? document.getElementById('combatActionText') : document.getElementById('chatDockText');
       if (box) { if (!inCombat) openChatDock(); box.value = `Capturar ${b.dataset.capture} com o Orbe de Vínculo`; box.focus(); }
@@ -1695,8 +1765,23 @@ function render() {
       toast('🔄 Gerando outra imagem…');
     });
   }
-  const sceneNpcs = [...(state.scene?.presentPlayers || []).map((p) => ({ ...p, isPlayer: true })),
-    ...(state.scene?.npcs || [])];
+  // Beta 1.0.13: "Na cena" sem duplicados — jogador uma vez só (vence o
+  // chip com nome do jogador) e Pip/Pipo são a mesma pessoa.
+  const sceneNpcs = (() => {
+    const seen = new Set(), out = [];
+    const keyOf = (p) => {
+      const first = String(p.short || p.name || '').toLowerCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[\s,]+/)[0];
+      return first === 'pip' ? 'pipo' : first;
+    };
+    for (const p of [...(state.scene?.presentPlayers || []).map((x) => ({ ...x, isPlayer: true })),
+      ...(state.scene?.npcs || [])]) {
+      const key = keyOf(p);
+      if (!key || seen.has(key)) continue;
+      seen.add(key); out.push(p);
+    }
+    return out;
+  })();
   const sceneNpcBox = $('#sceneNpcs');
   if (sceneNpcBox) {
     sceneNpcBox.hidden = !sceneNpcs.length;
@@ -1754,7 +1839,25 @@ function render() {
       marker.title = map.marker.label || 'Vocês estão aqui';
     }
     if ($('#worldMapCaption')) $('#worldMapCaption').textContent =
-      `${map.marker?.label || 'Pedra Alta'} · mundo de ${map.world || 'Verkalis'}`;
+      map.caption || `${map.marker?.label || 'Pedra Alta'} · mundo de ${map.world || 'Verkalis'}`;
+    const routeSvg = $('#worldRoute');
+    if (routeSvg) routeSvg.innerHTML = map.route ? `
+      <line x1="${map.route.from.x}" y1="${map.route.from.y}" x2="${map.route.to.x}" y2="${map.route.to.y}" class="world-route-bg"/>
+      <line x1="${map.route.from.x}" y1="${map.route.from.y}" x2="${map.route.current?.x ?? map.marker.x}" y2="${map.route.current?.y ?? map.marker.y}" class="world-route-done"/>
+      <circle cx="${map.route.from.x}" cy="${map.route.from.y}" r="1.1" class="world-route-dot"/>
+      <circle cx="${map.route.to.x}" cy="${map.route.to.y}" r="1.3" class="world-route-dest"/>` : '';
+    const lm = map.localMap;
+    if ($('#localMapBox')) {
+      $('#localMapBox').innerHTML = lm ? `<h4>📍 Mapa local — ${esc(lm.city)} (${esc(lm.type || 'lugar')})</h4>
+        <div class="local-map">${(lm.points || []).map((pt) => `
+          <button type="button" class="local-point ${pt.current ? 'current' : ''} ${pt.discovered === false ? 'dark' : ''}"
+            style="left:${pt.x}%;top:${pt.y}%" ${lm.canTravel && !pt.current && pt.discovered !== false && (pt.reachable === undefined || pt.reachable) ? `data-local-travel="${esc(pt.id)}"` : 'disabled'}
+            title="${esc(pt.exact)}${pt.npcs?.length ? ` · ${esc(pt.npcs.join(', '))}` : ''} — ${esc(pt.desc || '')}${pt.rumor ? ` Rumor: ${esc(pt.rumor)}` : ''}">
+            ${esc(pt.icon || '📍')}<span>${esc(pt.title)}${pt.current ? ' — vocês estão aqui' : ''}</span></button>`).join('')}</div>
+        <p class="muted small">${esc((lm.points || []).find((pt) => pt.current)?.desc || '')}${map.route ? ` Rota: ${esc(map.route.from.place)} → ${esc(map.route.to.place)} · ${map.route.elapsedHours}h decorridas, faltam ${map.route.remainingHours}h${map.route.cargo ? ` · carga: ${esc(map.route.cargo)}` : ''}.` : ''} Clique num ponto ligado/conhecido para andar até lá — sem teleporte entre cidades.</p>` : '';
+      document.querySelectorAll('[data-local-travel]').forEach((b) => b.onclick = () =>
+        send({ type: 'local_travel', placeId: b.dataset.localTravel }));
+    }
     if ($('#worldRegions')) $('#worldRegions').innerHTML = (map.regions || []).map((r) =>
       `<details class="region-card ${r.current ? 'current' : ''} ${r.discovered ? '' : 'undiscovered'}" ${r.current ? 'open' : ''}>
         <summary>${r.current ? '📍' : r.discovered ? '⭐' : '🌫️'} <strong>${esc(r.discovered ? r.name : 'Região não descoberta')}</strong>${r.current ? ' — vocês estão aqui' : r.discovered ? ' — descoberta' : ' — cinza no mapa'}</summary>
@@ -1939,10 +2042,21 @@ function render() {
   if (state.lastDmAnswer) $('#dmAnswerBox').innerHTML =
     `<p class="muted small">❓ ${esc(state.lastDmAnswer.playerName)} (${esc(state.lastDmAnswer.charName)}): ${esc(state.lastDmAnswer.question)}</p>
      <p>🎓 <strong>Mestre:</strong> ${esc(state.lastDmAnswer.answer)}</p>`;
-  const logHtml = state.log.slice(-60).map((l) => `<p>${esc(l.text)}</p>`).join('');
+  // Beta 1.0.12 (Gabriel): limpar chat de combate / Registro da mesa só
+  // para o próprio jogador — cada registro esconde as linhas até o seq que
+  // ELE limpou (state.logClear); o log da mesa e o contexto do Mestre não
+  // são apagados, e os outros jogadores continuam vendo tudo.
+  const logHtmlFor = (which) => {
+    const cleared = Number(state.logClear?.[which]) || 0;
+    const lines = state.log.filter((l) => (Number(l.seq) || 0) > cleared).slice(-60);
+    return lines.length ? lines.map((l) => `<p>${esc(l.text)}</p>`).join('')
+      : '<p class="muted small">🧹 Registro limpo para você. Novas mensagens aparecem aqui.</p>';
+  };
   // Beta 1.0.9: quem rolou para ler o histórico não é puxado ao fim a cada estado.
-  for (const logEl of [$('#log'), $('#combatLog')]) {
-    if (!logEl || logEl.innerHTML === logHtml) continue;
+  for (const [logEl, which] of [[$('#log'), 'table'], [$('#combatLog'), 'combat']]) {
+    if (!logEl) continue;
+    const logHtml = logHtmlFor(which);
+    if (logEl.innerHTML === logHtml) continue;
     const nearEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
     const oldTop = logEl.scrollTop;
     logEl.innerHTML = logHtml;
@@ -2915,7 +3029,7 @@ function itemTooltip(c, x) {
   const notes = String(x?.notes || '');
   const rarity = /lendári/i.test(name) ? 'Lendário — nível mínimo 10' : /épic/i.test(name) ? 'Épico — nível mínimo 5'
     : /raro|mágic/i.test(name + notes) ? 'Raro/mágico' : /incomum|bom|reforçad/i.test(name) ? 'Incomum' : 'Comum';
-  const weaponDice = [[/machado grande|machado de duas/i,'1d12'],[/espada grande/i,'2d6'],[/arco longo/i,'1d8'],
+  const weaponDice = [[/machado grande|machado de duas|machado colossal/i,'1d12+3'],[/espada grande/i,'2d6'],[/arco longo/i,'1d8'],
     [/machado/i,'1d8'],[/espada longa|katana/i,'1d8'],[/espada curta|adaga/i,'1d6'],[/lança|azagaia/i,'1d6'],
     [/arco/i,'1d6'],[/cajado|bordão/i,'1d6'],[/maça|martelo/i,'1d6'],[/besta/i,'1d8']];
   const isWeapon = weaponDice.some(([re]) => re.test(name));
@@ -2927,7 +3041,7 @@ function itemTooltip(c, x) {
   const defense = /escudo/i.test(name) ? '+2 de defesa (CA)' : /armadura pesada|placas/i.test(name) ? 'defesa alta (armadura pesada)'
     : /armadura/i.test(name) ? 'defesa da armadura equipada' : '';
   const dur = x?.durability == null ? (isWeapon ? (c?.equipmentDurability ?? 100) : 100) : x.durability;
-  const size = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(name) ? 8
+  const size = /(machado grande|machado de duas|machado colossal|espada grande|arco longo|cajado)/i.test(name) ? 8
     : /(arco|machado|lança|alabarda)/i.test(name) ? 6 : 1;
   return [`${name} ×${x?.qty || 1} — ${rarity}`,
     dice ? `Dano: ${dice}${dmgBonus}${atkMatch ? ` · ataque ${c.attack.bonus >= 0 ? '+' : ''}${c.attack.bonus}` : ''}` : '',
@@ -2941,7 +3055,7 @@ function itemTooltip(c, x) {
 // Beta 1.0.4: inventário em aba própria, fora da ficha expansível
 function usedSpaces(c) {
   return (c.inventory || []).reduce((sum, x) => {
-    const base = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8
+    const base = /(machado grande|machado de duas|machado colossal|espada grande|arco longo|cajado)/i.test(x.name) ? 8
       : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1;
     return sum + (base > 1 ? base * Math.max(1, x.qty || 1) : 1);
   }, 0);
@@ -2956,7 +3070,7 @@ function inventoryHtml(c) {
     </div>
     <p class="muted small">Arma de duas mãos/cajado ocupa as duas mãos. Bônus escritos no item (+10% dano, +10% mana, +1 defesa, cura) valem de verdade equipados.</p>
     <h4>🎒 Mochila (grade ${(c.backpackSize || 10)}×${(c.backpackSize || 10)} — ${usedSpaces(c)}/${(c.backpackSize || 10) * (c.backpackSize || 10)} espaços)</h4>
-    ${(c.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(x.name) ? 8 : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0) >= (c.backpackSize || 10) * (c.backpackSize || 10) ? '<div class="backpack-full" role="alert">⚠️ Mochila cheia! Esvazie a mochila (venda, descarte no lixeiro ou use itens) ou compre uma mochila maior (10x10 → 12x12 → 14x14).</div>' : ''}
+    ${(c.inventory || []).reduce((sum, x) => sum + (/(machado grande|machado de duas|machado colossal|espada grande|arco longo|cajado)/i.test(x.name) ? 8 : /(arco|machado|lança|alabarda)/i.test(x.name) ? 6 : 1), 0) >= (c.backpackSize || 10) * (c.backpackSize || 10) ? '<div class="backpack-full" role="alert">⚠️ Mochila cheia! Esvazie a mochila (venda, descarte no lixeiro ou use itens) ou compre uma mochila maior (10x10 → 12x12 → 14x14).</div>' : ''}
     <p class="muted small">Arraste, toque ou aperte Enter num item para equipar; arraste para vender ou descartar. Espaços livres: ${Math.max(0, (c.backpackSize || 10) * (c.backpackSize || 10) - usedSpaces(c))}.</p>
     <div class="backpack-grid">${Array.from({ length: Math.min((c.backpackSize || 10) * (c.backpackSize || 10), Math.max(c.backpackSize || 10, Math.ceil(((c.inventory || []).length + 1) / (c.backpackSize || 10)) * (c.backpackSize || 10))) }, (_, i) => {
       const it = (c.inventory || [])[i];
@@ -2964,7 +3078,7 @@ function inventoryHtml(c) {
       const icon = /poção|cura/i.test(it.name) ? '🧪' : /espada/i.test(it.name) ? '⚔️' : /arco|flecha/i.test(it.name) ? '🏹'
         : /cajado/i.test(it.name) ? '🪄' : /armadura/i.test(it.name) ? '🛡️' : /anel|joia|amuleto/i.test(it.name) ? '💎'
         : /orbe|bola/i.test(it.name) ? '🔮' : /tocha/i.test(it.name) ? '🔦' : /comida|ração|hidromel/i.test(it.name) ? '🍖' : '🎒';
-      const size = /(machado grande|machado de duas|espada grande|arco longo|cajado)/i.test(it.name) ? 8
+      const size = /(machado grande|machado de duas|machado colossal|espada grande|arco longo|cajado)/i.test(it.name) ? 8
         : /(arco|machado|lança|alabarda)/i.test(it.name) ? 6 : 1;
       const dur = it.durability == null ? 100 : it.durability;
       const tip = itemTooltip(c, it) + '\nArraste para equipar ou vender.';
@@ -3714,6 +3828,22 @@ document.getElementById('notifClearBtn')?.addEventListener('click', () => {
   renderNotifications();
   send({ type: 'notifications_clear' });
 });
+// Beta 1.0.12 (Gabriel): limpar o chat de combate e o Registro da mesa,
+// igual ao limpar notificações — só para o próprio jogador, sem apagar
+// combate, iniciativa, PV, saves, missões nem a memória do Mestre.
+for (const [btnId, which, elId] of [['clearCombatLogBtn', 'combat', 'combatLog'],
+                                    ['clearTableLogBtn', 'table', 'log']]) {
+  document.getElementById(btnId)?.addEventListener('click', () => {
+    if (state) {
+      state.logClear = { ...(state.logClear || {}),
+        [which]: Math.max(0, ...(state.log || []).map((l) => Number(l.seq) || 0)) };
+      const el = document.getElementById(elId);
+      if (el) el.innerHTML = '<p class="muted small">🧹 Registro limpo para você. Novas mensagens aparecem aqui.</p>';
+    }
+    send({ type: 'log_clear', which });
+    toast('🧹 Registro limpo só para você — os outros continuam vendo.');
+  });
+}
 document.getElementById('notifBell')?.addEventListener('click', () => {
   notifOpen = !notifOpen;
   renderNotifications();
@@ -3740,35 +3870,66 @@ document.getElementById('missionSuggestBtn')?.addEventListener('click', () => {
   box.hidden = !box.hidden;
 });
 
-// Loja do Seu Baltazar: livro velho de capa marrom com catálogo
+// Loja do Seu Baltazar (Beta 1.0.15, Gabriel): ícone flutuante 🎒 igual
+// chat/sino em TODAS as abas; abre/fecha a lista de itens e valores só
+// para este jogador (fechar NÃO manda baltazar_done nem faz ele sair).
+// Quando ele vai embora, servidor manda baltazarShop=null e ícone+lista
+// somem/indisponíveis. Consumível compra ×1/×5/×10 e empilha (repor).
+let baltazarOpen = false;
+let baltazarShopAt = null;
 function renderBaltazarShop() {
-  const box = document.getElementById('baltazarShop'); if (!box) return;
-  const shop = state?.baltazarShop;
-  box.hidden = !shop;
-  if (!shop) { box.dataset.sig = ''; return; }
-  // Guarda de digitação/foco: não reconstrói a loja se nada mudou.
-  const sig = JSON.stringify([shop.items.map((i) => i.name + i.price),
-    state.characters[state.players[me.playerId]?.charId]?.gold,
-    (state.characters[state.players[me.playerId]?.charId]?.inventory || []).map((x) => x.name + x.qty)]);
+  const box = document.getElementById('baltazarShop');
+  const toggle = document.getElementById('baltazarToggle');
+  const badge = document.getElementById('baltazarBadge');
+  if (!box || !toggle) return;
+  const shop = me ? state?.baltazarShop : null;
+  if (!shop) {
+    baltazarOpen = false; baltazarShopAt = null;
+    toggle.hidden = true; box.hidden = true; box.dataset.sig = '';
+    toggle.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  if (baltazarShopAt !== shop.at) { baltazarShopAt = shop.at; baltazarOpen = true; }
+  toggle.hidden = false;
+  box.hidden = !baltazarOpen;
+  toggle.setAttribute('aria-expanded', String(baltazarOpen));
+  toggle.setAttribute('aria-label', baltazarOpen
+    ? 'Fechar catálogo do Seu Baltazar' : 'Abrir catálogo do Seu Baltazar');
+  if (badge) badge.hidden = baltazarOpen;
+  if (!baltazarOpen) return;
+  const myChar = state.characters[state.players[me.playerId]?.charId] || {};
+  const sig = JSON.stringify([shop.at, shop.items.map((i) => i.name + i.price),
+    myChar.gold, (myChar.inventory || []).map((x) => x.name + x.qty)]);
   if (box.dataset.sig === sig && box.innerHTML) return;
   box.dataset.sig = sig;
-  box.innerHTML = `<h3 class="serif">🎒 Seu Baltazar, o Mochileiro — catálogo</h3>
-    <p class="muted small">Criatura antiga peregrina. Escolha (ou nada): quando todos escolherem, ele vai embora e desaparece.</p>
-    ${shop.items.map((it) => `<article class="shop-item"><strong>${esc(it.name)}</strong> — ${it.price} po
+  const sellPreview = (x) => Math.max(1, Math.floor(((shop.items.find((i) => x.name.startsWith(i.name))?.price)
+    || (/poção/i.test(x.name) ? 50 : /espada|arco|cajado|armadura/i.test(x.name) ? 60 : 10)) / 2));
+  box.innerHTML = `<div class="baltazar-head"><h3 class="serif">🎒 Seu Baltazar, o Mochileiro — itens e valores</h3>
+      <button class="btn dark small" type="button" id="baltazarClose" aria-label="Fechar catálogo do Seu Baltazar">✕</button></div>
+    <p class="muted small">Negociando agora. Feche no 🎒 e reabra quando quiser — ele só vai embora quando todos escolherem/terminarem. Consumível repõe em quantidade e empilha na mochila.</p>
+    ${shop.items.map((it) => `<article class="shop-item"><strong>${esc(it.name)}</strong> — ${it.price} po${it.consumable ? ' cada' : ''}
       <p>${esc(it.desc || '')}${it.effect ? ` <em>Efeito: ${esc(it.effect)}</em>` : ''}</p>
-      <button class="btn gold small" type="button" data-baltazar-buy="${esc(it.name)}">Comprar</button>
+      <button class="btn gold small" type="button" data-baltazar-buy="${esc(it.name)}" data-qty="1">Comprar${it.consumable ? ' ×1' : ''}</button>
+      ${it.consumable ? `<button class="btn gold small" type="button" data-baltazar-buy="${esc(it.name)}" data-qty="5">Comprar ×5 (${it.price * 5} po)</button>
+      <button class="btn gold small" type="button" data-baltazar-buy="${esc(it.name)}" data-qty="10">Comprar ×10 (${it.price * 10} po)</button>` : ''}
       <button class="btn small" type="button" data-baltazar-neg="${esc(it.name)}" data-pct="10">Negociar −10%</button>
       <button class="btn small" type="button" data-baltazar-neg="${esc(it.name)}" data-pct="30">Pedir −30%</button></article>`).join('')}
-    <h4>🎒 Seu inventário — arraste para vender ao Seu Baltazar</h4>
-    <p class="muted small">Suas moedas: ${(state.characters[state.players[me.playerId]?.charId]?.gold || 0)} po (compras consomem as moedas). Preço de venda = metade do valor; pede confirmação antes de concluir.</p>
+    <h4>🎒 Seu inventário — toque/arraste para vender ao Seu Baltazar</h4>
+    <p class="muted small">Suas moedas: ${myChar.gold || 0} po. Venda = metade do valor, com confirmação; consumível vende 1 por vez.</p>
     <div id="sellDrop" class="equip-slot"><span>💰 Solte aqui para vender</span></div>
-    <div class="row wrap">${(state.characters[state.players[me.playerId]?.charId]?.inventory || []).map((x) =>
-      `<span class="equip-item" draggable="true" tabindex="0" role="button" aria-label="Vender ${esc(x.name)} ao Seu Baltazar (Enter)" data-sell-item="${esc(x.name)}">🎒 ${esc(x.name)} ×${x.qty || 1} — vende por ~${Math.max(1, Math.floor(((shop.items.find((i) => x.name.startsWith(i.name))?.price) || 10) / 2))} po</span>`).join('') || '<span class="muted">Inventário vazio.</span>'}</div>
+    <div class="row wrap">${(myChar.inventory || []).map((x) =>
+      `<span class="equip-item" draggable="true" tabindex="0" role="button" aria-label="Vender ${esc(x.name)} ao Seu Baltazar (Enter)" data-sell-item="${esc(x.name)}">🎒 ${esc(x.name)} ×${x.qty || 1} — vende por ~${sellPreview(x)} po</span>`).join('') || '<span class="muted">Inventário vazio.</span>'}</div>
     <button class="btn dark small" type="button" id="baltazarDone">Não quero nada / terminei</button>`;
   box.querySelectorAll('[data-baltazar-neg]').forEach((b) => b.onclick = () => send({ type: 'baltazar_negotiate', item: b.dataset.baltazarNeg, pct: Number(b.dataset.pct) }));
-  box.querySelectorAll('[data-baltazar-buy]').forEach((b) => b.onclick = () => send({ type: 'baltazar_buy', item: b.dataset.baltazarBuy }));
+  box.querySelectorAll('[data-baltazar-buy]').forEach((b) => b.onclick = () => send({ type: 'baltazar_buy', item: b.dataset.baltazarBuy, qty: Number(b.dataset.qty) || 1 }));
   document.getElementById('baltazarDone').onclick = () => send({ type: 'baltazar_done' });
+  document.getElementById('baltazarClose').onclick = () => { baltazarOpen = false; renderBaltazarShop(); toggle.focus(); };
 }
+document.getElementById('baltazarToggle')?.addEventListener('click', () => {
+  if (!state?.baltazarShop) return;
+  baltazarOpen = !baltazarOpen;
+  renderBaltazarShop();
+});
 document.addEventListener('dragstart', (e) => {
   const item = e.target.closest?.('[data-equip-item]');
   if (item) e.dataTransfer.setData('text/plain', item.dataset.equipItem);
@@ -3826,7 +3987,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target?.id === 'worldMapFigure') {
     e.preventDefault(); e.target.click(); return;
   }
-  if (e.key !== 'Escape') return; if (notifOpen) { notifOpen = false; renderNotifications(); document.getElementById('notifBell')?.focus(); } const clockPanel=document.getElementById('clockPanel'); if (clockPanel && !clockPanel.hidden) { clockPanel.hidden=true; document.getElementById('clockBtn')?.setAttribute('aria-expanded','false'); document.getElementById('clockBtn')?.focus(); } });
+  if (e.key !== 'Escape') return; if (baltazarOpen) { baltazarOpen = false; renderBaltazarShop(); document.getElementById('baltazarToggle')?.focus(); } if (notifOpen) { notifOpen = false; renderNotifications(); document.getElementById('notifBell')?.focus(); } const clockPanel=document.getElementById('clockPanel'); if (clockPanel && !clockPanel.hidden) { clockPanel.hidden=true; document.getElementById('clockBtn')?.setAttribute('aria-expanded','false'); document.getElementById('clockBtn')?.focus(); } });
 
 // Beta 1.0.8: equipar por toque/teclado (celular não arrasta HTML5)
 function equipByTap(item){ if(!item) return; const n=item.toLowerCase();

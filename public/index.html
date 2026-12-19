@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=1011">
+<link rel="stylesheet" href="/style.css?v=1016">
 </head>
 <body>
 <!-- Notificações estilo celular: sino no canto superior direito -->
@@ -37,7 +37,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.11</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.16</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -222,7 +222,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.11</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.16</span></p>
     </footer>
   </div>
 </section>
@@ -296,7 +296,7 @@
     </div>
     </div>
     </div>
-    <div class="card game-log"><h3>📜 Registro da mesa</h3><div id="log" class="log"></div></div>
+    <div class="card game-log"><h3 class="log-head">📜 Registro da mesa <button id="clearTableLogBtn" class="btn small log-clear-btn" type="button" title="Limpar o Registro da mesa só para você (os outros continuam vendo)">🧹 Limpar registro</button></h3><div id="log" class="log"></div></div>
     <div class="card">
       <h3>🎓 Perguntar ao Mestre (dúvidas de ficha e regras)</h3>
       <textarea id="askText" rows="2" aria-label="Pergunta para o Mestre" placeholder="Escreva sua dúvida sobre sua ficha, uma habilidade ou uma regra do D&D…"></textarea>
@@ -320,13 +320,13 @@
       <figure class="world-map-figure" id="worldMapFigure" tabindex="0" role="button" aria-label="Mapa de Verkalis — Enter amplia ou reduz">
         <img id="worldMapGray" class="world-map-gray" src="/mapa-verkalis.jpg" alt="" aria-hidden="true">
         <img id="worldMap" class="world-map-color" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
-        <span id="worldPins" class="world-pins"></span>
+        <svg id="worldRoute" class="world-route" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg><span id="worldPins" class="world-pins"></span>
         <span id="worldMarker" class="world-marker" title="Vocês estão aqui">📍<em>Vocês estão aqui</em></span>
         <figcaption id="worldMapCaption">Pedra Alta · reino de Mirendel · mundo de Verkalis</figcaption>
       </figure>
       <div id="worldRegions" class="world-regions"></div>
       <h4>📍 Locais da aventura</h4>
-      <div id="sceneMap" class="scene-map"></div>
+      <div id="localMapBox" class="local-map-box"></div><div id="sceneMap" class="scene-map"></div>
       <div id="dungeonMapBox" hidden></div>
     </div>
   </section>
@@ -347,7 +347,6 @@
     <div id="combatTurnBanner" class="turn-banner" aria-live="polite">⚔️ Combate</div>
     <button id="votePassTurnBtnCombat" class="btn gold vote-pass-turn" type="button" aria-pressed="false" aria-live="polite">🗳️ Votar para passar o turno (0/0)</button>
     <div id="combatTargetSelector" class="target-selector card" hidden></div>
-    <div id="baltazarShop" class="baltazar-book" hidden></div>
     <div id="captureBox" class="card" hidden></div>
     <div id="combatBox" class="card"></div>
     <div id="combatGuideBox" class="card"></div>
@@ -363,7 +362,7 @@
       </div>
       <p id="micCombatStatus" class="muted small voice-status" aria-live="polite"></p>
     </div>
-    <div class="card"><h3>📜 Registro do combate</h3><div id="combatLog" class="log"></div></div>
+    <div class="card"><h3 class="log-head">📜 Registro do combate <button id="clearCombatLogBtn" class="btn small log-clear-btn" type="button" title="Limpar o chat de combate só para você (os outros continuam vendo)">🧹 Limpar chat de combate</button></h3><div id="combatLog" class="log"></div></div>
   </section>
 
 
@@ -428,7 +427,7 @@
 </main>
 <div id="travelOverlay" hidden></div>
 <div id="deathOverlay" hidden></div>
-<!-- Beta 1.0.11 (Gabriel): sem caixa de ação principal — só o chat do
+<!-- Beta 1.0.12 (Gabriel): sem caixa de ação principal — só o chat do
      canto, escrita ou voz, em TODAS as abas, alinhado com o relógio. -->
 <div id="chatDock" class="chat-dock" hidden>
   <button id="chatDockToggle" class="chat-dock-toggle" type="button" aria-expanded="false" aria-controls="chatDockPanel" aria-label="Abrir chat e narração do Mestre">💬<span id="chatDockBadge" hidden>•</span></button>
@@ -448,18 +447,22 @@
     <label class="muted small"><input id="autoSendVoice" type="checkbox" style="width:auto"> Enviar a ação ao parar de falar (sem revisar)</label>
   </section>
 </div>
+<!-- Beta 1.0.15 (Gabriel): ícone do Baltazar igual chat/sino — aparece
+     só negociando, abre/fecha lista itens/valores, some ao sair. -->
+<button id="baltazarToggle" type="button" hidden aria-expanded="false" aria-controls="baltazarShop" aria-label="Abrir catálogo do Seu Baltazar" title="Seu Baltazar — itens e valores">🎒<span id="baltazarBadge" hidden>!</span></button>
+<section id="baltazarShop" class="baltazar-book baltazar-panel" hidden aria-label="Catálogo do Seu Baltazar"></section>
 <div id="astroClock" class="astro-clock" hidden aria-label="Relógio astronômico da saga"></div>
 
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel" role="status"></p></div>
 <div id="toast" hidden role="status"></div>
-<script src="/creator-sound.js?v=1011"></script>
-<script src="/app.js?v=1011"></script>
+<script src="/creator-sound.js?v=1016"></script>
+<script src="/app.js?v=1016"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.0.11</span>
+    <span class="game-version" data-game-version>Beta 1.0.16</span>
   </footer>
 </body>
 </html>

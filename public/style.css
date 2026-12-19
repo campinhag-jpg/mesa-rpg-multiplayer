@@ -49,6 +49,12 @@ main{max-width:1180px;margin:0 auto;padding:.8rem}
 #diceOverlay:not([hidden]){opacity:1;visibility:visible}
 #diceShape{width:170px;height:170px;display:grid;place-items:center;font-size:4.5rem;font-weight:900;color:#1a1405;background:linear-gradient(145deg,var(--gold2),var(--gold));clip-path:polygon(50% 0,93% 25%,93% 75%,50% 100%,7% 75%,7% 25%);animation:tumble .9s ease}
 #diceShape.crit{filter:drop-shadow(0 0 34px var(--gold2))}
+#diceShape{font-family:Georgia,'Times New Roman',serif;text-shadow:0 1px 0 rgba(255,255,255,.55)}
+#diceShape.long-result{font-size:2.6rem}
+#diceShape.enemy{background:linear-gradient(145deg,#e5483c,#8f1710);color:#fff8ec;text-shadow:0 2px 3px rgba(0,0,0,.65);filter:drop-shadow(0 0 24px rgba(180,25,18,.55))}
+#diceShape.enemy.crit{filter:drop-shadow(0 0 38px rgba(229,72,60,.9))}
+#diceLabel{font-size:1.15rem;font-weight:800;color:#3a2708;background:rgba(253,248,234,.92);border:1px solid #b08d4f;border-radius:999px;padding:.35rem .9rem;margin:.7rem auto 0;max-width:min(92vw,720px)}
+#diceOverlay.enemy-dice #diceLabel{color:#7d130d;border-color:#b42318}
 @keyframes tumble{0%{transform:rotate(0) scale(.6)}40%{transform:rotate(200deg) scale(1.15)}100%{transform:rotate(360deg) scale(1)}}
 #toast{position:fixed;left:50%;bottom:1.2rem;transform:translateX(-50%);background:#1d2a18;border:1px solid var(--gold);padding:.8rem 1.1rem;border-radius:14px;z-index:60;max-width:92vw}
 @media(max-width:640px){.tabs{flex-wrap:wrap}.tab{flex:1 1 30%}.grid2{grid-template-columns:1fr}}
@@ -1374,3 +1380,46 @@ section[data-panel="combate"] h3{margin:.2rem 0 .4rem;font-size:1rem}
 .turn-banner{max-width:none;margin-left:0;margin-right:0;box-sizing:border-box}
 .chat-dock-panel{bottom:64px}
 @media(max-width:640px){.chat-dock{bottom:6.4rem}.chat-dock-toggle{width:52px;height:52px}}
+
+/* Beta 1.0.12 (Gabriel): botão de limpar ao lado do título de cada
+   registro (chat de combate e Registro da mesa), sem mudar o layout. */
+.log-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap}
+.log-clear-btn{margin-left:auto;white-space:nowrap}
+
+/* Beta 1.0.14 (Gabriel): ícone flutuante do Baltazar, acima do chat e
+   alinhado ao canto; painel rolável sem estourar celular/computador. */
+#baltazarToggle{position:fixed;right:.7rem;bottom:10.2rem;z-index:1150;width:56px;height:56px;
+  border-radius:50%;border:2px solid #c9a227;cursor:pointer;font-size:1.45rem;line-height:1;
+  background:linear-gradient(180deg,#6b4423,#3d2612);color:#f7eed6;
+  box-shadow:0 4px 14px rgba(43,28,10,.45)}
+#baltazarToggle[hidden]{display:none}
+#baltazarToggle:focus-visible{outline:3px solid #7fb2e5;outline-offset:2px}
+#baltazarBadge{position:absolute;top:-4px;right:-2px;min-width:20px;height:20px;border-radius:999px;
+  background:#a52a21;color:#fff;font-size:.78rem;font-weight:700;display:grid;place-items:center}
+#baltazarBadge[hidden]{display:none}
+.baltazar-panel{position:fixed;right:.7rem;bottom:13.9rem;z-index:1140;padding-left:40px;
+  width:min(430px,94vw);max-height:min(62vh,560px);overflow:auto;box-sizing:border-box;margin:0}
+.baltazar-panel[hidden]{display:none}
+.baltazar-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem}
+.baltazar-head h3{margin:.1rem 0}
+@media(max-width:640px){
+  #baltazarToggle{width:52px;height:52px;bottom:11.2rem}
+  .baltazar-panel{bottom:14.6rem;max-height:52vh;width:min(94vw,430px)}
+}
+
+#diceOverlay{z-index:1250}
+
+/* Beta 1.0.16: mapa local detalhado + rota no mundo (leve, encaixa na tela) */
+.world-route{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
+.world-route-bg{stroke:rgba(255,233,168,.75);stroke-width:.55;stroke-dasharray:1.6 1.1}
+.world-route-done{stroke:#b91c1c;stroke-width:.8;stroke-linecap:round}
+.world-route-dot{fill:#fff7d6;stroke:#7a4a12;stroke-width:.35}
+.world-route-dest{fill:#facc15;stroke:#7a4a12;stroke-width:.4}
+.local-map-box{margin:.6rem 0}
+.local-map{position:relative;height:min(42vh,320px);min-height:210px;background:radial-gradient(circle at 50% 42%,#fdf3d8,#e8d5a8 62%,#cdb37e);border:2px solid #8a6d3b;border-radius:12px;overflow:hidden}
+.local-point{position:absolute;transform:translate(-50%,-50%);max-width:27%;padding:.22rem .4rem;border:1px solid #8a6d3b;border-radius:999px;background:rgba(255,251,235,.94);color:#3b2a12;font-size:.68rem;font-weight:700;line-height:1.1;cursor:pointer;box-shadow:0 2px 8px rgba(60,40,10,.25)}
+.local-point span{display:block;font-size:.62rem}
+.local-point.current{background:#7a1f1f;color:#fff7d6;border-color:#facc15;z-index:2}
+.local-point.dark{opacity:.55;filter:grayscale(1)}
+.local-point:disabled{cursor:default}
+@media(max-width:640px){.local-map{height:240px}.local-point{max-width:34%;font-size:.6rem}.local-point span{font-size:.56rem}}
