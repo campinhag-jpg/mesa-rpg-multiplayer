@@ -14982,6 +14982,20 @@ async function handle(client, raw) {
           await narrate(room, `✨ A loja de itens mágicos da cidade abre a porta de vidro colorido: a lojista Sibila, elfa de óculos de três lentes, sorri atrás do balcão. [voz:Sibila] "Entrem, heróis. Hoje temos: ${items}. Escrevam 'comprar NOME na loja mágica'." Toda cidade de Verkalis tem uma loja assim, com NPC próprio.`, 'scene', turnQuestion(room, ch.id));
           broadcastState(room); break;
         }
+        // Beta 1.0.18 (QA Slash): despedir o Baltazar por escrito fecha a
+        // visita dele — antes "obrigado, pode ir embora" virava agradecimento
+        // genérico e o ícone/loja ficavam abertos.
+        if (story5.baltazarShop && /baltazar/.test(lt5)
+            && /(pode ir|vai embora|pode partir|tchau|terminamos|fecha a loja|não quero nada|nao quero nada|nada por hoje|só isso|so isso)/.test(lt5)
+            && !/(comprar|compro|troco|te dou)/.test(lt5)) {
+          log(room, `✍️ ${ch.name}: ${text}`);
+          if (!story5.baltazarShop.chosenBy.includes(ch.id)) story5.baltazarShop.chosenBy.push(ch.id);
+          const allDone = presentCharacters(room).every((c) => story5.baltazarShop.chosenBy.includes(c.id));
+          if (allDone) { story5.baltazarShop = null;
+            await narrate(room, `[voz:Seu Baltazar] "Esse é meu patrão! Até a próxima estrada, ${ch.name}." Seu Baltazar fecha o livro-catálogo, tilinta os sinos da barba e desaparece na próxima esquina.`, 'scene', turnQuestion(room, ch.id));
+          } else await narrate(room, `🎒 ${ch.name} terminou com Seu Baltazar. Ele espera os outros escolherem antes de ir embora.`, 'scene', turnQuestion(room, ch.id));
+          broadcastState(room); break;
+        }
         // Beta 1.0.14 (print Gabriel): troca negociada com Baltazar é do
         // MOTOR — "te dou X e Y por Z e 3 rações" remove o ofertado da
         // ficha e entrega o pedido no inventário, ou não fecha nada.
@@ -15079,7 +15093,12 @@ async function handle(client, raw) {
           const buyQty = clamp(Number(qtyMatch ? (qtyMatch[1].match(/^\d+$/) ? qtyMatch[1] : qtyMatch[2]) : 1) || 1, 1, 99);
           const wanted = (qtyMatch ? (qtyMatch[1].match(/^\d+$/) ? qtyMatch[2] : qtyMatch[1]) : wantedRaw).trim();
           const shopItems = story5.baltazarShop?.items?.map((x) => [x.name, x.price]) || [];
-          const catalog116 = [...shopItems, ...shopCatalog('city')]; const found = catalog116.find(([n]) => n.toLowerCase() === wanted) || catalog116.find(([n]) => n.toLowerCase().startsWith(wanted)) || catalog116.find(([n]) => n.toLowerCase().includes(wanted) || wanted.includes(n.toLowerCase().split(' (')[0]));
+          const catalog116 = [...shopItems, ...shopCatalog('city')];
+          // Beta 1.0.18 (QA Slash): "comprar 5 rações" casa com "Ração de
+          // viagem" — plural/acento não pode esconder consumível do catálogo.
+          const normBuy = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/oes\b/g, 'ao').replace(/s\b/g, '').trim();
+          const wantedN = normBuy(wanted);
+          const found = catalog116.find(([n]) => normBuy(n) === wantedN) || catalog116.find(([n]) => normBuy(n).startsWith(wantedN)) || catalog116.find(([n]) => normBuy(n).includes(wantedN) || wantedN.includes(normBuy(n.split(' (')[0])));
           if (!found) { await narrate(room, `🎒 Esse item não está na loja de agora. Abra o ícone do Baltazar e escolha da lista de itens e valores.`, 'scene', turnQuestion(room, ch.id)); broadcastState(room); break; }
           const consumableBuy = /poção|ração|antídoto|tocha|flecha de|kit de curandeiro|elixir|orbe/i.test(found[0]);
           const qty = consumableBuy ? buyQty : 1;
@@ -15518,6 +15537,13 @@ async function handle(client, raw) {
             || `${ch.name} usa o turno para falar no meio do caos, sem atacar. A cena reage às palavras — mas os inimigos não esperam gentileza.`]
             .filter(Boolean).join(' '));
           break;
+        }
+        // Beta 1.0.18 (QA Slash): em combate, frase de viagem/loja/conversa
+        // com quem não está aqui NÃO vira ataque automático — avisa e não
+        // gasta o turno (antes "exploro o mercado" atacava o goblin).
+        if (!explicitAttackNow && /(viajar|viagem para|exploro|explorar o mercado|mercado grande|procuro lojas|volto para|ir para a capital|onde estou|quero comprar|falo com a marta|marta,)/.test(lowText)
+            && !/(ataco|golpeio|mato|bato|desfiro)/.test(lowText)) {
+          return err(`⚔️ Vocês estão em combate contra ${mon.name}, ${ch.name} — viagem, loja e conversa ficam para depois da luta. Seu turno NÃO foi gasto: ataque, use uma habilidade/magia, defenda-se ou tente fugir.`);
         }
         // Manobras de combate: condição de verdade no motor, sem só narrar.
         const maneuver = (() => {
@@ -18496,18 +18522,25 @@ const server = http.createServer(async (req, res) => {
       : ext === '.html' ? 'no-cache' : 'public, max-age=86400' };
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
   const compressible = /\.(html|js|css|svg|json|md)$/.test(ext) && stat.size > 1024;
-  if (compressible && /gzip/.test(req.headers['accept-encoding'] || '')) {
-    // Beta 1.0.7: gzip em cache por arquivo+ETag (não recomprime a cada
-    // pedido bloqueando o servidor no Render free).
+  const acceptEncoding = req.headers['accept-encoding'] || '';
+  // Beta 1.0.17 (Gabriel): Brotli quando o navegador aceita (menor que
+  // gzip), gzip de reserva — sempre em cache por arquivo+ETag, sem
+  // recomprimir a cada pedido bloqueando o servidor no Render free.
+  const encoding = compressible && /\bbr\b/.test(acceptEncoding) ? 'br'
+    : compressible && /gzip/.test(acceptEncoding) ? 'gzip' : null;
+  if (encoding) {
     globalThis.__gzipCache ||= new Map();
-    const cacheKey = `${full}|${etag}`;
+    const cacheKey = `${full}|${etag}|${encoding}`;
     let buf = globalThis.__gzipCache.get(cacheKey);
     if (!buf) {
-      buf = zlib.gzipSync(fs.readFileSync(full), { level: 6 });
+      const raw = fs.readFileSync(full);
+      buf = encoding === 'br'
+        ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+        : zlib.gzipSync(raw, { level: 6 });
       if (globalThis.__gzipCache.size > 40) globalThis.__gzipCache.clear();
       globalThis.__gzipCache.set(cacheKey, buf);
     }
-    res.writeHead(200, { ...headers, 'content-encoding': 'gzip', 'content-length': buf.length, vary: 'accept-encoding' });
+    res.writeHead(200, { ...headers, 'content-encoding': encoding, 'content-length': buf.length, vary: 'accept-encoding' });
     return res.end(buf);
   }
   res.writeHead(200, { ...headers, 'content-length': stat.size });
