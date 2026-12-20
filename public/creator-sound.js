@@ -933,7 +933,7 @@
     if (petCatalog.length || petCatalogLoading || typeof fetch !== 'function') return;
     petCatalogLoading = true;
     fetch('/api/pets').then((r) => r.json()).then((data) => {
-      if (Array.isArray(data?.pets)) { petCatalog = data.pets; renderCreator(); }
+      if (Array.isArray(data?.pets)) { petCatalog = data.pets; if (!$('#creatorForm')?.hidden) renderCreator(); }
     }).catch(() => {}).finally(() => { petCatalogLoading = false; });
   }
   function petStepHtml(cls, stepNum) {
@@ -1411,6 +1411,7 @@
   function renderCreator() {
     const root = $('#creatorApp');
     if (!root) return;
+    const keepScrollY = window.scrollY || 0; // Beta 1.0.17: clicar numa escolha não joga a página para o topo
     const cls = curClass(), sp = curSpecies(), bg = curBg(), attrs = finalAttrs();
     const built = creatorBuild();
     const rec = recommendation(), cg = CLASS_GUIDE[cls.name], sg = SPECIES_GUIDE[sp.name], bgg = BG_GUIDE[bg.name];
@@ -1703,6 +1704,8 @@
       const el = document.getElementById(id);
       if (el) el.oninput = () => { const p = $('.creator-preview strong', root); if (p && id === 'crName') p.textContent = el.value.trim() || 'Sem nome ainda'; };
     });
+    if (keepScrollY > 0 && !$('#creatorForm')?.hidden)
+      requestAnimationFrame(() => window.scrollTo(0, keepScrollY));
   }
   window.MesaCreator = {
     render: renderCreator,
@@ -1714,5 +1717,7 @@
       setSpecies: (name) => { creator.species = name; }, petCatalog: () => petCatalog, loadPetCatalog, APPEARANCE_OPTIONS, APPEARANCE_LABELS, appearanceLine, CLASS_PROFICIENCIES, SPECIES_DETAILS, parseCreatorItem },
   };
   bindSoundSettings();
-  renderCreator();
+  // Beta 1.0.17 (Gabriel): criador NÃO monta escondido na tela inicial
+  // (eram ~741 nós + busca de pets antes de qualquer clique). Ele monta
+  // na hora em que o jogador abre "Criar personagem" (setEntryMode).
 })();

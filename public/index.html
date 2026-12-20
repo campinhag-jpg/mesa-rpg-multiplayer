@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mesa de RPG — Multiplayer</title>
 <link rel="icon" href="/logo-mesa.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=1016">
+<link rel="stylesheet" href="/style.css?v=1018">
 </head>
 <body>
 <!-- Notificações estilo celular: sino no canto superior direito -->
@@ -37,7 +37,7 @@
       <p class="seal">✦ MUNDO DE VERKALIS ✦</p>
       <h1 class="serif login-title">Mesa de RPG</h1>
       <p class="login-sub">Um Mestre de IA narra por voz, o motor de regras decide os dados — e cada jogador comanda só o próprio personagem, do nível 1 em diante, sem teto.</p>
-      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.16</span></p>
+      <p class="game-version" aria-label="Versão do jogo"><span data-game-version>Beta 1.0.18</span></p>
     </div>
     <label>Seu nome de jogador <input id="playerName" placeholder="Ex.: Gabriel" autocomplete="name"></label>
     <div class="row">
@@ -204,7 +204,7 @@
         </div>
       </div>
     <div class="photo-picker">
-      <img id="loginPhotoPreview" class="photo-preview" src="/cena-vila.jpg" alt="Prévia da foto do seu personagem">
+      <img id="loginPhotoPreview" class="photo-preview" loading="lazy" decoding="async" data-lazy-src="/cena-vila.jpg" alt="Prévia da foto do seu personagem">
       <div>
         <button id="loginPhotoBtn" class="btn gold" type="button">📷 Colocar minha foto</button>
         <button id="loginPhotoRemove" class="btn dark" type="button" hidden>Usar retrato padrão</button>
@@ -222,7 +222,7 @@
         <li><strong>Leonardo Yamanaka</strong><span>gestor de bugs, mecânicas e funcionamento do jogo</span></li>
         <li><strong>Slash</strong><span>programador</span></li>
       </ul>
-      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.16</span></p>
+      <p class="login-credits-version">Mesa de RPG · <span data-game-version>Beta 1.0.18</span></p>
     </footer>
   </div>
 </section>
@@ -263,7 +263,7 @@
     <div class="card scene-board">
       <h3>Quadro de cena</h3>
       <figure class="scene-figure" id="sceneFigure">
-        <img id="sceneImage" src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
+        <img id="sceneImage" loading="lazy" decoding="async" data-src="/cena-taverna.jpg" alt="Imagem da cena atual gerada pelo Mestre">
         <div id="scenePortraits" class="scene-portraits" hidden></div>
         <figcaption><strong id="scenePlace">A Taverna do Javali Dourado</strong><span id="sceneDesc"></span></figcaption>
       </figure>
@@ -318,8 +318,8 @@
       <h3>🗺️ Mundo de Verkalis</h3>
       <p class="muted" id="mapIntro">A aventura começa em <strong>Pedra Alta</strong>, nas colinas verdes do sul de <strong>Mirendel</strong>. Toque no mapa para ampliar.</p>
       <figure class="world-map-figure" id="worldMapFigure" tabindex="0" role="button" aria-label="Mapa de Verkalis — Enter amplia ou reduz">
-        <img id="worldMapGray" class="world-map-gray" src="/mapa-verkalis.jpg" alt="" aria-hidden="true">
-        <img id="worldMap" class="world-map-color" src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
+        <img id="worldMapGray" class="world-map-gray" loading="lazy" decoding="async" data-src="/mapa-verkalis.jpg" alt="" aria-hidden="true">
+        <img id="worldMap" class="world-map-color" loading="lazy" decoding="async" data-src="/mapa-verkalis.jpg" alt="Mapa-múndi de Verkalis com seus reinos: Mirendel, Barim, Alandor, Eudoria, Mondor, Daesir, Notória, Volkrannis, Braham e Unjatran">
         <svg id="worldRoute" class="world-route" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg><span id="worldPins" class="world-pins"></span>
         <span id="worldMarker" class="world-marker" title="Vocês estão aqui">📍<em>Vocês estão aqui</em></span>
         <figcaption id="worldMapCaption">Pedra Alta · reino de Mirendel · mundo de Verkalis</figcaption>
@@ -456,13 +456,13 @@
 <input id="myPhotoInput" type="file" accept="image/*" hidden>
 <div id="diceOverlay" hidden><div id="diceShape">20</div><p id="diceLabel" role="status"></p></div>
 <div id="toast" hidden role="status"></div>
-<script src="/creator-sound.js?v=1016"></script>
-<script src="/app.js?v=1016"></script>
+<!-- Beta 1.0.18: creator-sound.js carrega sob demanda (criar personagem / entrar na mesa), não na tela inicial. -->
+<script defer src="/app.js?v=1018"></script>
   <footer class="creators-strip" aria-label="Criadores">
     <span>✒️ <strong>Gabriel Campinha</strong> · mente criativa</span>
     <span>🛠️ <strong>Leonardo Yamanaka</strong> · bugs, mecânicas e funcionamento</span>
     <span>💻 <strong>Slash</strong> · programador</span>
-    <span class="game-version" data-game-version>Beta 1.0.16</span>
+    <span class="game-version" data-game-version>Beta 1.0.18</span>
   </footer>
 </body>
 </html>

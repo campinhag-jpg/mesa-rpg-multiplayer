@@ -1,9 +1,45 @@
 // Cliente da Mesa de RPG Multiplayer. Sem chaves aqui: Azure, Gemini, Groq e Cloudflare só no servidor.
 // Versão pública do jogo: incremente aqui a cada atualização (ex.: Beta 1.3).
-const GAME_VERSION = 'Beta 1.0.16';
+const GAME_VERSION = 'Beta 1.0.18';
 const $ = (s) => document.querySelector(s);
 document.querySelectorAll('[data-game-version]').forEach((el) => { el.textContent = GAME_VERSION; });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Beta 1.0.17 (Gabriel): imagem pesada escondida só baixa quando a aba
+// dela abre — mapa/cena não pesam mais na tela inicial.
+function hydrateLazyImages(scope) {
+  (scope || document).querySelectorAll?.('img[data-src]').forEach((img) => {
+    if (!img.getAttribute('src')) img.src = img.dataset.src;
+    img.removeAttribute('data-src');
+  });
+}
+// Beta 1.0.18 (Gabriel): creator-sound.js (145 KB) só baixa quando precisa —
+// abrir o criador de personagem ou entrar na mesa (som). Tela inicial leve.
+let creatorSoundPromise = null;
+function ensureCreatorSound() {
+  if (window.MesaCreator && window.MesaSound) return Promise.resolve(true);
+  if (creatorSoundPromise) return creatorSoundPromise;
+  creatorSoundPromise = new Promise((resolve) => {
+    const s = document.createElement('script');
+    s.src = '/creator-sound.js?v=1018'; s.defer = true;
+    s.onload = () => resolve(!!(window.MesaCreator && window.MesaSound));
+    s.onerror = () => { creatorSoundPromise = null; resolve(false); };
+    document.head.appendChild(s);
+  });
+  return creatorSoundPromise;
+}
+// Prévia de foto abaixo da dobra: só baixa ao chegar perto da tela.
+if ('IntersectionObserver' in window) {
+  const lazyIo = new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (!e.isIntersecting) return;
+    const img = e.target;
+    if (img.closest('[hidden]')) return; // Beta 1.0.18: prévia em formulário escondido não baixa
+    if (img.dataset.lazySrc && !img.getAttribute('src')) img.src = img.dataset.lazySrc;
+    img.removeAttribute('data-lazy-src'); lazyIo.unobserve(img);
+  }), { rootMargin: '0px' });
+  document.querySelectorAll('img[data-lazy-src]').forEach((img) => lazyIo.observe(img));
+} else hydrateLazyImages(document);
+document.addEventListener('visibilitychange', () =>
+  document.body.classList.toggle('mesa-page-hidden', document.hidden));
 let ws = null, me = null, state = null, mode = 'create', entryMode = 'account', myPhoto = '', myPhotoFocus = null, pendingJoin = null;
 let hostSaves = null;
 let restoredSheet = null;
@@ -217,8 +253,14 @@ function setEntryMode(m) {
   $('#creatorForm').hidden = m !== 'create';
   $('#newCharForm').hidden = m !== 'import';
   const mine = $('#myCharactersScreen'); if (mine) mine.hidden = true;
-  if (m === 'create') window.MesaCreator?.render();
-  $('#loginError').textContent = (m === 'create' && !window.MesaCreator)
+  if (m === 'create') {
+    if (window.MesaCreator) window.MesaCreator.render();
+    else { $('#loginError').textContent = 'Carregando o criador de personagem…';
+      ensureCreatorSound().then((okLoad) => { if (entryMode !== 'create') return;
+        if (okLoad) { $('#loginError').textContent = ''; window.MesaCreator.render(); }
+        else $('#loginError').textContent = 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Dê Ctrl+F5; se continuar, use “📥 Importar ficha” em Meus personagens e preencha a prévia manualmente — você não fica travado.'; }); }
+  }
+  $('#loginError').textContent = (m === 'create' && !window.MesaCreator && false)
     ? 'O criador de personagem não carregou (arquivo creator-sound.js ausente ou desatualizado no servidor). Dê Ctrl+F5; se continuar, use “📥 Importar ficha” em Meus personagens e preencha a prévia manualmente — você não fica travado.'
     : '';
 }
@@ -487,7 +529,7 @@ function send(obj) { if (ws?.readyState === 1) ws.send(JSON.stringify(obj)); }
 $('#enterBtn').onclick = () => {
   // Desbloqueia o áudio dentro do toque (importante no iPhone).
   try { const u = new SpeechSynthesisUtterance(''); speechSynthesis.speak(u); } catch {}
-  window.MesaSound?.start(); // desbloqueia a ambientação dentro do toque
+  ensureCreatorSound().then(() => window.MesaSound?.start()); // Beta 1.0.18: som sob demanda, desbloqueia no toque
   const playerName = $('#playerName').value.trim();
   if (!playerName) { $('#loginError').textContent = 'Diga seu nome de jogador.'; return; }
   if (entryMode === 'signup') { createAccount(); return; }
@@ -1279,6 +1321,7 @@ mainTabs.forEach((b, i) => {
     mainTabs.forEach((x) => { x.classList.toggle('active', x === b);
       if (x === b) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current'); });
     document.querySelectorAll('[data-panel]').forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
+    hydrateLazyImages(document.querySelector(`[data-panel="${b.dataset.tab}"]`));
   };
   b.onkeydown = (e) => { // Beta 1.0.9: setas navegam entre abas
     if (!['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return;
@@ -1697,21 +1740,9 @@ function render() {
     // entra quando terminar de carregar (pré-carregada fora da tela).
     // Se falhar ou demorar demais, fica o fallback — nunca imagem quebrada,
     // borrada ou trocando no meio da cena.
-    const fallback = state.scene.fallbackImage || '/cena-taverna.jpg';
-    if (!sceneImg.src.endsWith(fallback)) sceneImg.src = fallback;
+    // Beta 1.0.17: quadro mostra só personagens (decisão Gabriel) —
+    // não pré-carrega imagem de cena escondida gastando banda/CPU.
     sceneImg.classList.remove('scene-loading');
-    const key = sceneImg.dataset.key;
-    const preload = new Image();
-    const timer = setTimeout(() => { preload.onload = preload.onerror = null; }, 20000);
-    preload.onload = () => {
-      clearTimeout(timer);
-      // Placeholder de rate limit (abelha) não entra: só imagem plausível
-      // (cena 1280x720 ou quadrado grande da Cloudflare); senão, fallback.
-      if (sceneImg.dataset.key === key && plausibleGeneratedImage(preload, 16 / 9))
-        sceneImg.src = preload.src;
-    };
-    preload.onerror = () => clearTimeout(timer); // fica o fallback local
-    preload.src = state.scene.image;
   }
   if ($('#scenePlace')) $('#scenePlace').textContent = state.scene?.title || 'Cena atual';
   if ($('#sceneDesc')) $('#sceneDesc').textContent = state.scene?.description || state.scene?.text || '';
@@ -1817,7 +1848,9 @@ function render() {
   if (state.scene?.map) {
     const map = state.scene.map, locs = map.locations || [];
     const worldImg = $('#worldMap');
-    if (worldImg && map.image && !worldImg.src.endsWith(map.image)) worldImg.src = map.image;
+    const mapPanelVisible = !document.querySelector('[data-panel="mapa"]')?.hidden;
+    if (mapPanelVisible) hydrateLazyImages(document.querySelector('[data-panel="mapa"]'));
+    if (worldImg && map.image && mapPanelVisible && !worldImg.src.endsWith(map.image)) worldImg.src = map.image;
     // Névoa de guerra: camada colorida só nas regiões descobertas
     const discovered = (map.regions || []).filter((r) => r.discovered);
     if (worldImg) {
